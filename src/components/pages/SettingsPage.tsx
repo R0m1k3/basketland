@@ -9,6 +9,7 @@ import SubtitleSettings from '@/components/settings/SubtitleSettings';
 import UsersAdmin from '@/components/settings/UsersAdmin';
 import TranscribeEngineSettings from '@/components/settings/TranscribeEngineSettings';
 import FetchParallelSettings from '@/components/settings/FetchParallelSettings';
+import TranslateSpeedSettings from '@/components/settings/TranslateSpeedSettings';
 import ExtraNamesSettings from '@/components/settings/ExtraNamesSettings';
 import TranslationEngineSettings from '@/components/settings/TranslationEngineSettings';
 import { PageData } from '@/components/page/pageData';
@@ -80,6 +81,7 @@ function Settings({ d }: { d: SettingsData }) {
           {a.translate && <TranslationEngineSettings initial={a.translate} />}
           <TranscribeEngineSettings initial={a.transcribe_engine} override={a.transcribe_engine_override} />
           <ExtraNamesSettings initial={a.extra_names} />
+          {a.translate_tuning && <TranslateSpeedSettings initial={a.translate_tuning} runs={a.translate_runs ?? []} />}
           <FetchParallelSettings initial={a.fetch_parallel} />
           <MiniMaxSettings initial={a.minimax} initialRepair={a.translate_repair_model} />
           <OpenAiSettings initial={a.openai} placeholderModel={a.openai_model_placeholder} />

@@ -299,7 +299,38 @@ pub fn ollama_num_ctx() -> u32 {
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
         .filter(|n| (2048..=131_072).contains(n))
-        .unwrap_or(8192)
+        .unwrap_or_else(|| {
+            // Prompt court (Paramètres) : prompt, effectif, lot et réponse
+            // tiennent dans 4096, soit deux fois moins de mémoire par place.
+            if super::commentary_ai::translate_tuning().short_prompt {
+                4096
+            } else {
+                8192
+            }
+        })
+}
+
+/// Silence toléré pendant le téléchargement d'un modèle (`OLLAMA_PULL_IDLE_MS`,
+/// 60 s par défaut ; Ollama envoie son avancement plusieurs fois par seconde).
+pub fn pull_idle_timeout() -> Duration {
+    let n = std::env::var("OLLAMA_PULL_IDLE_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| *n >= 100)
+        .unwrap_or(60_000);
+    Duration::from_millis(n)
+}
+
+/// Dernière place du modèle de traduction sur la carte (`/api/ps`), pour le
+/// bilan d'un travail : « 100 % sur la carte », ou la part restée en mémoire
+/// vive quand le modèle déborde.
+static LAST_GPU_USAGE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn last_gpu_usage() -> Option<String> {
+    LAST_GPU_USAGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// Carte imposée à un processus enfant (`OLLAMA_CUDA_DEVICE`,
@@ -344,6 +375,17 @@ impl WhisperSession {
     /// prêt (`WHISPER_LOAD_TIMEOUT_MS`, 30 min par défaut ; le premier
     /// lancement le télécharge).
     pub async fn open(model: &str, timeout: Option<Duration>) -> Result<WhisperSession, String> {
+        Self::open_with(model, timeout, None).await
+    }
+
+    /// [`Self::open`] interruptible : « Arrêter la traduction » pendant le
+    /// chargement (ou le téléchargement) du modèle ferme le processus tout de
+    /// suite, au lieu d'attendre qu'il soit prêt.
+    pub async fn open_with(
+        model: &str,
+        timeout: Option<Duration>,
+        signal: Option<&AbortSignal>,
+    ) -> Result<WhisperSession, String> {
         let p = embedded_paths();
         let (python, worker, name) = (p.python.clone(), p.worker.clone(), "Whisper");
         let models = models_dir();
@@ -406,7 +448,14 @@ impl WhisperSession {
                 30 * 60_000
             })
         });
-        let r = match tokio::time::timeout(timeout, ready).await {
+        let loaded = tokio::select! {
+            r = tokio::time::timeout(timeout, ready) => r,
+            _ = wait_aborted(signal) => {
+                s.close().await;
+                return Err(format!("chargement de {name} interrompu"));
+            }
+        };
+        let r = match loaded {
             Ok(Ok(Ok(msg))) => Ok(msg),
             Ok(Ok(Err(e))) => Err(e),
             Ok(Err(_)) => Err(s
@@ -681,6 +730,14 @@ pub struct OllamaSession {
 impl OllamaSession {
     /// Démarre `ollama serve` si besoin et attend qu'il réponde (90 s par défaut).
     pub async fn open(timeout: Option<Duration>) -> Result<OllamaSession, String> {
+        Self::open_with(timeout, None).await
+    }
+
+    /// [`Self::open`] interruptible pendant l'attente du démarrage.
+    pub async fn open_with(
+        timeout: Option<Duration>,
+        signal: Option<&AbortSignal>,
+    ) -> Result<OllamaSession, String> {
         let s = OllamaSession {
             child: Mutex::new(None),
             base: embedded_ollama_url(),
@@ -776,6 +833,10 @@ impl OllamaSession {
             if sup.has_exited() {
                 break;
             }
+            if is_aborted(signal) {
+                s.close().await;
+                return Err("démarrage d'Ollama interrompu".into());
+            }
             if ollama_up(&s.base).await {
                 let t = tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let gpu = if jsre!(r"library=(cuda|rocm)|CUDA|compute=\d", "i").is_match(&t) {
@@ -828,9 +889,17 @@ impl OllamaSession {
             .header("Content-Type", TEXT_PLAIN)
             .body(json!({ "model": name, "stream": true }).to_string())
             .send();
+        let idle = pull_idle_timeout();
+        let stalled = || {
+            format!(
+                "Ollama : téléchargement de {name} bloqué (aucune donnée depuis {} s)",
+                idle.as_secs()
+            )
+        };
         let res = tokio::select! {
             r = req => r.map_err(|_| "fetch failed".to_string())?,
             _ = wait_aborted(signal) => return Err("This operation was aborted".into()),
+            _ = tokio::time::sleep(idle) => return Err(stalled()),
         };
         if !res.status().is_success() {
             return Err(format!(
@@ -843,9 +912,13 @@ impl OllamaSession {
         let mut last = Value::Object(Map::new());
         let mut logged_tenth = -1.0;
         loop {
+            // Un téléchargement figé (connexion morte sans fermeture) bloquait
+            // le travail jusqu'au délai général : sans octet pendant `idle`,
+            // il échoue en panne du service et repart au prochain essai.
             let chunk = tokio::select! {
                 c = stream.chunk() => c.map_err(|_| "terminated".to_string())?,
                 _ = wait_aborted(signal) => return Err("This operation was aborted".into()),
+                _ = tokio::time::sleep(idle) => return Err(stalled()),
             };
             let Some(chunk) = chunk else { break };
             buf.extend_from_slice(&chunk);
@@ -939,9 +1012,11 @@ impl OllamaSession {
         else {
             return;
         };
-        if let Some(line) = gpu_usage_line(&v, name) {
+        let line = gpu_usage_line(&v, name);
+        if let Some(line) = &line {
             println!("[ollama] {line}");
         }
+        *LAST_GPU_USAGE.lock().unwrap_or_else(|e| e.into_inner()) = line;
     }
 
     /// Arrête `ollama serve` s'il a été lancé par cette session (10 s de grâce).

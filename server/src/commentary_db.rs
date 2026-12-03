@@ -9,6 +9,7 @@
 use crate::db::{col, col_int, col_text, match_row, MatchRow};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{named_params, Connection, Row};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn now_iso() -> String {
@@ -548,4 +549,92 @@ pub fn get_commentary_chunks(
         })
     })?;
     rows.collect()
+}
+
+// ---------------------------------------------------------------- retraduction d'un passage
+
+fn recount_untranslated(c: &Connection, match_id: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE commentary_tracks SET untranslated = (SELECT COUNT(*) FROM commentary_cues WHERE match_id = ?1 AND untranslated != 0) WHERE match_id = ?1",
+        [match_id as f64],
+    )
+    .map(|_| ())
+}
+
+/// Marque « à retraduire » les sous-titres traduits qui touchent `[from, to]`
+/// (secondes de vidéo) ; leur texte français est gardé. Rend leurs numéros.
+pub fn flag_commentary_cues(
+    c: &Connection,
+    match_id: i64,
+    from: f64,
+    to: f64,
+) -> rusqlite::Result<Vec<i64>> {
+    tx(c, || {
+        let seqs: Vec<i64> = {
+            let mut st = c.prepare(
+                "SELECT seq FROM commentary_cues WHERE match_id = ?1 AND untranslated = 0 \
+                 AND end_ts >= ?2 AND start_ts <= ?3 ORDER BY start_ts, seq",
+            )?;
+            let rows = st.query_map(rusqlite::params![match_id as f64, from, to], |r| {
+                r.get::<_, f64>(0).map(|v| v as i64)
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for seq in &seqs {
+            c.execute(
+                "UPDATE commentary_cues SET untranslated = 1 WHERE match_id = ?1 AND seq = ?2",
+                [match_id as f64, *seq as f64],
+            )?;
+        }
+        recount_untranslated(c, match_id)?;
+        Ok(seqs)
+    })
+}
+
+/// Annule [`flag_commentary_cues`] : les lignes reviennent telles quelles.
+pub fn unflag_commentary_cues(c: &Connection, match_id: i64, seqs: &[i64]) -> rusqlite::Result<()> {
+    tx(c, || {
+        for seq in seqs {
+            c.execute(
+                "UPDATE commentary_cues SET untranslated = 0 WHERE match_id = ?1 AND seq = ?2",
+                [match_id as f64, *seq as f64],
+            )?;
+        }
+        recount_untranslated(c, match_id)
+    })
+}
+
+// ---------------------------------------------------------------- bilans de traduction
+
+/// Clé du bilan du dernier travail de traduction d'un match.
+pub fn translation_run_key(match_id: i64) -> String {
+    format!("commentary-stats:{match_id}")
+}
+
+/// Derniers bilans de traduction (un par match, le plus récent d'abord), pour
+/// « Vitesse de traduction » des Paramètres : `{ matchId, at, …bilan }`.
+pub fn recent_translation_runs(c: &Connection, limit: i64) -> rusqlite::Result<Vec<Value>> {
+    let mut st = c.prepare(
+        "SELECT key, value, updated_at FROM kv_cache WHERE key LIKE 'commentary-stats:%' \
+         ORDER BY updated_at DESC LIMIT ?1",
+    )?;
+    let rows = st.query_map([limit], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (key, value, at) = row?;
+        let Some(Value::Object(mut v)) = crate::jsval::js_parse(&value) else {
+            continue;
+        };
+        let id = key.rsplit(':').next().and_then(|s| s.parse::<i64>().ok());
+        v.insert("matchId".into(), json!(id));
+        v.insert("at".into(), Value::from(at));
+        out.push(Value::Object(v));
+    }
+    Ok(out)
 }

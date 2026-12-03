@@ -160,7 +160,7 @@ async fn main() {
     let db = st.db.clone();
     tokio::spawn(async move {
         if let Ok(s) = db.run(basketland_server::settings::Settings::load).await {
-            basketland_server::settings::apply_fetch_parallel(&s);
+            basketland_server::settings::apply_settings(&s);
         }
     });
     let server = axum::serve(listener, app(st));

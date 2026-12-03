@@ -216,8 +216,43 @@ fn trim_url(s: Option<String>) -> String {
     js::trim(&t).trim_end_matches('/').to_string()
 }
 
-/// Requêtes de traduction simultanées (`TRANSLATE_PARALLEL`, 2 par défaut).
+/// Réglages de vitesse de la traduction locale choisis dans les Paramètres
+/// (posés au démarrage et à chaque enregistrement, lus par chaque travail).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TranslateTuning {
+    /// Lots traduits en même temps par Ollama (1 à 8) ; `None` : `TRANSLATE_PARALLEL`, sinon 2.
+    pub parallel: Option<usize>,
+    /// Prompt court ([`TRANSLATE_SHORT_PROMPT`]) et contexte de 4096 au lieu de 8192.
+    pub short_prompt: bool,
+    /// Réponse compacte `{"<id>":"<traduction>"}` imposée par schéma.
+    pub compact: bool,
+}
+
+static TUNING: Mutex<TranslateTuning> = Mutex::new(TranslateTuning {
+    parallel: None,
+    short_prompt: false,
+    compact: false,
+});
+
+pub fn set_translate_tuning(t: TranslateTuning) {
+    *TUNING.lock().unwrap_or_else(|e| e.into_inner()) = t;
+}
+
+pub fn translate_tuning() -> TranslateTuning {
+    *TUNING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Requêtes de traduction simultanées avec Ollama : choix des Paramètres,
+/// sinon `TRANSLATE_PARALLEL`, sinon 2.
 pub fn translate_parallel() -> usize {
+    match translate_tuning().parallel {
+        Some(n) => n.clamp(1, 8),
+        None => translate_parallel_default(),
+    }
+}
+
+/// Sans choix dans les Paramètres : `TRANSLATE_PARALLEL`, sinon 2.
+pub fn translate_parallel_default() -> usize {
     int_env("TRANSLATE_PARALLEL", 2.0, 1.0, 8.0) as usize
 }
 
@@ -683,15 +718,54 @@ pub fn translate_system_prompt() -> String {
             ),
         }
     }
-    TRANSLATE_SYSTEM_PROMPT.to_string()
+    base_prompt().to_string()
+}
+
+/// Prompt court (réglage « prompt court ») : mêmes règles, glossaire réduit à
+/// l'essentiel, environ trois fois moins de jetons. Il tient avec l'effectif,
+/// un lot et la réponse dans un contexte de 4096.
+pub const TRANSLATE_SHORT_PROMPT: &str = include_str!("translate_prompt_short.txt");
+
+fn base_prompt() -> &'static str {
+    if translate_tuning().short_prompt {
+        TRANSLATE_SHORT_PROMPT.trim_end()
+    } else {
+        TRANSLATE_SYSTEM_PROMPT
+    }
+}
+
+/// Début de la consigne de réponse, à la fin des prompts.
+const ANSWER_MARK: &str = "\n\nRéponds uniquement";
+
+/// Consigne de la réponse compacte : une clé par ligne, plus de `"i"` ni de
+/// `"fr"` à écrire (un cinquième de jetons en moins par lot).
+const COMPACT_ANSWER: &str = "Réponds uniquement avec ce JSON, sans texte autour : {\"<id>\":\"<traduction>\"} — une clé par ligne de « lines » (son id, entre guillemets), dans le même ordre, et rien d'autre.";
+
+/// Réponse compacte demandée pour ce modèle ? (Réglage des Paramètres, avec
+/// Ollama seulement : une API en ligne garde le format d'origine.)
+pub fn compact_answer(cfg: &CommentaryConfig) -> bool {
+    translate_tuning().compact && cfg.translate_provider == TranslateProvider::Ollama
+}
+
+/// Prompt système des lots pour cette configuration : [`translate_system_prompt`],
+/// avec la consigne de réponse compacte quand elle est demandée.
+pub fn batch_system_prompt(cfg: &CommentaryConfig) -> String {
+    let p = translate_system_prompt();
+    if !compact_answer(cfg) {
+        return p;
+    }
+    let cut = p.rfind(ANSWER_MARK).unwrap_or(p.len());
+    format!("{}\n\n{COMPACT_ANSWER}", p[..cut].trim_end())
 }
 
 /// Dernier recours pour une ligne : mêmes consignes basket, réponse en texte brut.
 pub fn plain_translate_prompt() -> &'static str {
-    static P: OnceLock<String> = OnceLock::new();
-    P.get_or_init(|| {
-        let p = TRANSLATE_SYSTEM_PROMPT;
-        let cut = p.rfind("\n\nRéponds uniquement").unwrap_or(p.len());
+    static FULL: OnceLock<String> = OnceLock::new();
+    static SHORT: OnceLock<String> = OnceLock::new();
+    let short = translate_tuning().short_prompt;
+    (if short { &SHORT } else { &FULL }).get_or_init(|| {
+        let p = base_prompt();
+        let cut = p.rfind(ANSWER_MARK).unwrap_or(p.len());
         format!("{}\n\nRéponds uniquement avec la traduction française de la ligne demandée, sur une seule ligne : ni guillemets, ni étiquette, ni explication.", &p[..cut])
     })
 }
@@ -763,6 +837,25 @@ impl TranslateStats {
         (ns > 0 && n > 0).then(|| n as f64 / (ns as f64 / 1e9))
     }
 
+    /// Compteurs en JSON (bilan gardé par match, affiché dans les Paramètres).
+    pub fn to_json(&self) -> Value {
+        let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        json!({
+            "requests": g(&self.requests),
+            "failed": g(&self.failed),
+            "wholeRetries": g(&self.whole_retries),
+            "targetedRetries": g(&self.targeted_retries),
+            "splits": g(&self.splits),
+            "plain": g(&self.plain),
+            "repairs": g(&self.repairs),
+            "outputTokens": g(&self.output_tokens),
+            "tokensPerSec": self.tokens_per_sec().map(|t| (t * 10.0).round() / 10.0),
+            "promptTokens": g(&self.prompt_tokens),
+            "promptSec": (g(&self.prompt_ns) as f64 / 1e8).round() / 10.0,
+            "requestSec": (g(&self.wall_ms) as f64 / 100.0).round() / 10.0,
+        })
+    }
+
     /// Bilan sur une ligne ; `None` si aucune requête n'est partie.
     pub fn summary(&self) -> Option<String> {
         let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
@@ -803,6 +896,9 @@ fn count(o: &TranslateContext, pick: impl Fn(&TranslateStats) -> &AtomicU64) {
 pub struct TranslateContext {
     /// Mesures du travail en cours (facultatif).
     pub stats: Option<Arc<TranslateStats>>,
+    /// « Retraduire ce passage » : traduction actuelle de la ligne, jugée
+    /// mauvaise par un spectateur ; le modèle doit en proposer une autre.
+    pub previous: Option<String>,
     /// Match en cours (« Memphis Grizzlies @ Portland Trail Blazers »).
     pub match_label: Option<String>,
     /// Effectif du match (donné au LLM, toléré par le contrôle des noms).
@@ -1025,6 +1121,19 @@ pub fn parse_translation(content: &str) -> IndexMap<i64, String> {
         other => other.as_ref(),
     };
     let Some(Value::Array(list)) = list else {
+        // Réponse compacte : {"<id>":"<traduction>"}, seule ou sous « t ».
+        let map = match &data {
+            Some(Value::Object(o)) => match o.get("t") {
+                Some(Value::Object(t)) => Some(t),
+                _ => Some(o),
+            },
+            _ => None,
+        };
+        for (k, v) in map.into_iter().flatten() {
+            if let (Ok(id), Value::String(fr)) = (k.trim().parse::<i64>(), v) {
+                out.insert(id, squash(fr));
+            }
+        }
         return out;
     };
     for item in list {
@@ -1401,6 +1510,28 @@ fn translation_schema() -> Value {
     })
 }
 
+/// Schéma de la réponse compacte : une propriété obligatoire par ligne
+/// demandée, dans l'ordre, et aucune autre. Le modèle ne peut ni sauter une
+/// ligne, ni en ajouter, ni changer un numéro. Seuls `properties`, `required`
+/// et `additionalProperties` servent : la base de tout convertisseur de
+/// schéma en grammaire.
+pub fn compact_schema(ids: &[i64]) -> Value {
+    let mut props = Map::new();
+    for i in ids {
+        props.insert(i.to_string(), json!({ "type": "string" }));
+    }
+    json!({
+        "type": "object",
+        "properties": props,
+        "required": ids.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
+        "additionalProperties": false,
+    })
+}
+
+/// Ollama a refusé le schéma de la réponse compacte (version trop ancienne) :
+/// plus envoyé jusqu'au redémarrage, la consigne du prompt suffit.
+static SCHEMA_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// TranslateGemma n'accepte qu'un message utilisateur : gabarit Gemma brut.
 pub fn needs_raw_gemma(model: &str) -> bool {
     jsre!("translategemma", "i").is_match(model)
@@ -1430,6 +1561,23 @@ pub fn chat_body(
     temperature: f64,
     json_mode: bool,
 ) -> String {
+    chat_body_for(system, user, cfg, temperature, json_mode, &[])
+}
+
+/// [`chat_body`] d'un lot dont on connaît les lignes (`ids`) : avec la réponse
+/// compacte et l'Ollama embarqué, le schéma exact du lot est imposé.
+pub fn chat_body_for(
+    system: &str,
+    user: &str,
+    cfg: &CommentaryConfig,
+    temperature: f64,
+    json_mode: bool,
+    ids: &[i64],
+) -> String {
+    let compact = json_mode
+        && !ids.is_empty()
+        && compact_answer(cfg)
+        && !SCHEMA_REFUSED.load(Ordering::Relaxed);
     let native = cfg.translate_mode == ServiceMode::Embedded;
     let raw = native && needs_raw_gemma(&cfg.translate_model);
     let t = js_num_value(temperature);
@@ -1444,6 +1592,9 @@ pub fn chat_body(
         b.insert("raw".into(), Value::Bool(true));
         b.insert("stream".into(), Value::Bool(false));
         b.insert("keep_alive".into(), Value::from("10m"));
+        if compact {
+            b.insert("format".into(), compact_schema(ids));
+        }
         b.insert(
             "options".into(),
             json!({ "temperature": t, "top_p": 0.9, "num_ctx": ollama_num_ctx(), "num_predict": 1200, "stop": ["<end_of_turn>"] }),
@@ -1458,7 +1609,9 @@ pub fn chat_body(
         // pour traduire des sous-titres ; sans effet sur un modèle qui ne
         // réfléchit pas.
         b.insert("think".into(), Value::Bool(false));
-        if json_mode && schema_safe(&cfg.translate_model) {
+        if compact {
+            b.insert("format".into(), compact_schema(ids));
+        } else if json_mode && !compact_answer(cfg) && schema_safe(&cfg.translate_model) {
             b.insert("format".into(), translation_schema());
         }
         b.insert(
@@ -1557,16 +1710,31 @@ pub async fn chat_completion(
     temperature: f64,
     json_mode: bool,
 ) -> Result<String, ServiceError> {
+    chat_completion_for(system, user, cfg, o, temperature, json_mode, &[]).await
+}
+
+/// [`chat_completion`] d'un lot dont on connaît les lignes (`ids`, voir [`chat_body_for`]).
+pub async fn chat_completion_for(
+    system: &str,
+    user: &str,
+    cfg: &CommentaryConfig,
+    o: &TranslateContext,
+    temperature: f64,
+    json_mode: bool,
+    ids: &[i64],
+) -> Result<String, ServiceError> {
     let native = cfg.translate_mode == ServiceMode::Embedded;
     let raw = native && needs_raw_gemma(&cfg.translate_model);
     let url = chat_url(cfg);
     let timeout = translate_timeout(o);
-    let body = chat_body(system, user, cfg, temperature, json_mode);
+    let mut body = chat_body_for(system, user, cfg, temperature, json_mode, ids);
     let signal = o.signal.as_ref();
     let minimax = cfg.translate_provider == TranslateProvider::Minimax;
     let online = minimax || cfg.translate_provider == TranslateProvider::Openai;
     let mut last = String::new();
-    for attempt in 0..2 {
+    let mut attempt = 0;
+    while attempt < 2 {
+        attempt += 1;
         if is_aborted(signal) {
             return Err(ServiceError::new(
                 "traduction interrompue",
@@ -1600,7 +1768,7 @@ pub async fn chat_completion(
                 eprintln!(
                     "[commentaires] requête de traduction échouée ({}, essai {}/2, délai {} s) : {why}",
                     cfg.translate_model,
-                    attempt + 1,
+                    attempt,
                     timeout.as_secs()
                 );
                 sleep(ms(o.retry_delay, 3000), signal).await;
@@ -1668,6 +1836,21 @@ pub async fn chat_completion(
         if let Some(s) = &o.stats {
             TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
         }
+        // Schéma de la réponse compacte refusé par cet Ollama : la requête
+        // repart sans lui (la consigne du prompt reste), une fois pour toutes.
+        if native
+            && (status == 400 || status == 500)
+            && body.contains("\"format\":{")
+            && jsre!("format|schema|grammar", "i").is_match(&detail)
+            && !SCHEMA_REFUSED.swap(true, Ordering::Relaxed)
+        {
+            eprintln!(
+                "[commentaires] schéma de la réponse compacte refusé par Ollama (HTTP {status} — {detail}) : envoyé sans schéma désormais"
+            );
+            body = chat_body_for(system, user, cfg, temperature, json_mode, ids);
+            attempt -= 1;
+            continue;
+        }
         let api = if minimax { "API MiniMax" } else { "API OpenAI" };
         last = if online {
             match status {
@@ -1683,10 +1866,7 @@ pub async fn chat_completion(
         if status < 500 && status != 429 {
             break;
         }
-        eprintln!(
-            "[commentaires] requête de traduction refusée (essai {}/2) : {last}",
-            attempt + 1
-        );
+        eprintln!("[commentaires] requête de traduction refusée (essai {attempt}/2) : {last}");
         sleep(
             ms(o.retry_delay, if status == 429 { 10_000 } else { 3000 }),
             signal,
@@ -1734,8 +1914,10 @@ async fn chat_attempt(
         o.roster.as_ref(),
         o.match_label.as_deref(),
     );
-    let mut raw =
-        parse_translation(&chat_completion(system, &user, cfg, o, temperature, true).await?);
+    let ids: Vec<i64> = lines.iter().map(|l| l.i).collect();
+    let mut raw = parse_translation(
+        &chat_completion_for(system, &user, cfg, o, temperature, true, &ids).await?,
+    );
     // Ligne seule renvoyée sous un autre id : c'est bien elle.
     if lines.len() == 1 && raw.len() == 1 && !raw.contains_key(&lines[0].i) {
         let fr = raw.pop().map(|(_, v)| v).unwrap_or_default();
@@ -1824,10 +2006,42 @@ pub async fn translate_batch(
     if cfg.translate_engine == TranslateEngine::Mt {
         return translate_batch_mt(lines, cfg, o).await;
     }
-    let system = translate_system_prompt();
+    if let (Some(prev), [line]) = (o.previous.as_deref(), lines) {
+        if let Some(l) = redo_line(line, prev, context, cfg, o).await? {
+            return Ok(vec![l]);
+        }
+    }
+    let system = batch_system_prompt(cfg);
     let mut out = translate_chat(&system, lines, context, cfg, o).await?;
     repair_lines(lines, &mut out, context, cfg, o).await;
     Ok(out)
+}
+
+/// « Retraduire ce passage » : la ligne seule, en texte brut, avec la
+/// traduction signalée comme mauvaise. Deux essais (le second plus libre) ;
+/// `None` si le modèle rend encore la même phrase ou une réponse invalide.
+async fn redo_line(
+    line: &TranslateLine,
+    previous: &str,
+    context: &[String],
+    cfg: &CommentaryConfig,
+    o: &TranslateContext,
+) -> Result<Option<TranslatedLine>, ServiceError> {
+    let note = format!(
+        "Un spectateur a signalé que cette traduction de la ligne est mauvaise : « {previous} ». Relis l'anglais et le contexte, puis propose une autre traduction, juste et naturelle, différente de celle-ci."
+    );
+    let same = |fr: &str| fold(fr) == fold(previous);
+    for temperature in [0.3, 0.7] {
+        let fr = plain_attempt_note(line, context, cfg, o, temperature, Some(&note)).await?;
+        if let Some(fr) = fr.filter(|f| !f.is_empty() && !same(f)) {
+            return Ok(Some(TranslatedLine {
+                i: line.i,
+                fr,
+                untranslated: false,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// Consigne ajoutée pour reprendre une ligne mal traduite.

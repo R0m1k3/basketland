@@ -164,6 +164,10 @@ export interface SettingsPage {
     minimax: MinimaxSettingsView;
     openai: OpenAiSettingsView;
     openai_model_placeholder: string;
+    /** Réglages de vitesse de la traduction locale. */
+    translate_tuning: TranslateTuningView;
+    /** Bilans des derniers matchs traduits, le plus récent d'abord. */
+    translate_runs: TranslateRun[];
   } | null;
   version: { commit: string | null; builtAt: string | null };
   version_text: string;
@@ -265,4 +269,51 @@ export interface EuroleaguePage {
   standings: EuroStandingRow[];
   /** Journée du classement affiché. */
   standings_round: number | null;
+}
+
+/** Réglages de vitesse de la traduction locale (Paramètres). */
+export interface TranslateTuningView {
+  /** Lots traduits en même temps par Ollama. */
+  parallel: number;
+  parallelDefault: number;
+  prompt: 'complet' | 'court';
+  /** Réponse compacte imposée par schéma. */
+  compact: boolean;
+}
+
+/** Bilan du dernier travail de traduction d'un match. */
+export interface TranslateRun {
+  matchId: number | null;
+  /** Date du bilan (ISO). */
+  at: string;
+  label: string | null;
+  translateModel: string;
+  transcribeModel: string;
+  parallel: number;
+  prompt: 'complet' | 'court';
+  compact: boolean;
+  numCtx: number | null;
+  /** Place du modèle sur la carte graphique (Ollama embarqué). */
+  gpu: string | null;
+  chunks: number;
+  chunksTotal: number;
+  seconds: number;
+  /** Minutes de vidéo traduites par minute de calcul. */
+  speed: number;
+  /** Le match a été traduit jusqu'au bout par ce travail. */
+  finished: boolean;
+  stats: {
+    requests: number;
+    failed: number;
+    wholeRetries: number;
+    targetedRetries: number;
+    splits: number;
+    plain: number;
+    repairs: number;
+    outputTokens: number;
+    tokensPerSec: number | null;
+    promptTokens: number;
+    promptSec: number;
+    requestSec: number;
+  };
 }

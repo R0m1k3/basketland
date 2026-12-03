@@ -299,11 +299,35 @@ pub async fn commentary_post(
             Err(r) => return r,
         };
         let action = body.get("action").and_then(Value::as_str);
-        if !matches!(action, Some("start" | "retry" | "stop")) {
+        if !matches!(action, Some("start" | "retry" | "stop" | "redo")) {
             return error(
                 StatusCode::BAD_REQUEST,
-                "action invalide (attendu : 'start', 'retry' ou 'stop')",
+                "action invalide (attendu : 'start', 'retry', 'stop' ou 'redo')",
             );
+        }
+        if action == Some("redo") {
+            // « Retraduire ce passage » `{ t }` : réservé aux administrateurs.
+            if let Err(r) = require_admin(&st, &headers).await {
+                return r;
+            }
+            let Some(t) = body.get("t").and_then(Value::as_f64) else {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "t invalide (attendu : la position de lecture en secondes)",
+                );
+            };
+            let r = blocking(&st, move |md| {
+                let (ok, message) = md.commentary.redo_passage(id, t);
+                (
+                    if ok { 202 } else { 200 },
+                    json!({ "commentary": md.commentary.status(id).to_json(), "message": message, "redo": ok }),
+                )
+            })
+            .await;
+            return match r {
+                Ok((code, v)) => json_response(status_of(code), &v),
+                Err(r) => r,
+            };
         }
         let enqueue = |opts: EnqueueOptions| {
             blocking(&st, move |md| {

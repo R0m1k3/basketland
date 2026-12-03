@@ -12,6 +12,8 @@ export interface CommentaryState {
   reason?: string;
   /** Piste en cours : fin des sous-titres prêts d'un seul tenant depuis la position de lecture. */
   available_until?: number;
+  /** Temps restant estimé avant la fin de la traduction du match (s). */
+  eta_sec?: number;
   /** Plages de vidéo déjà traduites (piste partielle). */
   covered?: [number, number][];
   /** Arrêtée à la demande : « Reprendre la traduction » la relance. */
@@ -53,6 +55,14 @@ function rangeAt(covered: [number, number][] | undefined, t: number): [number, n
 }
 
 /** Raison renvoyée par le serveur (en minuscule), en début de phrase. */
+/** Temps restant, arrondi : « moins d'une minute », « 25 min », « 1 h 10 ». */
+function remaining(sec: number): string {
+  const min = Math.round(sec / 60);
+  if (min < 1) return 'moins d’une minute';
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}`;
+}
+
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** Une ligne d'état du bandeau. */
@@ -130,6 +140,7 @@ export default function CommentaryStatus({
   onStart,
   onRelaunch,
   onStop,
+  onRedo,
   position = 0,
 }: {
   state: CommentaryState | null;
@@ -142,6 +153,8 @@ export default function CommentaryStatus({
   onRelaunch?: () => Promise<CommandResult>;
   /** « Arrêter la traduction » : retirée de la file ou interrompue, ce qui est traduit reste. */
   onStop?: () => Promise<CommandResult>;
+  /** « Retraduire ce passage » (administrateurs seulement ; absent sinon). */
+  onRedo?: () => Promise<CommandResult>;
   /** Position de lecture (s), lue à chaque mise à jour du statut. */
   position?: number;
 }) {
@@ -199,13 +212,16 @@ export default function CommentaryStatus({
     if (ahead > 0) {
       // Ce qui compte pour le spectateur : l'avance sur la lecture, pas la part du match.
       title = `Sous-titres en direct · ${lead(ahead)}`;
-      detail = `Prêts jusqu’à ${fmtTime(until as number)} ; la traduction continue devant la lecture${share !== null ? ` (${share} % du match traduit)` : ''}.`;
+      const eta = state.eta_sec ? `, fin dans environ ${remaining(state.eta_sec)}` : '';
+      detail = `Prêts jusqu’à ${fmtTime(until as number)} ; la traduction continue devant la lecture${share !== null ? ` (${share} % du match traduit${eta})` : ''}.`;
     } else {
       title = `${state.phase ? PHASE_LABEL[state.phase] : 'Traduction des commentaires'}${download(state.progress, state.phase)}`;
       detail =
         state.phase === 'preparation'
           ? 'Démarrage : chargement des modèles de transcription et de traduction (10 à 30 s).'
-          : 'Les sous-titres de ce passage arrivent dans quelques secondes (traduction minute par minute, à partir d’ici).';
+          : `Les sous-titres de ce passage arrivent dans quelques secondes (traduction minute par minute, à partir d’ici)${
+              state.eta_sec ? ` ; match entier dans environ ${remaining(state.eta_sec)}` : ''
+            }.`;
     }
   } else if (status === 'queued') {
     tone = 'text-flame-hot';
@@ -253,7 +269,9 @@ export default function CommentaryStatus({
   const relaunchBlocked = status === 'running';
 
   const translationLine: Line = { tone, dot, spinning, title, detail };
-  const showButtons = manualStart || translationStop || status === 'failed' || (canRelaunch && confirming !== 'traduction');
+  /** Sous-titre mal traduit : les lignes des 30 dernières secondes repassent par le traducteur. */
+  const canRedo = !!onRedo && status === 'ready';
+  const showButtons = manualStart || translationStop || canRedo || status === 'failed' || (canRelaunch && confirming !== 'traduction');
 
   return (
     <div className="panel-soft px-4 py-3">
@@ -284,6 +302,17 @@ export default function CommentaryStatus({
               >
                 {STOP_ICON}
                 Arrêter la traduction
+              </button>
+            )}
+            {canRedo && onRedo && (
+              <button
+                type="button"
+                onClick={() => void run(onRedo, true)}
+                disabled={busy}
+                className={RELAUNCH_CLASS}
+                title="Administrateurs : refaire traduire les sous-titres des 30 dernières secondes"
+              >
+                Retraduire ce passage
               </button>
             )}
             {status === 'failed' && (

@@ -331,12 +331,12 @@ impl CommentaryDeps {
                         .map_err(CommentaryError::from)
                 })
             }),
-            open_transcriber: Some(Arc::new(|cfg, _signal| {
+            open_transcriber: Some(Arc::new(|cfg, signal| {
                 Box::pin(async move {
                     if cfg.transcribe_mode != ServiceMode::Embedded {
                         return Ok(remote_transcriber(cfg, default_transcribe()));
                     }
-                    let s = WhisperSession::open(&cfg.transcribe_model, None)
+                    let s = WhisperSession::open_with(&cfg.transcribe_model, None, Some(&signal))
                         .await
                         .map_err(|e| CommentaryError::service(e, Service::Transcription))?;
                     let s2 = s.clone();
@@ -380,7 +380,7 @@ impl CommentaryDeps {
                             close: noop_close(),
                         });
                     }
-                    let s = OllamaSession::open(None)
+                    let s = OllamaSession::open_with(None, Some(&signal))
                         .await
                         .map_err(|e| CommentaryError::service(e, Service::Traduction))?;
                     if let Err(e) = s
@@ -1211,6 +1211,13 @@ impl Commentary {
                     cdb::commentary_cues_before(db, match_id, c.start_ts, CONTEXT_LINES, None)
                 })
                 .map_err(db_err)?;
+            // « Retraduire ce passage » : la ligne garde son ancienne
+            // traduction, donnée au modèle comme celle à ne pas refaire, et
+            // remise en place si rien de mieux ne sort.
+            let previous = Some(js::trim(&c.text_fr).to_string())
+                .filter(|fr| !fr.is_empty() && fr != js::trim(&c.text_en));
+            let mut line_ctx = o.clone();
+            line_ctx.previous = previous.clone();
             let res = (deps.translate)(
                 vec![TranslateLine {
                     i: c.seq,
@@ -1219,16 +1226,36 @@ impl Commentary {
                 }],
                 context,
                 cfg.clone(),
-                o.clone(),
+                line_ctx,
             )
-            .await?;
-            if let Some(r) = res.first() {
-                if r.i == c.seq && !r.untranslated && !js::trim(&r.fr).is_empty() {
-                    self.db()
-                        .with(|db| cdb::set_commentary_cue_translation(db, match_id, c.seq, &r.fr))
-                        .map_err(db_err)?;
-                    fixed += 1;
+            .await;
+            let res = match res {
+                Ok(r) => r,
+                Err(e) => {
+                    // Service en panne : les lignes signalées restantes
+                    // retrouvent leur traduction au lieu de disparaître.
+                    for c in &rows[k..] {
+                        let fr = js::trim(&c.text_fr);
+                        if !fr.is_empty() && fr != js::trim(&c.text_en) {
+                            let _ = self.db().with(|db| {
+                                cdb::set_commentary_cue_translation(db, match_id, c.seq, fr)
+                            });
+                        }
+                    }
+                    return Err(e);
                 }
+            };
+            let new_fr = res
+                .first()
+                .filter(|r| r.i == c.seq && !r.untranslated && !js::trim(&r.fr).is_empty())
+                .map(|r| r.fr.clone());
+            if new_fr.is_some() {
+                fixed += 1;
+            }
+            if let Some(fr) = new_fr.or(previous) {
+                self.db()
+                    .with(|db| cdb::set_commentary_cue_translation(db, match_id, c.seq, &fr))
+                    .map_err(db_err)?;
             }
         }
         if let Some(t) = self.track(match_id).filter(|t| t.complete != 0) {
@@ -1602,6 +1629,43 @@ impl Commentary {
                 secs,
                 done_now as f64 * chunk_sec / secs,
             );
+        }
+        // Bilan gardé par match (dernier travail qui a traduit au moins un
+        // tronçon), avec les réglages en vigueur : c'est ce que montre
+        // « Vitesse de traduction » dans les Paramètres.
+        if let Some(st) = stats
+            .as_ref()
+            .filter(|s| done_now > 0 && s.summary().is_some())
+        {
+            let secs = t0.elapsed().as_secs_f64().max(1.0);
+            let tuning = crate::media::commentary_ai::translate_tuning();
+            let local = cfg.translate_provider == TranslateProvider::Ollama;
+            let v = json!({
+                "label": leftover_ctx.match_label,
+                "translateModel": cfg.translate_model,
+                "transcribeModel": cfg.transcribe_model,
+                "parallel": cfg.parallel,
+                "prompt": if tuning.short_prompt { "court" } else { "complet" },
+                "compact": local && tuning.compact,
+                "numCtx": local.then(crate::media::local_ai::ollama_num_ctx),
+                "gpu": if cfg.translate_mode == ServiceMode::Embedded {
+                    crate::media::local_ai::last_gpu_usage()
+                } else {
+                    None
+                },
+                "chunks": done_now,
+                "chunksTotal": total,
+                "seconds": secs.round(),
+                "speed": (done_now as f64 * chunk_sec / secs * 10.0).round() / 10.0,
+                "finished": matches!(outcome, Ok(false)),
+                "stats": st.to_json(),
+            });
+            if let Err(e) = self
+                .db()
+                .with(|c| crate::db::kv_set(c, &cdb::translation_run_key(job.match_id), &v))
+            {
+                eprintln!("[commentaires] bilan non gardé : {e}");
+            }
         }
         let paused = match outcome {
             Ok(p) => p,

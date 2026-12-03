@@ -143,6 +143,23 @@ pub struct CommentaryStatus {
     /// Arrêtée à la demande (« Arrêter la traduction ») : ni lancement à la
     /// lecture ni travail de fond, jusqu'à « Reprendre la traduction ».
     pub stopped: bool,
+    /// Temps restant estimé avant la fin de la traduction du match (s),
+    /// d'après le rythme du travail en cours.
+    pub eta_sec: Option<f64>,
+}
+
+/// Temps restant d'un travail : rythme mesuré depuis son premier avancement
+/// (`pace` : instant en ms, tronçons faits alors). `None` tant que deux
+/// tronçons ne sont pas passés (estimation trop fragile) ou s'il ne reste rien.
+pub fn eta_sec(pace: Option<(f64, f64)>, now_ms: f64, done: f64, total: f64) -> Option<f64> {
+    let (t0, d0) = pace?;
+    let made = done - d0;
+    let left = total - done;
+    let elapsed = (now_ms - t0) / 1000.0;
+    if made < 2.0 || left <= 0.0 || elapsed <= 0.0 {
+        return None;
+    }
+    Some((elapsed / made * left).round())
 }
 
 impl CommentaryStatus {
@@ -157,6 +174,7 @@ impl CommentaryStatus {
             reason: None,
             models: None,
             stopped: false,
+            eta_sec: None,
         }
     }
 
@@ -203,6 +221,9 @@ impl CommentaryStatus {
         }
         if self.stopped {
             m.insert("stopped".into(), Value::Bool(true));
+        }
+        if let Some(e) = self.eta_sec {
+            m.insert("eta_sec".into(), n(e));
         }
         Value::Object(m)
     }
@@ -616,6 +637,9 @@ struct Running {
     id: u64,
     job: Job,
     progress: Option<CommentaryProgress>,
+    /// Premier avancement en tronçons de ce travail : (instant en ms, tronçons
+    /// faits). Sert à estimer le temps restant.
+    pace: Option<(f64, f64)>,
     ok_id: Option<String>,
     signal: AbortSignal,
     /// Interrompu pour laisser passer un match regardé : remis en file, sans compter d'échec.
@@ -1288,6 +1312,7 @@ impl Commentary {
                     ok_id: self.get_match(job.match_id).and_then(|m| m.video_ok_id),
                     job: job.clone(),
                     progress: None,
+                    pace: None,
                     signal: signal.clone(),
                     preempted: false,
                     stopped: false,
@@ -1393,9 +1418,14 @@ impl Commentary {
         let progress: ProgressFn = Arc::new(move |p: CommentaryProgress| {
             if let Some(inner) = w.upgrade() {
                 let c = Commentary(inner);
+                let now = c.now();
                 let mut st = c.st();
                 if let Some(r) = st.running.as_mut().filter(|r| r.id == id) {
                     r.progress = Some(p);
+                    if r.pace.is_none() && p.phase != CommentaryPhase::Preparation && p.total > 0.0
+                    {
+                        r.pace = Some((now, p.done));
+                    }
                 }
             }
         });
@@ -1457,6 +1487,20 @@ impl Commentary {
                     )))
                 }
             };
+            // Garde-fou (mémoire, délai) : le travail interrompu ferme encore
+            // Whisper et Ollama. Le suivant attend cette fin (15 s au plus),
+            // sinon il se branchait sur un Ollama en train de s'arrêter et
+            // tombait sur « serveur injoignable ».
+            if !handle.is_finished()
+                && tokio::time::timeout(Duration::from_secs(15), &mut handle)
+                    .await
+                    .is_err()
+            {
+                handle.abort();
+                eprintln!(
+                    "[commentaires] match {match_id} : le travail interrompu ne s'est pas arrêté en 15 s"
+                );
+            }
             let res = res.unwrap_or_else(|e| match e {
                 CommentaryError::Service(s) => CommentaryOutcome::failed(
                     FailureKind::Service,
@@ -1650,12 +1694,13 @@ impl Commentary {
 
     /// `commentaryStatus` : statut de la traduction d'un match (contrat de l'API).
     pub fn status(&self, match_id: i64) -> CommentaryStatus {
-        let (job, running_progress) = {
+        let (job, running_progress, pace) = {
             let st = self.st();
             match st.running.as_ref().filter(|r| r.job.match_id == match_id) {
-                Some(r) => (Some(r.job.clone()), Some(r.progress)),
+                Some(r) => (Some(r.job.clone()), Some(r.progress), r.pace),
                 None => (
                     st.queue.iter().find(|j| j.match_id == match_id).cloned(),
+                    None,
                     None,
                 ),
             }
@@ -1669,6 +1714,9 @@ impl Commentary {
             if let Some(p) = p {
                 s.phase = Some(p.phase);
                 s.progress = Some((p.done, p.total));
+                if p.phase != CommentaryPhase::Preparation {
+                    s.eta_sec = eta_sec(pace, self.now(), p.done, p.total);
+                }
             }
             s.available_until = self.available_until(match_id, p.as_ref());
             s.covered = self.covered_ranges(match_id);
@@ -1726,6 +1774,77 @@ impl Commentary {
         s.covered = covered;
         s.stopped = self.stopped(match_id);
         s
+    }
+
+    /// « Retraduire ce passage » (administrateurs) : les sous-titres autour de
+    /// `t` (30 s avant, 5 s après : on clique après avoir lu) repassent un par
+    /// un par le traducteur, avec leur traduction actuelle comme contre-exemple.
+    /// Ils sont masqués le temps de la reprise, puis reviennent, retraduits ou
+    /// à défaut tels qu'ils étaient. Piste complète seulement : pendant la
+    /// traduction du match, la file est déjà occupée par lui.
+    pub fn redo_passage(&self, match_id: i64, t: f64) -> (bool, String) {
+        if !t.is_finite() || t < 0.0 {
+            return (false, "Position de lecture invalide.".into());
+        }
+        if !self.ready(match_id) {
+            return (
+                false,
+                "Possible une fois la traduction de ce match terminée.".into(),
+            );
+        }
+        let (from, to) = (t - 30.0, t + 5.0);
+        let seqs = match self
+            .0
+            .db
+            .with(|c| cdb::flag_commentary_cues(c, match_id, from, to))
+        {
+            Ok(s) => s,
+            Err(e) => return (false, format!("Retraduction impossible : {e}")),
+        };
+        if seqs.is_empty() {
+            return (false, "Aucun sous-titre à retraduire à cet endroit.".into());
+        }
+        let _ = self
+            .0
+            .db
+            .with(|c| db::kv_delete(c, &format!("commentary-leftovers:{match_id}")));
+        let r = self.enqueue(
+            match_id,
+            EnqueueOptions {
+                priority: true,
+                force: false,
+                explicit: true,
+            },
+        );
+        if !r.queued {
+            // Rien n'est parti (traduction inactive, ou une reprise de ce
+            // match tourne déjà et ne verrait pas ces lignes) : elles reviennent.
+            let _ = self
+                .0
+                .db
+                .with(|c| cdb::unflag_commentary_cues(c, match_id, &seqs));
+            return (
+                false,
+                if r.started {
+                    "Une retraduction de ce match est déjà en cours : réessayez dans un instant."
+                        .into()
+                } else {
+                    r.message
+                },
+            );
+        }
+        println!(
+            "[commentaires] match {match_id} : {} sous-titre(s) à retraduire autour de {} s",
+            seqs.len(),
+            t.round()
+        );
+        (
+            true,
+            format!(
+                "{} sous-titre(s) en cours de retraduction : ils reviennent dans moins d'une minute.",
+                seqs.len()
+            ),
+        )
     }
 
     fn stopped_key(match_id: i64) -> String {
