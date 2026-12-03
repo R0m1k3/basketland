@@ -242,6 +242,34 @@ pub struct WhisperSession {
     closed: Arc<AtomicBool>,
 }
 
+/// Échec d'une transcription embarquée. `service` : panne de Whisper (délai
+/// dépassé, processus mort, mémoire épuisée), à réessayer sans la compter
+/// contre le match ; sinon l'erreur vient du fichier ou d'une interruption.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhisperFailure {
+    pub message: String,
+    pub service: bool,
+}
+
+/// Délai d'une transcription embarquée : `WHISPER_REQUEST_TIMEOUT_MS`, sinon
+/// trois fois la durée du tronçon, dix minutes au moins (un Whisper sur
+/// processeur reste sous cette borne ; sur carte, un tronçon prend quelques
+/// secondes).
+pub fn whisper_request_timeout(chunk_sec: f64) -> Duration {
+    let n = std::env::var("WHISPER_REQUEST_TIMEOUT_MS")
+        .ok()
+        .map_or(f64::NAN, |v| crate::api::js_number(&v));
+    if n.is_finite() && n >= 1.0 {
+        return Duration::from_millis(n as u64);
+    }
+    let chunk = if chunk_sec.is_finite() && chunk_sec > 0.0 {
+        chunk_sec
+    } else {
+        120.0
+    };
+    Duration::from_secs_f64((chunk * 3.0).max(600.0))
+}
+
 fn whisper_ready_error(e: Option<&Value>) -> String {
     match e {
         None | Some(Value::Null) => "Whisper : échec du chargement".into(),
@@ -271,7 +299,38 @@ pub fn ollama_num_ctx() -> u32 {
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
         .filter(|n| (2048..=131_072).contains(n))
-        .unwrap_or(8192)
+        .unwrap_or_else(|| {
+            // Prompt court (Paramètres) : prompt, effectif, lot et réponse
+            // tiennent dans 4096, soit deux fois moins de mémoire par place.
+            if super::commentary_ai::translate_tuning().short_prompt {
+                4096
+            } else {
+                8192
+            }
+        })
+}
+
+/// Silence toléré pendant le téléchargement d'un modèle (`OLLAMA_PULL_IDLE_MS`,
+/// 60 s par défaut ; Ollama envoie son avancement plusieurs fois par seconde).
+pub fn pull_idle_timeout() -> Duration {
+    let n = std::env::var("OLLAMA_PULL_IDLE_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| *n >= 100)
+        .unwrap_or(60_000);
+    Duration::from_millis(n)
+}
+
+/// Dernière place du modèle de traduction sur la carte (`/api/ps`), pour le
+/// bilan d'un travail : « 100 % sur la carte », ou la part restée en mémoire
+/// vive quand le modèle déborde.
+static LAST_GPU_USAGE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn last_gpu_usage() -> Option<String> {
+    LAST_GPU_USAGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// Carte imposée à un processus enfant (`OLLAMA_CUDA_DEVICE`,
@@ -316,6 +375,17 @@ impl WhisperSession {
     /// prêt (`WHISPER_LOAD_TIMEOUT_MS`, 30 min par défaut ; le premier
     /// lancement le télécharge).
     pub async fn open(model: &str, timeout: Option<Duration>) -> Result<WhisperSession, String> {
+        Self::open_with(model, timeout, None).await
+    }
+
+    /// [`Self::open`] interruptible : « Arrêter la traduction » pendant le
+    /// chargement (ou le téléchargement) du modèle ferme le processus tout de
+    /// suite, au lieu d'attendre qu'il soit prêt.
+    pub async fn open_with(
+        model: &str,
+        timeout: Option<Duration>,
+        signal: Option<&AbortSignal>,
+    ) -> Result<WhisperSession, String> {
         let p = embedded_paths();
         let (python, worker, name) = (p.python.clone(), p.worker.clone(), "Whisper");
         let models = models_dir();
@@ -378,7 +448,14 @@ impl WhisperSession {
                 30 * 60_000
             })
         });
-        let r = match tokio::time::timeout(timeout, ready).await {
+        let loaded = tokio::select! {
+            r = tokio::time::timeout(timeout, ready) => r,
+            _ = wait_aborted(signal) => {
+                s.close().await;
+                return Err(format!("chargement de {name} interrompu"));
+            }
+        };
+        let r = match loaded {
             Ok(Ok(Ok(msg))) => Ok(msg),
             Ok(Ok(Err(e))) => Err(e),
             Ok(Err(_)) => Err(s
@@ -419,12 +496,39 @@ impl WhisperSession {
         signal: Option<&AbortSignal>,
         hotwords: Option<&str>,
     ) -> Result<Transcript, String> {
+        self.transcribe_within(file, prompt, signal, hotwords, None)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    /// [`Self::transcribe`] avec un délai (`limit`) et la nature de l'échec.
+    /// Un worker qui ne répond plus (carte bloquée, processus figé) retenait
+    /// le travail jusqu'au délai général de la file (des heures) : passé
+    /// `limit`, la requête est abandonnée et la session fermée. Délai dépassé,
+    /// processus mort (SIGKILL, mémoire épuisée) ou session fermée sont des
+    /// pannes du service (`service`) : le match n'y est pour rien.
+    pub async fn transcribe_within(
+        &self,
+        file: &str,
+        prompt: Option<&str>,
+        signal: Option<&AbortSignal>,
+        hotwords: Option<&str>,
+        limit: Option<Duration>,
+    ) -> Result<Transcript, WhisperFailure> {
+        let service = |message: String| WhisperFailure {
+            message,
+            service: true,
+        };
+        let other = |message: String| WhisperFailure {
+            message,
+            service: false,
+        };
         if self.closed.load(Ordering::SeqCst) {
-            return Err("session Whisper fermée".into());
+            return Err(service("session Whisper fermée".into()));
         }
         if is_aborted(signal) {
             self.spawn_close();
-            return Err("transcription interrompue".into());
+            return Err(other("transcription interrompue".into()));
         }
         let mut req = Map::new();
         req.insert("file".into(), Value::from(file));
@@ -439,26 +543,46 @@ impl WhisperSession {
             req.insert("voices".into(), Value::from(true));
         }
         let (id, rx) = self.worker.request(req).await;
+        let expired = async {
+            match limit {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        };
         let reply = tokio::select! {
             r = rx => r.unwrap_or_else(|_| Err("session Whisper fermée".into())),
             _ = wait_aborted(signal) => {
                 self.worker.forget(id);
                 self.spawn_close();
-                return Err("transcription interrompue".into());
+                return Err(other("transcription interrompue".into()));
+            }
+            _ = expired => {
+                self.worker.forget(id);
+                self.spawn_close();
+                return Err(service(format!(
+                    "Whisper ne répond plus (aucun résultat après {} s) : session arrêtée",
+                    limit.unwrap_or_default().as_secs()
+                )));
             }
         };
         match reply {
             Ok(msg) if msg.get("ok").is_some_and(|v| crate::js::truthy(Some(v))) => Ok(
                 parse_verbose_json(msg.get("result").unwrap_or(&Value::Null)),
             ),
-            Ok(msg) => Err(format!(
-                "Whisper : {}",
-                match msg.get("error") {
+            Ok(msg) => {
+                let e = match msg.get("error") {
                     None | Some(Value::Null) => "transcription impossible".into(),
                     Some(v) => js_string(v),
-                }
-            )),
-            Err(e) => Err(e),
+                };
+                // Mémoire de la carte épuisée : le fichier n'y est pour rien.
+                let oom = e.to_lowercase().contains("out of memory");
+                Err(WhisperFailure {
+                    message: format!("Whisper : {e}"),
+                    service: oom,
+                })
+            }
+            // Le processus s'est arrêté sans répondre (tué, mémoire épuisée…).
+            Err(e) => Err(service(e)),
         }
     }
 
@@ -606,6 +730,14 @@ pub struct OllamaSession {
 impl OllamaSession {
     /// Démarre `ollama serve` si besoin et attend qu'il réponde (90 s par défaut).
     pub async fn open(timeout: Option<Duration>) -> Result<OllamaSession, String> {
+        Self::open_with(timeout, None).await
+    }
+
+    /// [`Self::open`] interruptible pendant l'attente du démarrage.
+    pub async fn open_with(
+        timeout: Option<Duration>,
+        signal: Option<&AbortSignal>,
+    ) -> Result<OllamaSession, String> {
         let s = OllamaSession {
             child: Mutex::new(None),
             base: embedded_ollama_url(),
@@ -701,6 +833,10 @@ impl OllamaSession {
             if sup.has_exited() {
                 break;
             }
+            if is_aborted(signal) {
+                s.close().await;
+                return Err("démarrage d'Ollama interrompu".into());
+            }
             if ollama_up(&s.base).await {
                 let t = tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let gpu = if jsre!(r"library=(cuda|rocm)|CUDA|compute=\d", "i").is_match(&t) {
@@ -753,9 +889,17 @@ impl OllamaSession {
             .header("Content-Type", TEXT_PLAIN)
             .body(json!({ "model": name, "stream": true }).to_string())
             .send();
+        let idle = pull_idle_timeout();
+        let stalled = || {
+            format!(
+                "Ollama : téléchargement de {name} bloqué (aucune donnée depuis {} s)",
+                idle.as_secs()
+            )
+        };
         let res = tokio::select! {
             r = req => r.map_err(|_| "fetch failed".to_string())?,
             _ = wait_aborted(signal) => return Err("This operation was aborted".into()),
+            _ = tokio::time::sleep(idle) => return Err(stalled()),
         };
         if !res.status().is_success() {
             return Err(format!(
@@ -768,9 +912,13 @@ impl OllamaSession {
         let mut last = Value::Object(Map::new());
         let mut logged_tenth = -1.0;
         loop {
+            // Un téléchargement figé (connexion morte sans fermeture) bloquait
+            // le travail jusqu'au délai général : sans octet pendant `idle`,
+            // il échoue en panne du service et repart au prochain essai.
             let chunk = tokio::select! {
                 c = stream.chunk() => c.map_err(|_| "terminated".to_string())?,
                 _ = wait_aborted(signal) => return Err("This operation was aborted".into()),
+                _ = tokio::time::sleep(idle) => return Err(stalled()),
             };
             let Some(chunk) = chunk else { break };
             buf.extend_from_slice(&chunk);
@@ -864,9 +1012,11 @@ impl OllamaSession {
         else {
             return;
         };
-        if let Some(line) = gpu_usage_line(&v, name) {
+        let line = gpu_usage_line(&v, name);
+        if let Some(line) = &line {
             println!("[ollama] {line}");
         }
+        *LAST_GPU_USAGE.lock().unwrap_or_else(|e| e.into_inner()) = line;
     }
 
     /// Arrête `ollama serve` s'il a été lancé par cette session (10 s de grâce).

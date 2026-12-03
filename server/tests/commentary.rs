@@ -1734,3 +1734,95 @@ async fn une_couleur_par_commentateur_sur_tout_le_match() {
     assert_eq!(saved["voices"].as_array().unwrap().len(), 2);
     assert_eq!(saved["chunks"].as_array().unwrap().len(), 3);
 }
+
+// ------------------------------------------------------------------ retraduire un passage, temps restant
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retraduire_un_passage() {
+    let _g = LOCK.lock().await;
+    let t = ondemand();
+    let (deps, _) = fake_deps(Fake::default());
+    let (r, _) = run(&t.svc, D, false, &deps, CommentaryControl::run_to_end()).await;
+    assert!(r.unwrap().ok);
+    let before = t.svc.served_cues(D);
+    assert_eq!(before.len(), 6);
+    let target = before[1].clone();
+
+    // Traducteur qui note la traduction signalée et en rend une autre.
+    type Seen = Vec<(String, Option<String>)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (mut fix, _) = fake_deps(Fake::default());
+    let (s2, f2) = (seen.clone(), fail.clone());
+    fix.translate = Arc::new(move |lines, _ctx, _cfg, o| {
+        let (s2, f2) = (s2.clone(), f2.clone());
+        Box::pin(async move {
+            let untranslated = f2.load(std::sync::atomic::Ordering::SeqCst);
+            Ok(lines
+                .iter()
+                .map(|l| {
+                    s2.lock().unwrap().push((l.en.clone(), o.previous.clone()));
+                    basketland_server::media::commentary_ai::TranslatedLine {
+                        i: l.i,
+                        fr: if untranslated {
+                            l.en.clone()
+                        } else {
+                            format!("NOUVEAU {}", l.en)
+                        },
+                        untranslated,
+                    }
+                })
+                .collect())
+        })
+    });
+    t.svc.set_runner(Some(t.svc.runner_with(fix)));
+
+    // Rien à cet endroit : aucune ligne touchée.
+    let (ok, msg) = t.svc.redo_passage(D, 500.0);
+    assert!(!ok, "{msg}");
+    assert_eq!(t.svc.served_cues(D).len(), 6);
+
+    // Le sous-titre lu juste avant le clic repasse par le traducteur, avec
+    // son ancienne traduction comme contre-exemple.
+    let (ok, msg) = t.svc.redo_passage(D, target.start_ts + 3.0);
+    assert!(ok, "{msg}");
+    assert!(msg.starts_with("1 sous-titre(s)"), "{msg}");
+    t.svc.idle().await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![(target.text_en.clone(), Some(target.text_fr.clone()))]
+    );
+    let after = t.svc.served_cues(D);
+    assert_eq!(after.len(), 6);
+    assert_eq!(after[1].text_fr, format!("NOUVEAU {}", target.text_en));
+    assert_eq!(after[0].text_fr, before[0].text_fr);
+
+    // Le modèle ne propose rien de valable : la ligne revient telle quelle,
+    // elle ne reste pas masquée.
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (ok, _) = t.svc.redo_passage(D, target.start_ts + 3.0);
+    assert!(ok);
+    t.svc.idle().await;
+    let last = t.svc.served_cues(D);
+    assert_eq!(last.len(), 6);
+    assert_eq!(last[1].text_fr, format!("NOUVEAU {}", target.text_en));
+    let tr =
+        t.db.with(|c| cdb::get_commentary_track(c, D))
+            .unwrap()
+            .unwrap();
+    assert_eq!((tr.complete, tr.untranslated), (1, 0));
+}
+
+#[test]
+fn temps_restant_estime() {
+    use basketland_server::media::commentary::eta_sec;
+    // Pas de rythme connu, ou moins de deux tronçons passés : pas d'estimation.
+    assert_eq!(eta_sec(None, 10_000.0, 5.0, 60.0), None);
+    assert_eq!(eta_sec(Some((0.0, 4.0)), 60_000.0, 5.0, 60.0), None);
+    // 4 tronçons en 120 s : 30 s par tronçon, 50 restants.
+    assert_eq!(
+        eta_sec(Some((0.0, 6.0)), 120_000.0, 10.0, 60.0),
+        Some(1500.0)
+    );
+    assert_eq!(eta_sec(Some((0.0, 6.0)), 120_000.0, 60.0, 60.0), None);
+}

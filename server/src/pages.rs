@@ -700,6 +700,8 @@ pub fn parametres(c: &Connection, session: &Session) -> rusqlite::Result<Value> 
                 .unwrap_or_else(crate::media::hls_fetch::fetch_parallel_default),
             "minimax": settings::minimax_settings_view(&s),
             "translate": settings::translate_settings_view(&s),
+            "translate_tuning": settings::translate_tuning_view(&s),
+            "translate_runs": crate::commentary_db::recent_translation_runs(c, 12)?,
             "openai": settings::openai_settings_view(&s),
             "openai_model_placeholder": settings::OPENAI_MODEL_PLACEHOLDER,
         })

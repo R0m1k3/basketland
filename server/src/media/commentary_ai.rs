@@ -28,12 +28,13 @@ use crate::api::js_num_value;
 use crate::js::{self, jsre};
 use crate::jsval::{js_parse, js_string};
 use crate::settings::{self, env, env_trim, keys, Settings};
+use futures_util::StreamExt;
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
@@ -215,8 +216,43 @@ fn trim_url(s: Option<String>) -> String {
     js::trim(&t).trim_end_matches('/').to_string()
 }
 
-/// Requêtes de traduction simultanées (`TRANSLATE_PARALLEL`, 2 par défaut).
+/// Réglages de vitesse de la traduction locale choisis dans les Paramètres
+/// (posés au démarrage et à chaque enregistrement, lus par chaque travail).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TranslateTuning {
+    /// Lots traduits en même temps par Ollama (1 à 8) ; `None` : `TRANSLATE_PARALLEL`, sinon 2.
+    pub parallel: Option<usize>,
+    /// Prompt court ([`TRANSLATE_SHORT_PROMPT`]) et contexte de 4096 au lieu de 8192.
+    pub short_prompt: bool,
+    /// Réponse compacte `{"<id>":"<traduction>"}` imposée par schéma.
+    pub compact: bool,
+}
+
+static TUNING: Mutex<TranslateTuning> = Mutex::new(TranslateTuning {
+    parallel: None,
+    short_prompt: false,
+    compact: false,
+});
+
+pub fn set_translate_tuning(t: TranslateTuning) {
+    *TUNING.lock().unwrap_or_else(|e| e.into_inner()) = t;
+}
+
+pub fn translate_tuning() -> TranslateTuning {
+    *TUNING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Requêtes de traduction simultanées avec Ollama : choix des Paramètres,
+/// sinon `TRANSLATE_PARALLEL`, sinon 2.
 pub fn translate_parallel() -> usize {
+    match translate_tuning().parallel {
+        Some(n) => n.clamp(1, 8),
+        None => translate_parallel_default(),
+    }
+}
+
+/// Sans choix dans les Paramètres : `TRANSLATE_PARALLEL`, sinon 2.
+pub fn translate_parallel_default() -> usize {
     int_env("TRANSLATE_PARALLEL", 2.0, 1.0, 8.0) as usize
 }
 
@@ -682,15 +718,54 @@ pub fn translate_system_prompt() -> String {
             ),
         }
     }
-    TRANSLATE_SYSTEM_PROMPT.to_string()
+    base_prompt().to_string()
+}
+
+/// Prompt court (réglage « prompt court ») : mêmes règles, glossaire réduit à
+/// l'essentiel, environ trois fois moins de jetons. Il tient avec l'effectif,
+/// un lot et la réponse dans un contexte de 4096.
+pub const TRANSLATE_SHORT_PROMPT: &str = include_str!("translate_prompt_short.txt");
+
+fn base_prompt() -> &'static str {
+    if translate_tuning().short_prompt {
+        TRANSLATE_SHORT_PROMPT.trim_end()
+    } else {
+        TRANSLATE_SYSTEM_PROMPT
+    }
+}
+
+/// Début de la consigne de réponse, à la fin des prompts.
+const ANSWER_MARK: &str = "\n\nRéponds uniquement";
+
+/// Consigne de la réponse compacte : une clé par ligne, plus de `"i"` ni de
+/// `"fr"` à écrire (un cinquième de jetons en moins par lot).
+const COMPACT_ANSWER: &str = "Réponds uniquement avec ce JSON, sans texte autour : {\"<id>\":\"<traduction>\"} — une clé par ligne de « lines » (son id, entre guillemets), dans le même ordre, et rien d'autre.";
+
+/// Réponse compacte demandée pour ce modèle ? (Réglage des Paramètres, avec
+/// Ollama seulement : une API en ligne garde le format d'origine.)
+pub fn compact_answer(cfg: &CommentaryConfig) -> bool {
+    translate_tuning().compact && cfg.translate_provider == TranslateProvider::Ollama
+}
+
+/// Prompt système des lots pour cette configuration : [`translate_system_prompt`],
+/// avec la consigne de réponse compacte quand elle est demandée.
+pub fn batch_system_prompt(cfg: &CommentaryConfig) -> String {
+    let p = translate_system_prompt();
+    if !compact_answer(cfg) {
+        return p;
+    }
+    let cut = p.rfind(ANSWER_MARK).unwrap_or(p.len());
+    format!("{}\n\n{COMPACT_ANSWER}", p[..cut].trim_end())
 }
 
 /// Dernier recours pour une ligne : mêmes consignes basket, réponse en texte brut.
 pub fn plain_translate_prompt() -> &'static str {
-    static P: OnceLock<String> = OnceLock::new();
-    P.get_or_init(|| {
-        let p = TRANSLATE_SYSTEM_PROMPT;
-        let cut = p.rfind("\n\nRéponds uniquement").unwrap_or(p.len());
+    static FULL: OnceLock<String> = OnceLock::new();
+    static SHORT: OnceLock<String> = OnceLock::new();
+    let short = translate_tuning().short_prompt;
+    (if short { &SHORT } else { &FULL }).get_or_init(|| {
+        let p = base_prompt();
+        let cut = p.rfind(ANSWER_MARK).unwrap_or(p.len());
         format!("{}\n\nRéponds uniquement avec la traduction française de la ligne demandée, sur une seule ligne : ni guillemets, ni étiquette, ni explication.", &p[..cut])
     })
 }
@@ -710,9 +785,120 @@ pub struct TranslateLine {
     pub strong: bool,
 }
 
+/// Mesures d'un travail de traduction (toutes requêtes confondues) : combien
+/// d'appels au modèle, combien de reprises, et le débit réel du modèle quand
+/// le serveur le donne (Ollama : `eval_count`, `eval_duration`…). Sert au
+/// bilan écrit dans le journal en fin de travail ([`TranslateStats::summary`]).
+#[derive(Debug, Default)]
+pub struct TranslateStats {
+    /// Requêtes envoyées au modèle (tous essais).
+    pub requests: AtomicU64,
+    /// Requêtes sans réponse exploitable (réseau, délai dépassé, HTTP ≥ 400).
+    pub failed: AtomicU64,
+    /// Lots redemandés en entier (réponse décalée ou trop douteuse).
+    pub whole_retries: AtomicU64,
+    /// Reprises limitées aux lignes manquantes d'un lot.
+    pub targeted_retries: AtomicU64,
+    /// Lots coupés en deux.
+    pub splits: AtomicU64,
+    /// Lignes demandées seules, en texte brut (dernier recours).
+    pub plain: AtomicU64,
+    /// Lignes reprises avec la consigne stricte (anglais resté, nom perdu).
+    pub repairs: AtomicU64,
+    /// Jetons de prompt comptés par le serveur et temps passé à les lire (ns) :
+    /// un temps élevé dit que le cache du prompt ne joue pas.
+    pub prompt_tokens: AtomicU64,
+    pub prompt_ns: AtomicU64,
+    /// Jetons produits et temps passé à les produire (ns).
+    pub output_tokens: AtomicU64,
+    pub output_ns: AtomicU64,
+    /// Temps total des requêtes, vu d'ici (ms).
+    pub wall_ms: AtomicU64,
+}
+
+impl TranslateStats {
+    fn add(counter: &AtomicU64, n: u64) {
+        counter.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// Compteurs de débit d'une réponse native d'Ollama.
+    fn record_ollama(&self, d: Option<&Value>) {
+        let n = |k: &str| js::prop(d, k).and_then(Value::as_u64).unwrap_or(0);
+        Self::add(&self.prompt_tokens, n("prompt_eval_count"));
+        Self::add(&self.prompt_ns, n("prompt_eval_duration"));
+        Self::add(&self.output_tokens, n("eval_count"));
+        Self::add(&self.output_ns, n("eval_duration"));
+    }
+
+    /// Débit du modèle (jetons produits par seconde), si le serveur l'a donné.
+    pub fn tokens_per_sec(&self) -> Option<f64> {
+        let ns = self.output_ns.load(Ordering::Relaxed);
+        let n = self.output_tokens.load(Ordering::Relaxed);
+        (ns > 0 && n > 0).then(|| n as f64 / (ns as f64 / 1e9))
+    }
+
+    /// Compteurs en JSON (bilan gardé par match, affiché dans les Paramètres).
+    pub fn to_json(&self) -> Value {
+        let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        json!({
+            "requests": g(&self.requests),
+            "failed": g(&self.failed),
+            "wholeRetries": g(&self.whole_retries),
+            "targetedRetries": g(&self.targeted_retries),
+            "splits": g(&self.splits),
+            "plain": g(&self.plain),
+            "repairs": g(&self.repairs),
+            "outputTokens": g(&self.output_tokens),
+            "tokensPerSec": self.tokens_per_sec().map(|t| (t * 10.0).round() / 10.0),
+            "promptTokens": g(&self.prompt_tokens),
+            "promptSec": (g(&self.prompt_ns) as f64 / 1e8).round() / 10.0,
+            "requestSec": (g(&self.wall_ms) as f64 / 100.0).round() / 10.0,
+        })
+    }
+
+    /// Bilan sur une ligne ; `None` si aucune requête n'est partie.
+    pub fn summary(&self) -> Option<String> {
+        let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        let requests = g(&self.requests);
+        if requests == 0 {
+            return None;
+        }
+        let mut s = format!(
+            "{requests} requête(s) en {:.0} s cumulées ({} échouée(s)) ; reprises : {} lot(s) entier(s), {} ciblée(s), {} lot(s) coupé(s), {} ligne(s) en texte brut, {} réparation(s)",
+            g(&self.wall_ms) as f64 / 1000.0,
+            g(&self.failed),
+            g(&self.whole_retries),
+            g(&self.targeted_retries),
+            g(&self.splits),
+            g(&self.plain),
+            g(&self.repairs),
+        );
+        if let Some(tps) = self.tokens_per_sec() {
+            s.push_str(&format!(
+                " ; {} jetons produits à {tps:.0} jetons/s, {} jetons de prompt lus en {:.0} s",
+                g(&self.output_tokens),
+                g(&self.prompt_tokens),
+                g(&self.prompt_ns) as f64 / 1e9
+            ));
+        }
+        Some(s)
+    }
+}
+
+fn count(o: &TranslateContext, pick: impl Fn(&TranslateStats) -> &AtomicU64) {
+    if let Some(s) = &o.stats {
+        TranslateStats::add(pick(s), 1);
+    }
+}
+
 /// Contexte d'une traduction.
 #[derive(Clone, Default)]
 pub struct TranslateContext {
+    /// Mesures du travail en cours (facultatif).
+    pub stats: Option<Arc<TranslateStats>>,
+    /// « Retraduire ce passage » : traduction actuelle de la ligne, jugée
+    /// mauvaise par un spectateur ; le modèle doit en proposer une autre.
+    pub previous: Option<String>,
     /// Match en cours (« Memphis Grizzlies @ Portland Trail Blazers »).
     pub match_label: Option<String>,
     /// Effectif du match (donné au LLM, toléré par le contrôle des noms).
@@ -935,6 +1121,19 @@ pub fn parse_translation(content: &str) -> IndexMap<i64, String> {
         other => other.as_ref(),
     };
     let Some(Value::Array(list)) = list else {
+        // Réponse compacte : {"<id>":"<traduction>"}, seule ou sous « t ».
+        let map = match &data {
+            Some(Value::Object(o)) => match o.get("t") {
+                Some(Value::Object(t)) => Some(t),
+                _ => Some(o),
+            },
+            _ => None,
+        };
+        for (k, v) in map.into_iter().flatten() {
+            if let (Ok(id), Value::String(fr)) = (k.trim().parse::<i64>(), v) {
+                out.insert(id, squash(fr));
+            }
+        }
         return out;
     };
     for item in list {
@@ -1311,6 +1510,28 @@ fn translation_schema() -> Value {
     })
 }
 
+/// Schéma de la réponse compacte : une propriété obligatoire par ligne
+/// demandée, dans l'ordre, et aucune autre. Le modèle ne peut ni sauter une
+/// ligne, ni en ajouter, ni changer un numéro. Seuls `properties`, `required`
+/// et `additionalProperties` servent : la base de tout convertisseur de
+/// schéma en grammaire.
+pub fn compact_schema(ids: &[i64]) -> Value {
+    let mut props = Map::new();
+    for i in ids {
+        props.insert(i.to_string(), json!({ "type": "string" }));
+    }
+    json!({
+        "type": "object",
+        "properties": props,
+        "required": ids.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
+        "additionalProperties": false,
+    })
+}
+
+/// Ollama a refusé le schéma de la réponse compacte (version trop ancienne) :
+/// plus envoyé jusqu'au redémarrage, la consigne du prompt suffit.
+static SCHEMA_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// TranslateGemma n'accepte qu'un message utilisateur : gabarit Gemma brut.
 pub fn needs_raw_gemma(model: &str) -> bool {
     jsre!("translategemma", "i").is_match(model)
@@ -1340,6 +1561,23 @@ pub fn chat_body(
     temperature: f64,
     json_mode: bool,
 ) -> String {
+    chat_body_for(system, user, cfg, temperature, json_mode, &[])
+}
+
+/// [`chat_body`] d'un lot dont on connaît les lignes (`ids`) : avec la réponse
+/// compacte et l'Ollama embarqué, le schéma exact du lot est imposé.
+pub fn chat_body_for(
+    system: &str,
+    user: &str,
+    cfg: &CommentaryConfig,
+    temperature: f64,
+    json_mode: bool,
+    ids: &[i64],
+) -> String {
+    let compact = json_mode
+        && !ids.is_empty()
+        && compact_answer(cfg)
+        && !SCHEMA_REFUSED.load(Ordering::Relaxed);
     let native = cfg.translate_mode == ServiceMode::Embedded;
     let raw = native && needs_raw_gemma(&cfg.translate_model);
     let t = js_num_value(temperature);
@@ -1354,6 +1592,9 @@ pub fn chat_body(
         b.insert("raw".into(), Value::Bool(true));
         b.insert("stream".into(), Value::Bool(false));
         b.insert("keep_alive".into(), Value::from("10m"));
+        if compact {
+            b.insert("format".into(), compact_schema(ids));
+        }
         b.insert(
             "options".into(),
             json!({ "temperature": t, "top_p": 0.9, "num_ctx": ollama_num_ctx(), "num_predict": 1200, "stop": ["<end_of_turn>"] }),
@@ -1368,7 +1609,9 @@ pub fn chat_body(
         // pour traduire des sous-titres ; sans effet sur un modèle qui ne
         // réfléchit pas.
         b.insert("think".into(), Value::Bool(false));
-        if json_mode && schema_safe(&cfg.translate_model) {
+        if compact {
+            b.insert("format".into(), compact_schema(ids));
+        } else if json_mode && !compact_answer(cfg) && schema_safe(&cfg.translate_model) {
             b.insert("format".into(), translation_schema());
         }
         b.insert(
@@ -1467,31 +1710,52 @@ pub async fn chat_completion(
     temperature: f64,
     json_mode: bool,
 ) -> Result<String, ServiceError> {
+    chat_completion_for(system, user, cfg, o, temperature, json_mode, &[]).await
+}
+
+/// [`chat_completion`] d'un lot dont on connaît les lignes (`ids`, voir [`chat_body_for`]).
+pub async fn chat_completion_for(
+    system: &str,
+    user: &str,
+    cfg: &CommentaryConfig,
+    o: &TranslateContext,
+    temperature: f64,
+    json_mode: bool,
+    ids: &[i64],
+) -> Result<String, ServiceError> {
     let native = cfg.translate_mode == ServiceMode::Embedded;
     let raw = native && needs_raw_gemma(&cfg.translate_model);
     let url = chat_url(cfg);
     let timeout = translate_timeout(o);
-    let body = chat_body(system, user, cfg, temperature, json_mode);
+    let mut body = chat_body_for(system, user, cfg, temperature, json_mode, ids);
     let signal = o.signal.as_ref();
     let minimax = cfg.translate_provider == TranslateProvider::Minimax;
     let online = minimax || cfg.translate_provider == TranslateProvider::Openai;
     let mut last = String::new();
-    for attempt in 0..2 {
+    let mut attempt = 0;
+    while attempt < 2 {
+        attempt += 1;
         if is_aborted(signal) {
             return Err(ServiceError::new(
                 "traduction interrompue",
                 Service::Traduction,
             ));
         }
-        let res = match send(
+        count(o, |s| &s.requests);
+        let started = std::time::Instant::now();
+        let sent = send(
             post_json(&url, &body, &cfg.translate_api_key),
             timeout,
             signal,
         )
-        .await
-        {
+        .await;
+        let res = match sent {
             Sent::Ok(r) => r,
             Sent::Failed(why) => {
+                count(o, |s| &s.failed);
+                if let Some(s) = &o.stats {
+                    TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+                }
                 last = format!(
                     "serveur de traduction injoignable ({}) : {why}",
                     cfg.translate_url
@@ -1504,7 +1768,7 @@ pub async fn chat_completion(
                 eprintln!(
                     "[commentaires] requête de traduction échouée ({}, essai {}/2, délai {} s) : {why}",
                     cfg.translate_model,
-                    attempt + 1,
+                    attempt,
                     timeout.as_secs()
                 );
                 sleep(ms(o.retry_delay, 3000), signal).await;
@@ -1515,6 +1779,12 @@ pub async fn chat_completion(
         if res.status().is_success() {
             let data = body_text(res, signal).await.and_then(|t| js_parse(&t));
             let d = data.as_ref();
+            if let Some(s) = &o.stats {
+                TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+                if native {
+                    s.record_ollama(d);
+                }
+            }
             if minimax {
                 let code = js::prop(js::prop(d, "base_resp"), "status_code");
                 if js::truthy(code) {
@@ -1562,6 +1832,25 @@ pub async fn chat_completion(
             });
         }
         let detail = detail_of(body_text(res, signal).await);
+        count(o, |s| &s.failed);
+        if let Some(s) = &o.stats {
+            TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+        }
+        // Schéma de la réponse compacte refusé par cet Ollama : la requête
+        // repart sans lui (la consigne du prompt reste), une fois pour toutes.
+        if native
+            && (status == 400 || status == 500)
+            && body.contains("\"format\":{")
+            && jsre!("format|schema|grammar", "i").is_match(&detail)
+            && !SCHEMA_REFUSED.swap(true, Ordering::Relaxed)
+        {
+            eprintln!(
+                "[commentaires] schéma de la réponse compacte refusé par Ollama (HTTP {status} — {detail}) : envoyé sans schéma désormais"
+            );
+            body = chat_body_for(system, user, cfg, temperature, json_mode, ids);
+            attempt -= 1;
+            continue;
+        }
         let api = if minimax { "API MiniMax" } else { "API OpenAI" };
         last = if online {
             match status {
@@ -1577,10 +1866,7 @@ pub async fn chat_completion(
         if status < 500 && status != 429 {
             break;
         }
-        eprintln!(
-            "[commentaires] requête de traduction refusée (essai {}/2) : {last}",
-            attempt + 1
-        );
+        eprintln!("[commentaires] requête de traduction refusée (essai {attempt}/2) : {last}");
         sleep(
             ms(o.retry_delay, if status == 429 { 10_000 } else { 3000 }),
             signal,
@@ -1609,6 +1895,8 @@ struct Attempt {
     got: IndexMap<i64, String>,
     missing: usize,
     suspect: usize,
+    /// Lignes renvoyées sous un numéro qui n'était pas demandé : réponse décalée.
+    extra: usize,
 }
 
 async fn chat_attempt(
@@ -1626,8 +1914,10 @@ async fn chat_attempt(
         o.roster.as_ref(),
         o.match_label.as_deref(),
     );
-    let mut raw =
-        parse_translation(&chat_completion(system, &user, cfg, o, temperature, true).await?);
+    let ids: Vec<i64> = lines.iter().map(|l| l.i).collect();
+    let mut raw = parse_translation(
+        &chat_completion_for(system, &user, cfg, o, temperature, true, &ids).await?,
+    );
     // Ligne seule renvoyée sous un autre id : c'est bien elle.
     if lines.len() == 1 && raw.len() == 1 && !raw.contains_key(&lines[0].i) {
         let fr = raw.pop().map(|(_, v)| v).unwrap_or_default();
@@ -1654,6 +1944,7 @@ async fn chat_attempt(
         missing: lines.len() - got.len() + extra,
         got,
         suspect,
+        extra,
     })
 }
 
@@ -1685,6 +1976,9 @@ async fn plain_attempt_note(
     );
     if let Some(n) = note {
         user = format!("{n}\n\n{user}");
+        count(o, |s| &s.repairs);
+    } else {
+        count(o, |s| &s.plain);
     }
     let fr = parse_plain_translation(
         &chat_completion(plain_translate_prompt(), &user, cfg, o, temperature, false).await?,
@@ -1712,10 +2006,42 @@ pub async fn translate_batch(
     if cfg.translate_engine == TranslateEngine::Mt {
         return translate_batch_mt(lines, cfg, o).await;
     }
-    let system = translate_system_prompt();
+    if let (Some(prev), [line]) = (o.previous.as_deref(), lines) {
+        if let Some(l) = redo_line(line, prev, context, cfg, o).await? {
+            return Ok(vec![l]);
+        }
+    }
+    let system = batch_system_prompt(cfg);
     let mut out = translate_chat(&system, lines, context, cfg, o).await?;
     repair_lines(lines, &mut out, context, cfg, o).await;
     Ok(out)
+}
+
+/// « Retraduire ce passage » : la ligne seule, en texte brut, avec la
+/// traduction signalée comme mauvaise. Deux essais (le second plus libre) ;
+/// `None` si le modèle rend encore la même phrase ou une réponse invalide.
+async fn redo_line(
+    line: &TranslateLine,
+    previous: &str,
+    context: &[String],
+    cfg: &CommentaryConfig,
+    o: &TranslateContext,
+) -> Result<Option<TranslatedLine>, ServiceError> {
+    let note = format!(
+        "Un spectateur a signalé que cette traduction de la ligne est mauvaise : « {previous} ». Relis l'anglais et le contexte, puis propose une autre traduction, juste et naturelle, différente de celle-ci."
+    );
+    let same = |fr: &str| fold(fr) == fold(previous);
+    for temperature in [0.3, 0.7] {
+        let fr = plain_attempt_note(line, context, cfg, o, temperature, Some(&note)).await?;
+        if let Some(fr) = fr.filter(|f| !f.is_empty() && !same(f)) {
+            return Ok(Some(TranslatedLine {
+                i: line.i,
+                fr,
+                untranslated: false,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// Consigne ajoutée pour reprendre une ligne mal traduite.
@@ -1762,17 +2088,34 @@ async fn repair_lines(
         rcfg.translate_model = m.to_string();
     }
     let rcfg = &rcfg;
-    let tries = todo.iter().map(|&k| {
-        let line = lines.iter().find(|l| l.i == out[k].i).cloned();
-        async move {
-            let line = line?;
-            plain_attempt_note(&line, context, rcfg, o, 0.0, Some(REPAIR_NOTE))
-                .await
-                .ok()
-                .flatten()
-        }
-    });
-    let fixed = futures_util::future::join_all(tries).await;
+    let tries: Vec<_> = todo
+        .iter()
+        .copied()
+        .map(|k| {
+            let line = lines.iter().find(|l| l.i == out[k].i).cloned();
+            async move {
+                let line = line?;
+                plain_attempt_note(&line, context, rcfg, o, 0.0, Some(REPAIR_NOTE))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        })
+        .collect();
+    // Ollama ne sert que quelques requêtes à la fois et ce lot occupe déjà une
+    // de ses places : les reprises passent l'une après l'autre. Lancées toutes
+    // ensemble, elles attendaient chez Ollama et cette attente comptait dans
+    // le délai de chaque requête (faux « serveur injoignable »). Une API en
+    // ligne les prend toutes en même temps.
+    let at_once = if cfg.translate_provider == TranslateProvider::Ollama {
+        1
+    } else {
+        todo.len()
+    };
+    let fixed: Vec<Option<String>> = futures_util::stream::iter(tries)
+        .buffered(at_once)
+        .collect()
+        .await;
     let mut n = 0;
     for (&k, fr) in todo.iter().zip(fixed) {
         let Some(fr) = fr else { continue };
@@ -1798,6 +2141,62 @@ async fn repair_lines(
 
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Un lot dont le reste est sain (numéros respectés, lignes cohérentes) mais
+/// où quelques lignes manquent ou sont refusées : on garde les lignes bonnes
+/// et on ne redemande que les manquantes, au lieu de refaire traduire tout le
+/// lot puis ses moitiés (deux à quatre fois le travail pour une seule ligne).
+/// `None` : le cas ne s'applique pas (lot complet, décalé, douteux ou vide).
+async fn translate_missing(
+    system: &str,
+    lines: &[TranslateLine],
+    context: &[String],
+    cfg: &CommentaryConfig,
+    o: &TranslateContext,
+    r: &Attempt,
+) -> Result<Option<Vec<TranslatedLine>>, ServiceError> {
+    let n = lines.len();
+    let healthy = r.extra == 0 && r.suspect < 2usize.max(n.div_ceil(4));
+    if n < 2 || r.missing == 0 || r.got.is_empty() || !healthy {
+        return Ok(None);
+    }
+    let todo: Vec<TranslateLine> = lines
+        .iter()
+        .filter(|l| !r.got.contains_key(&l.i))
+        .cloned()
+        .collect();
+    // Contexte : ce qui se dit juste avant la première ligne manquante.
+    let first = lines
+        .iter()
+        .position(|l| !r.got.contains_key(&l.i))
+        .unwrap_or(0);
+    let mut ctx: Vec<String> = context.to_vec();
+    ctx.extend(lines[..first].iter().map(|l| l.en.clone()));
+    let ctx = ctx[ctx.len().saturating_sub(CONTEXT_LINES)..].to_vec();
+    count(o, |s| &s.targeted_retries);
+    let mut redone: IndexMap<i64, TranslatedLine> = translate_chat(system, &todo, &ctx, cfg, o)
+        .await?
+        .into_iter()
+        .map(|l| (l.i, l))
+        .collect();
+    Ok(Some(
+        lines
+            .iter()
+            .map(|l| match r.got.get(&l.i) {
+                Some(fr) => TranslatedLine {
+                    i: l.i,
+                    fr: fr.clone(),
+                    untranslated: false,
+                },
+                None => redone.swap_remove(&l.i).unwrap_or(TranslatedLine {
+                    i: l.i,
+                    fr: l.en.clone(),
+                    untranslated: true,
+                }),
+            })
+            .collect(),
+    ))
+}
+
 fn translate_chat<'a>(
     system: &'a str,
     lines: &'a [TranslateLine],
@@ -1810,13 +2209,21 @@ fn translate_chat<'a>(
             return Ok(Vec::new());
         }
         let mut best = chat_attempt(system, lines, context, cfg, o, 0.2).await?;
+        if let Some(out) = translate_missing(system, lines, context, cfg, o, &best).await? {
+            return Ok(out);
+        }
         if doubtful(&best, lines.len()) {
+            count(o, |s| &s.whole_retries);
             let again = chat_attempt(system, lines, context, cfg, o, 0.0).await?;
             if badness(&again) < badness(&best) {
                 best = again;
             }
+            if let Some(out) = translate_missing(system, lines, context, cfg, o, &best).await? {
+                return Ok(out);
+            }
         }
         if doubtful(&best, lines.len()) && lines.len() > 1 {
+            count(o, |s| &s.splits);
             let mid = lines.len().div_ceil(2);
             let (head, tail) = lines.split_at(mid);
             let mut a = translate_chat(system, head, context, cfg, o).await?;
@@ -1928,15 +2335,21 @@ pub async fn mt_complete(
                 Service::Traduction,
             ));
         }
-        let res = match send(
+        count(o, |s| &s.requests);
+        let started = std::time::Instant::now();
+        let sent = send(
             post_json(&url, &body, &cfg.translate_api_key),
             timeout,
             signal,
         )
-        .await
-        {
+        .await;
+        let res = match sent {
             Sent::Ok(r) => r,
             Sent::Failed(why) => {
+                count(o, |s| &s.failed);
+                if let Some(s) = &o.stats {
+                    TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+                }
                 last = format!(
                     "serveur de traduction injoignable ({}) : {why}",
                     cfg.translate_url

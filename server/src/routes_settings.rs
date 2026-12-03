@@ -73,6 +73,31 @@ fn plan_updates(body: &Map<String, Value>) -> Result<Vec<(&'static str, Option<S
     if let Some(v) = body.get("fetchParallel") {
         updates.push((keys::FETCH_PARALLEL, v.as_u64().map(|n| n.to_string())));
     }
+    if body.contains_key("translateParallel")
+        && !s::is_translate_parallel(body.get("translateParallel"))
+    {
+        return Err("translateParallel invalide (attendu : un entier de 1 à 8, ou null)".into());
+    }
+    if let Some(v) = body.get("translateParallel") {
+        updates.push((keys::TRANSLATE_PARALLEL, v.as_u64().map(|n| n.to_string())));
+    }
+    match body.get("translatePrompt") {
+        None => {}
+        Some(Value::String(p)) if p == "court" => {
+            updates.push((keys::TRANSLATE_PROMPT, Some("court".into())));
+        }
+        Some(Value::String(p)) if p == "complet" => updates.push((keys::TRANSLATE_PROMPT, None)),
+        Some(_) => {
+            return Err("translatePrompt invalide (attendu : 'complet' ou 'court')".into());
+        }
+    }
+    match body.get("translateCompact") {
+        None => {}
+        Some(Value::Bool(on)) => {
+            updates.push((keys::TRANSLATE_COMPACT, on.then(|| "1".to_string())));
+        }
+        Some(_) => return Err("translateCompact invalide (attendu : true ou false)".into()),
+    }
     if let Some(v) = body.get("extraNames") {
         let names = match v {
             Value::Null => None,
@@ -185,7 +210,7 @@ pub async fn post(State(st): State<AppState>, uri: OriginalUri, req: Request) ->
             .await;
         match r {
             Ok(set) => {
-                s::apply_fetch_parallel(&set);
+                s::apply_settings(&set);
                 let mut out = Map::new();
                 out.insert("ok".into(), Value::Bool(true));
                 if let Value::Object(v) = s::settings_view(&set) {
@@ -304,6 +329,52 @@ mod tests {
         assert_eq!(
             plan(json!({"fetchParallel": 24})),
             Ok(vec![("fetch_parallel", Some("24".into()))])
+        );
+        // Vitesse de traduction : lots en parallèle, prompt, réponse compacte.
+        assert_eq!(
+            plan(
+                json!({"translateParallel": 4, "translatePrompt": "court", "translateCompact": true})
+            ),
+            Ok(vec![
+                ("translate_parallel", Some("4".into())),
+                ("translate_prompt", Some("court".into())),
+                ("translate_compact", Some("1".into())),
+            ])
+        );
+        assert_eq!(
+            plan(
+                json!({"translateParallel": null, "translatePrompt": "complet", "translateCompact": false})
+            ),
+            Ok(vec![
+                ("translate_parallel", None),
+                ("translate_prompt", None),
+                ("translate_compact", None),
+            ])
+        );
+        for bad in [
+            json!({"translateParallel": 0}),
+            json!({"translateParallel": 9}),
+            json!({"translatePrompt": "long"}),
+            json!({"translateCompact": "oui"}),
+        ] {
+            assert!(plan(bad.clone()).is_err(), "{bad}");
+        }
+        let tuned = crate::settings::Settings::from_pairs([
+            ("translate_parallel", "3"),
+            ("translate_prompt", "court"),
+            ("translate_compact", "1"),
+        ]);
+        assert_eq!(
+            crate::settings::translate_tuning(&tuned),
+            crate::media::commentary_ai::TranslateTuning {
+                parallel: Some(3),
+                short_prompt: true,
+                compact: true,
+            }
+        );
+        assert_eq!(
+            crate::settings::settings_view(&tuned)["translateTuning"]["prompt"],
+            "court"
         );
         assert_eq!(
             plan(json!({"fetchParallel": null})),

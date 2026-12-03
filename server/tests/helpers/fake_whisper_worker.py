@@ -38,6 +38,11 @@ for line in sys.stdin:
     req = json.loads(line)
     if req["file"].endswith("lent.ogg"):
         continue  # ne répond jamais (interruption)
+    if req["file"].endswith("tue.ogg"):
+        os._exit(137)  # processus tué pendant la transcription (mémoire épuisée)
+    if req["file"].endswith("memoire.ogg"):
+        send({"id": req["id"], "ok": False, "error": "CUDA failed with error out of memory"})
+        continue
     if req["file"].endswith("erreur.ogg"):
         send({"id": req["id"], "ok": False, "error": "fichier illisible"})
         continue

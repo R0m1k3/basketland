@@ -35,6 +35,12 @@ pub mod keys {
     pub const FETCH_PARALLEL: &str = "fetch_parallel";
     /// Noms à respecter dans les sous-titres (commentateurs, surnoms…), un par ligne.
     pub const EXTRA_NAMES: &str = "extra_names";
+    /// Lots traduits en même temps par Ollama (1 à 8).
+    pub const TRANSLATE_PARALLEL: &str = "translate_parallel";
+    /// Prompt de traduction : 'court' ou absent (complet).
+    pub const TRANSLATE_PROMPT: &str = "translate_prompt";
+    /// Réponse compacte imposée par schéma : '1' ou absent.
+    pub const TRANSLATE_COMPACT: &str = "translate_compact";
     /// Modèle de secours (même fournisseur) pour les lignes mal traduites.
     pub const TRANSLATE_REPAIR_MODEL: &str = "translate_repair_model";
 }
@@ -288,6 +294,51 @@ pub fn fetch_parallel(s: &Settings) -> Option<usize> {
         .map(|n| n as usize)
 }
 
+/// Bornes de `translateParallel`.
+pub const TRANSLATE_PARALLEL_MAX: u64 = 8;
+
+/// Valeur acceptée pour `translateParallel` : entier de 1 à 8, ou null (défaut).
+pub fn is_translate_parallel(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Null) => true,
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .is_some_and(|n| (1..=TRANSLATE_PARALLEL_MAX).contains(&n)),
+        _ => false,
+    }
+}
+
+/// Réglages de vitesse de la traduction locale (« Vitesse de traduction »).
+pub fn translate_tuning(s: &Settings) -> crate::media::commentary_ai::TranslateTuning {
+    crate::media::commentary_ai::TranslateTuning {
+        parallel: s
+            .get(keys::TRANSLATE_PARALLEL)
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|n| (1..=TRANSLATE_PARALLEL_MAX).contains(n))
+            .map(|n| n as usize),
+        short_prompt: s.get(keys::TRANSLATE_PROMPT) == Some("court"),
+        compact: s.get(keys::TRANSLATE_COMPACT) == Some("1"),
+    }
+}
+
+/// Vue des réglages de vitesse (formulaire des Paramètres).
+pub fn translate_tuning_view(s: &Settings) -> Value {
+    let t = translate_tuning(s);
+    json!({
+        "parallel": t.parallel.unwrap_or_else(crate::media::commentary_ai::translate_parallel_default),
+        "parallelDefault": crate::media::commentary_ai::translate_parallel_default(),
+        "prompt": if t.short_prompt { "court" } else { "complet" },
+        "compact": t.compact,
+    })
+}
+
+/// Applique les choix des Paramètres : téléchargement de l'audio et vitesse
+/// de la traduction (dès le prochain travail).
+pub fn apply_settings(s: &Settings) {
+    apply_fetch_parallel(s);
+    crate::media::commentary_ai::set_translate_tuning(translate_tuning(s));
+}
+
 /// Applique le choix des Paramètres au téléchargement de l'audio.
 pub fn apply_fetch_parallel(s: &Settings) {
     crate::media::hls_fetch::set_fetch_parallel(fetch_parallel(s));
@@ -450,6 +501,7 @@ pub fn settings_view(s: &Settings) -> Value {
         "translate": translate_settings_view(s),
         "fetchParallel": fetch_parallel(s).unwrap_or_else(crate::media::hls_fetch::fetch_parallel_default),
         "translateRepairModel": translate_repair_model(s),
+        "translateTuning": translate_tuning_view(s),
         "extraNames": s.get(keys::EXTRA_NAMES).unwrap_or_default(),
     })
 }

@@ -175,6 +175,32 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
   const relaunch = useCallback(() => command('retry'), [command]);
   const stopTranslation = useCallback(() => command('stop'), [command]);
 
+  // « Retraduire ce passage » (administrateurs) : les sous-titres des 30
+  // dernières secondes repassent par le traducteur. Ils disparaissent le temps
+  // de la reprise ; la liste est relue plusieurs fois pour les voir revenir.
+  const redoTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(() => () => redoTimers.current.forEach(clearTimeout), []);
+  const redoPassage = useCallback(
+    (): Promise<CommandResult> =>
+      fetch(`/api/matches/${matchId}/commentary`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'redo', t: Math.max(0, playback.currentTime) }),
+      })
+        .then(async (r) => {
+          const d = (await r.json().catch(() => ({}))) as { redo?: boolean; message?: string; error?: string };
+          const accepted = r.ok && d.redo === true;
+          if (accepted) {
+            void loadSubtitles();
+            redoTimers.current.forEach(clearTimeout);
+            redoTimers.current = [8_000, 20_000, 40_000, 75_000].map((ms) => setTimeout(() => void loadSubtitles(), ms));
+          }
+          return { ok: accepted, accepted, message: d.message ?? d.error ?? (r.ok ? null : `Erreur ${r.status}`) };
+        })
+        .catch(() => ({ ok: false, accepted: false, message: 'Serveur injoignable. Vérifiez votre connexion.' })),
+    [matchId, playback, loadSubtitles],
+  );
+
   // Positions des actions, triées par seq.
   const pos = useMemo(() => positions.slice().sort((a, b) => a[0] - b[0]), [positions]);
   const bySeq = useMemo(() => new Map(plays.map((p) => [p[0], p])), [plays]);
@@ -237,6 +263,7 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
           onStart={startManually}
           onRelaunch={isAdmin ? relaunch : undefined}
           onStop={stopTranslation}
+          onRedo={isAdmin ? redoPassage : undefined}
           position={playback.currentTime}
         />
         {commentary?.status === 'ready' && subtitles.length > 0 && (

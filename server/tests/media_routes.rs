@@ -403,13 +403,13 @@ async fn lancement_de_la_traduction() {
             JSON_WRITE.to_vec(),
             "null",
             400,
-            "action invalide (attendu : 'start', 'retry' ou 'stop')",
+            "action invalide (attendu : 'start', 'retry', 'stop' ou 'redo')",
         ),
         (
             JSON_WRITE.to_vec(),
             r#"{"action":"pause"}"#,
             400,
-            "action invalide (attendu : 'start', 'retry' ou 'stop')",
+            "action invalide (attendu : 'start', 'retry', 'stop' ou 'redo')",
         ),
     ] {
         let res = send(&t, "POST", &p, Some("paul"), &h, body).await;
@@ -420,6 +420,15 @@ async fn lancement_de_la_traduction() {
         );
     }
     let res = post(&t, &p, "paul", r#"{"action":"retry"}"#).await;
+    assert_eq!(
+        (res.status, res.json()),
+        (
+            StatusCode::FORBIDDEN,
+            json!({ "error": "réservé aux administrateurs" })
+        )
+    );
+    // « Retraduire ce passage » : administrateurs seulement.
+    let res = post(&t, &p, "paul", r#"{"action":"redo","t":120}"#).await;
     assert_eq!(
         (res.status, res.json()),
         (
