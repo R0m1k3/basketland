@@ -1213,7 +1213,13 @@ impl Video {
     /// Octets `a..=b` du MP4 (qualité épinglée) et taille du fichier, pour le
     /// cache des blocs : redirections contrôlées comme pour le relais direct,
     /// connexion neuve si le flux cale, lien expiré (403/410) re-résolu.
-    async fn fetch_mp4_range(&self, ok_id: &str, a: u64, b: u64) -> Result<(Bytes, u64), String> {
+    async fn fetch_mp4_range(
+        &self,
+        ok_id: &str,
+        want: Option<&str>,
+        a: u64,
+        b: u64,
+    ) -> Result<(Bytes, u64), String> {
         let i = &self.0;
         let stall =
             Duration::from_millis(
@@ -1231,7 +1237,7 @@ impl Video {
                     continue;
                 }
             };
-            let Some(src) = i.choose_mp4(ok_id, &stream) else {
+            let Some(src) = i.choose_mp4(ok_id, &stream, want) else {
                 return Err("pas de MP4 pour ce replay".into());
             };
             if !okru::is_allowed_media_host(&src.url) {
@@ -1334,6 +1340,43 @@ impl Video {
     /// relayé dans les deux sens. Le téléchargement amont s'arrête quand le
     /// client s'en va (le corps relayé est abandonné avec la réponse).
     pub async fn mp4(&self, db: &Db, ok_id: &str, range_in: Option<&str>) -> VResult<Response> {
+        self.mp4_quality(db, ok_id, range_in, None).await
+    }
+
+    /// Qualités MP4 de ce replay, de la meilleure à la plus légère, et celle
+    /// servie sans choix (`MP4_QUALITY`). Pour le menu « Qualité » du lecteur.
+    pub async fn mp4_qualities(
+        &self,
+        db: &Db,
+        ok_id: &str,
+    ) -> VResult<(Vec<String>, Option<String>)> {
+        self.assert_known(db, ok_id).await?;
+        let i = &self.0;
+        let stream = i.resolve_ok_stream(ok_id, false).await?;
+        let mut names: Vec<String> = stream
+            .mp4
+            .iter()
+            .filter(|m| okru::mp4_height(&m.name).is_some())
+            .map(|m| m.name.clone())
+            .collect();
+        names.sort_by_key(|n| std::cmp::Reverse(okru::mp4_height(n)));
+        names.dedup();
+        let max = i
+            .env_var("MP4_QUALITY")
+            .unwrap_or_else(|| DEFAULT_MP4_QUALITY.to_string());
+        let default = okru::pick_mp4(&stream.mp4, max.trim()).map(|m| m.name.clone());
+        Ok((names, default))
+    }
+
+    /// Comme [`Self::mp4`], avec la qualité choisie dans le lecteur (`full`,
+    /// `hd`…) ; absente ou indisponible pour ce replay : qualité par défaut.
+    pub async fn mp4_quality(
+        &self,
+        db: &Db,
+        ok_id: &str,
+        range_in: Option<&str>,
+        want: Option<&str>,
+    ) -> VResult<Response> {
         self.assert_known(db, ok_id).await?;
         self.touch();
         let i = &self.0;
@@ -1342,14 +1385,15 @@ impl Video {
         // (`MP4_PROXY_CACHE=0` : ancien relais direct sur une connexion).
         if i.env_var("MP4_PROXY_CACHE").as_deref() != Some("0") {
             let stream = i.resolve_ok_stream(ok_id, false).await?;
-            let Some(src) = i.choose_mp4(ok_id, &stream) else {
+            let Some(src) = i.choose_mp4(ok_id, &stream, want) else {
                 return Err(VErr::proxy(404, "pas de MP4 pour ce replay"));
             };
             let file = format!("{ok_id}:{}", src.name);
-            let (v, id) = (self.clone(), ok_id.to_string());
+            // Les blocs de ce fichier doivent tous venir de la même qualité.
+            let (v, id, name) = (self.clone(), ok_id.to_string(), src.name.clone());
             let fetch: crate::mp4_proxy::RangeFetch = Arc::new(move |a, b| {
-                let (v, id) = (v.clone(), id.clone());
-                Box::pin(async move { v.fetch_mp4_range(&id, a, b).await })
+                let (v, id, name) = (v.clone(), id.clone(), name.clone());
+                Box::pin(async move { v.fetch_mp4_range(&id, Some(&name), a, b).await })
             });
             return i
                 .mp4_blocks
@@ -1359,7 +1403,7 @@ impl Video {
         }
         for attempt in 0..2 {
             let stream = i.resolve_ok_stream(ok_id, attempt > 0).await?;
-            let Some(src) = i.choose_mp4(ok_id, &stream) else {
+            let Some(src) = i.choose_mp4(ok_id, &stream, want) else {
                 return Err(VErr::proxy(404, "pas de MP4 pour ce replay"));
             };
             if !okru::is_allowed_media_host(&src.url) {
@@ -2561,8 +2605,14 @@ impl Inner {
 
     /// Qualité MP4 épinglée par okId : les requêtes Range successives d'une
     /// lecture doivent viser le MÊME fichier ; après 15 min sans requête, on
-    /// reprend la meilleure.
-    fn choose_mp4(&self, ok_id: &str, stream: &OkStream) -> Option<Mp4Source> {
+    /// reprend la meilleure. Qualité demandée (`want`) et disponible : servie
+    /// telle quelle, sans toucher à l'épingle.
+    fn choose_mp4(&self, ok_id: &str, stream: &OkStream, want: Option<&str>) -> Option<Mp4Source> {
+        if let Some(w) = want {
+            if let Some(m) = stream.mp4.iter().find(|m| m.name == w) {
+                return Some(m.clone());
+            }
+        }
         let now = self.now_ms();
         let mut st = self.state();
         if let Some(pin) = st.mp4_pins.get_mut(ok_id) {

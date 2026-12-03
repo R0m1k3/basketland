@@ -142,6 +142,18 @@ function writePref(key: string, value: string | null) {
   }
 }
 
+/** Qualité MP4 d'ok.ru proposée par le serveur (`/api/video/<id>/qualities`). */
+interface Mp4Quality {
+  name: string;
+  height: number;
+}
+
+/** Qualité MP4 la plus proche (par le bas) d'une hauteur, sinon la plus légère. */
+function mp4ForHeight(list: Mp4Quality[], height: number): Mp4Quality | null {
+  const below = list.filter((q) => q.height <= height).sort((a, b) => b.height - a.height);
+  return below[0] ?? [...list].sort((a, b) => a.height - b.height)[0] ?? null;
+}
+
 /** Index du niveau le plus proche (par le bas) d'une hauteur donnée. */
 function levelForHeight(levels: { height: number }[], height: number): number {
   let best = -1;
@@ -183,6 +195,8 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
   const hlsRef = useRef<HlsType | null>(null);
   const wantLoadRef = useRef(false);
   const startLoadRef = useRef<() => void>(() => undefined);
+  /** MP4 en cours : adresse de base, qualités possibles, défaut et choix. */
+  const mp4Ref = useRef<{ src: string; list: Mp4Quality[]; def: string | null; cur: string | null } | null>(null);
 
   const [reloadKey, setReloadKey] = useState(0);
   const [started, setStarted] = useState(false);
@@ -249,6 +263,30 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
   }, [playback, subDelay]);
 
   /**
+   * Change de fichier MP4 (`null` : qualité par défaut du serveur) en gardant
+   * la position et l'état lecture / pause.
+   */
+  const switchMp4 = useCallback((name: string | null) => {
+    const v = videoRef.current;
+    const m = mp4Ref.current;
+    if (!v || !m) return;
+    const height = m.list.find((q) => q.name === (name ?? m.def))?.height ?? null;
+    setActiveHeight(height);
+    if (name === m.cur) return;
+    m.cur = name;
+    const t = v.currentTime;
+    const play = !v.paused;
+    const resume = () => {
+      v.removeEventListener('loadedmetadata', resume);
+      if (t > 0) v.currentTime = t;
+      if (play) void v.play().catch(() => undefined);
+    };
+    v.addEventListener('loadedmetadata', resume);
+    setError(null);
+    v.src = name ? `${m.src}?q=${encodeURIComponent(name)}` : m.src;
+  }, []);
+
+  /**
    * Chargement du flux. Dépendances : la source (et le bouton « Réessayer »)
    * UNIQUEMENT — un re-rendu ne doit jamais détruire l'instance hls.js.
    */
@@ -262,8 +300,25 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     if (kind === 'mp4') {
       video.preload = 'metadata';
       video.src = src;
+      const m = { src, list: [] as Mp4Quality[], def: null as string | null, cur: null as string | null };
+      mp4Ref.current = m;
       startLoadRef.current = () => undefined;
+      // Qualités du replay : menu « Qualité » et choix mémorisé appliqué.
+      fetch(src.replace(/file\.mp4$/, 'qualities'), { credentials: 'same-origin' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { qualities?: Mp4Quality[]; default?: string | null } | null) => {
+          if (disposed || !d) return;
+          m.list = (d.qualities ?? []).filter((q) => q.height > 0);
+          m.def = d.default ?? null;
+          setLevels(m.list.map((q) => ({ height: q.height, label: `${q.height}p` })));
+          const pref = readPref('bl:quality');
+          const pick = pref && pref !== 'auto' ? mp4ForHeight(m.list, Number(pref)) : null;
+          switchMp4(pick && pick.name !== m.def ? pick.name : null);
+        })
+        .catch(() => undefined);
       return () => {
+        disposed = true;
+        mp4Ref.current = null;
         video.removeAttribute('src');
         video.load();
       };
@@ -398,7 +453,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
       hlsRef.current = null;
       startLoadRef.current = () => undefined;
     };
-  }, [src, kind, reloadKey]);
+  }, [src, kind, reloadKey, switchMp4]);
 
   /** Intention de lecture (survol, focus, clic) : on commence à charger. */
   const warmUp = useCallback(() => {
@@ -611,11 +666,16 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
   const chooseQuality = useCallback((q: Quality) => {
     setQuality(q);
     writePref('bl:quality', String(q));
+    const m = mp4Ref.current;
+    if (m) {
+      switchMp4(q === 'auto' ? null : (mp4ForHeight(m.list, q)?.name ?? null));
+      return;
+    }
     const hls = hlsRef.current;
     if (!hls) return;
     // `nextLevel` bascule au prochain segment : pas de vidage brutal du tampon.
     hls.nextLevel = q === 'auto' ? -1 : levelForHeight(hls.levels, q);
-  }, []);
+  }, [switchMp4]);
 
   const chooseSize = useCallback((s: SubSize) => {
     setSubSize(s);

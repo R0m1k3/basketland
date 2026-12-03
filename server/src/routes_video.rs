@@ -89,6 +89,44 @@ pub async fn file_mp4(
     headers: HeaderMap,
 ) -> Response {
     let r = range(&headers);
-    let fut = async { respond(st.video.mp4(&st.db, &ok_id, r.as_deref()).await) };
+    let q = Query::parse(uri.query());
+    // `?q=hd` : qualité choisie dans le lecteur (noms ok.ru connus seulement).
+    let want = q
+        .get("q")
+        .filter(|n| crate::okru::mp4_height(n).is_some())
+        .map(str::to_string);
+    let fut = async {
+        respond(
+            st.video
+                .mp4_quality(&st.db, &ok_id, r.as_deref(), want.as_deref())
+                .await,
+        )
+    };
+    guarded(&st, &uri, &headers, fut).await
+}
+
+/// Qualités MP4 du replay pour le menu du lecteur :
+/// `{ qualities: [{ name, height }], default }`.
+pub async fn mp4_qualities(
+    State(st): State<AppState>,
+    Path(ok_id): Path<String>,
+    uri: OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    let fut = async {
+        match st.video.mp4_qualities(&st.db, &ok_id).await {
+            Ok((names, default)) => {
+                let list: Vec<_> = names
+                    .iter()
+                    .map(|n| serde_json::json!({ "name": n, "height": crate::okru::mp4_height(n) }))
+                    .collect();
+                crate::api::json_response(
+                    axum::http::StatusCode::OK,
+                    &serde_json::json!({ "qualities": list, "default": default }),
+                )
+            }
+            Err(e) => e.response(),
+        }
+    };
     guarded(&st, &uri, &headers, fut).await
 }

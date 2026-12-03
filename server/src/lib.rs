@@ -151,6 +151,10 @@ pub fn app(state: state::AppState) -> Router {
         .route("/api/video/{ok_id}/asset.ts", get(routes_video::asset))
         .route("/api/video/{ok_id}/file.mp4", get(routes_video::file_mp4))
         .route(
+            "/api/video/{ok_id}/qualities",
+            get(routes_video::mp4_qualities),
+        )
+        .route(
             "/api/matches/{id}/replay",
             post(routes_replay::replay).fallback(method_fallback),
         )
