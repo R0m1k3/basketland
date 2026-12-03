@@ -1781,3 +1781,72 @@ async fn routes_video_protegees_par_session() {
         br#"{"error":"MP4 indisponible : HTTP 404"}"#.to_vec()
     );
 }
+
+// ---------------------------------------------------------------- qualité choisie
+
+#[tokio::test]
+async fn mp4_qualite_choisie_servie_sans_deplacer_l_epingle() {
+    let h = mp4_harness().await;
+    let r =
+        h.v.mp4_quality(&h.db, OK_ID, Some("bytes=0-9"), Some("mobile"))
+            .await
+            .unwrap();
+    assert_eq!(r.status(), 206);
+    body(r).await.unwrap();
+    let exp = h.f.exp();
+    assert_eq!(
+        mp4_call(&h).unwrap().url,
+        signed_mp4("mobile", exp, "vd123.okcdn.ru")
+    );
+    // Sans choix : toujours la qualité par défaut (sd, hd interdit ici).
+    body(h.mp4(Some("bytes=0-9")).await.unwrap()).await.unwrap();
+    let last =
+        h.f.calls()
+            .into_iter()
+            .rfind(|c| c.url.contains("?expires="))
+            .unwrap();
+    assert_eq!(last.url, signed_mp4("sd", exp, "vd123.okcdn.ru"));
+}
+
+#[tokio::test]
+async fn mp4_qualite_absente_retombe_sur_le_defaut() {
+    let h = mp4_harness().await;
+    let r =
+        h.v.mp4_quality(&h.db, OK_ID, Some("bytes=0-9"), Some("full"))
+            .await
+            .unwrap();
+    body(r).await.unwrap();
+    assert_eq!(
+        mp4_call(&h).unwrap().url,
+        signed_mp4("sd", h.f.exp(), "vd123.okcdn.ru")
+    );
+}
+
+#[tokio::test]
+async fn mp4_qualite_choisie_par_blocs_meme_fichier() {
+    let h = mp4_harness_env(&[]).await;
+    let r =
+        h.v.mp4_quality(&h.db, OK_ID, Some("bytes=0-9"), Some("mobile"))
+            .await
+            .unwrap();
+    assert_eq!(r.status(), 206);
+    assert_eq!(body(r).await.unwrap().len(), 10);
+    let exp = h.f.exp();
+    let ups: Vec<_> =
+        h.f.calls()
+            .into_iter()
+            .filter(|c| c.url.contains("?expires="))
+            .collect();
+    assert!(!ups.is_empty());
+    assert!(ups
+        .iter()
+        .all(|c| c.url == signed_mp4("mobile", exp, "vd123.okcdn.ru")));
+}
+
+#[tokio::test]
+async fn mp4_qualites_listees_de_la_meilleure_a_la_plus_legere() {
+    let h = mp4_harness().await;
+    let (names, default) = h.v.mp4_qualities(&h.db, OK_ID).await.unwrap();
+    assert_eq!(names, vec!["sd".to_string(), "mobile".to_string()]);
+    assert_eq!(default.as_deref(), Some("sd"));
+}

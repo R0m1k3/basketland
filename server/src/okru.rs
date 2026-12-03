@@ -303,6 +303,19 @@ pub fn pick_mp4<'a>(sources: &'a [Mp4Source], max: &str) -> Option<&'a Mp4Source
         .or_else(|| best_mp4(sources))
 }
 
+/// Hauteur d'image des qualités MP4 d'ok.ru (`None` : nom inconnu).
+pub fn mp4_height(name: &str) -> Option<u32> {
+    Some(match name {
+        "full" => 1080,
+        "hd" => 720,
+        "sd" => 480,
+        "low" => 360,
+        "lowest" => 240,
+        "mobile" => 144,
+        _ => return None,
+    })
+}
+
 /// Hôtes autorisés pour les médias (anti-SSRF) : `https` exigé, hôtes de
 /// média réellement servis par ok.ru.
 pub fn is_allowed_media_host(url: &str) -> bool {
