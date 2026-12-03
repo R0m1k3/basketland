@@ -25,7 +25,7 @@ use std::time::Duration;
 
 static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-const ENV_KEYS: [&str; 31] = [
+const ENV_KEYS: [&str; 32] = [
     "OLLAMA_CUDA_DEVICE",
     "WHISPER_CUDA_DEVICE",
     "OLLAMA_CONTEXT_LENGTH",
@@ -50,6 +50,7 @@ const ENV_KEYS: [&str; 31] = [
     "MINIMAX_RETRY_MS",
     "WHISPER_PYTHON",
     "WHISPER_WORKER",
+    "WHISPER_REQUEST_TIMEOUT_MS",
     "WHISPER_LOAD_TIMEOUT_MS",
     "OLLAMA_BIN",
     "OLLAMA_PORT",
@@ -631,6 +632,93 @@ async fn lot_decale_nouvel_essai_puis_moities() {
 }
 
 #[tokio::test]
+async fn ligne_manquante_redemandee_seule() {
+    let _g = clean_env().await;
+    const OK: [(i64, &str); 4] = [
+        (1, "Brunson marque à trois points."),
+        (2, "Tatum au cercle."),
+        (3, "Les Knicks mènent 19-16."),
+        (4, "Temps mort Boston."),
+    ];
+    let ok_of = |i: i64| OK.iter().find(|(k, _)| *k == i).unwrap().1;
+    type AskedCtx = (Vec<i64>, Vec<String>);
+    let asked: Arc<Mutex<Vec<AskedCtx>>> = Arc::default();
+    let a2 = asked.clone();
+    let (base, _) = serve(Arc::new(move |_, b| {
+        let req = requested_lines(b);
+        let user = b["messages"][1]["content"].as_str().unwrap_or_default();
+        let payload: Value =
+            serde_json::from_str(&user[user.find('{').unwrap()..]).unwrap_or_default();
+        let context = payload["context"]
+            .as_array()
+            .map(|c| {
+                c.iter()
+                    .map(|x| x.as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        a2.lock()
+            .unwrap()
+            .push((req.iter().map(|l| l.0).collect(), context));
+        // Le lot entier revient sans la ligne 3 ; demandée seule, elle passe.
+        let t: Vec<Value> = req
+            .iter()
+            .filter(|(i, _)| req.len() == 1 || *i != 3)
+            .map(|(i, _)| json!({ "i": i, "fr": ok_of(*i) }))
+            .collect();
+        chat_res(&json!({ "t": t }).to_string())
+    }))
+    .await;
+    let cfg = remote_cfg(&base);
+    let input = lines(&[
+        (1, "Brunson got a three."),
+        (2, "Tatum to the rim."),
+        (3, "Knicks up 19-16."),
+        (4, "Timeout Boston."),
+    ]);
+    let stats = Arc::new(ai::TranslateStats::default());
+    let o = TranslateContext {
+        stats: Some(stats.clone()),
+        ..ctx()
+    };
+    let out = ai::translate_batch(&input, &["Here we go.".into()], &cfg, &o)
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        OK.iter().map(|(i, f)| ok_line(*i, f)).collect::<Vec<_>>()
+    );
+    // Deux requêtes : le lot, puis la seule ligne manquante avec, pour
+    // contexte, ce qui se dit juste avant elle.
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![
+            (vec![1, 2, 3, 4], vec!["Here we go.".to_string()]),
+            (
+                vec![3],
+                vec![
+                    "Here we go.".to_string(),
+                    "Brunson got a three.".to_string(),
+                    "Tatum to the rim.".to_string()
+                ]
+            ),
+        ]
+    );
+    let n = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        (
+            n(&stats.requests),
+            n(&stats.targeted_retries),
+            n(&stats.whole_retries),
+            n(&stats.splits)
+        ),
+        (2, 1, 0, 0)
+    );
+    assert!(stats.summary().unwrap().starts_with("2 requête(s)"));
+    assert_eq!(ai::TranslateStats::default().summary(), None);
+}
+
+#[tokio::test]
 async fn lignes_douteuses_reprises_par_le_modele_de_secours() {
     let _g = clean_env().await;
     let models: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
@@ -734,12 +822,12 @@ async fn lot_incomplet_jusqu_a_l_anglais_marque() {
     );
     assert_eq!(
         *asked.lock().unwrap(),
+        // La ligne 1, bonne dès le premier lot, n'est plus jamais redemandée :
+        // six requêtes au lieu de huit.
         vec![
             vec![1, 2, 3],
-            vec![1, 2, 3],
-            vec![1, 2],
-            vec![1, 2],
-            vec![1],
+            vec![2, 3],
+            vec![2, 3],
             vec![2],
             vec![3],
             vec![3]
@@ -1122,6 +1210,20 @@ async fn whisper_embarque_protocole() {
         ])
         .as_array()
         .unwrap()[..]
+    );
+    // Mémoire de la carte épuisée : panne du service, pas un défaut du fichier.
+    let e = s
+        .transcribe_within("/tmp/memoire.ogg", None, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(e.service, "{e:?}");
+    let e = s
+        .transcribe_within("/tmp/erreur.ogg", None, None, None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (e.message.as_str(), e.service),
+        ("Whisper : fichier illisible", false)
     );
     // Erreur de transcription remontée, la session reste utilisable.
     assert_eq!(
@@ -1542,4 +1644,56 @@ async fn decoupe_pendant_l_extraction_du_son_complet() {
         );
     }
     extraction.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn whisper_fige_ou_tue_panne_du_service() {
+    let Some(py) = python() else { return };
+    let _g = clean_env().await;
+    let dir = tempfile::tempdir().unwrap();
+    set("WHISPER_PYTHON", &py);
+    set("WHISPER_WORKER", helper("fake_whisper_worker.py"));
+    set("MODELS_DIR", dir.path().join("models"));
+    // Worker qui ne répond jamais : le délai coupe, la session est fermée.
+    let s = WhisperSession::open("distil-large-v3", None).await.unwrap();
+    let t0 = std::time::Instant::now();
+    let e = s
+        .transcribe_within(
+            "/tmp/lent.ogg",
+            None,
+            None,
+            None,
+            Some(Duration::from_millis(300)),
+        )
+        .await
+        .unwrap_err();
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    assert!(e.service, "{e:?}");
+    assert!(e.message.starts_with("Whisper ne répond plus"), "{e:?}");
+    // La session ne sert plus : toute nouvelle demande est aussi une panne.
+    let e = s
+        .transcribe_within("/tmp/chunk-000.ogg", None, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(e.service, "{e:?}");
+    // Processus tué en pleine transcription : panne du service aussi.
+    let s = WhisperSession::open("distil-large-v3", None).await.unwrap();
+    let e = s
+        .transcribe_within(
+            "/tmp/tue.ogg",
+            None,
+            None,
+            None,
+            Some(Duration::from_secs(20)),
+        )
+        .await
+        .unwrap_err();
+    assert!(e.service, "{e:?}");
+    s.close().await;
+    // Délai par défaut : trois fois le tronçon, dix minutes au moins.
+    use basketland_server::media::local_ai::whisper_request_timeout as limit;
+    assert_eq!(limit(120.0), Duration::from_secs(600));
+    assert_eq!(limit(600.0), Duration::from_secs(1800));
+    set("WHISPER_REQUEST_TIMEOUT_MS", "45000");
+    assert_eq!(limit(120.0), Duration::from_secs(45));
 }

@@ -28,12 +28,13 @@ use crate::api::js_num_value;
 use crate::js::{self, jsre};
 use crate::jsval::{js_parse, js_string};
 use crate::settings::{self, env, env_trim, keys, Settings};
+use futures_util::StreamExt;
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
@@ -710,9 +711,98 @@ pub struct TranslateLine {
     pub strong: bool,
 }
 
+/// Mesures d'un travail de traduction (toutes requêtes confondues) : combien
+/// d'appels au modèle, combien de reprises, et le débit réel du modèle quand
+/// le serveur le donne (Ollama : `eval_count`, `eval_duration`…). Sert au
+/// bilan écrit dans le journal en fin de travail ([`TranslateStats::summary`]).
+#[derive(Debug, Default)]
+pub struct TranslateStats {
+    /// Requêtes envoyées au modèle (tous essais).
+    pub requests: AtomicU64,
+    /// Requêtes sans réponse exploitable (réseau, délai dépassé, HTTP ≥ 400).
+    pub failed: AtomicU64,
+    /// Lots redemandés en entier (réponse décalée ou trop douteuse).
+    pub whole_retries: AtomicU64,
+    /// Reprises limitées aux lignes manquantes d'un lot.
+    pub targeted_retries: AtomicU64,
+    /// Lots coupés en deux.
+    pub splits: AtomicU64,
+    /// Lignes demandées seules, en texte brut (dernier recours).
+    pub plain: AtomicU64,
+    /// Lignes reprises avec la consigne stricte (anglais resté, nom perdu).
+    pub repairs: AtomicU64,
+    /// Jetons de prompt comptés par le serveur et temps passé à les lire (ns) :
+    /// un temps élevé dit que le cache du prompt ne joue pas.
+    pub prompt_tokens: AtomicU64,
+    pub prompt_ns: AtomicU64,
+    /// Jetons produits et temps passé à les produire (ns).
+    pub output_tokens: AtomicU64,
+    pub output_ns: AtomicU64,
+    /// Temps total des requêtes, vu d'ici (ms).
+    pub wall_ms: AtomicU64,
+}
+
+impl TranslateStats {
+    fn add(counter: &AtomicU64, n: u64) {
+        counter.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// Compteurs de débit d'une réponse native d'Ollama.
+    fn record_ollama(&self, d: Option<&Value>) {
+        let n = |k: &str| js::prop(d, k).and_then(Value::as_u64).unwrap_or(0);
+        Self::add(&self.prompt_tokens, n("prompt_eval_count"));
+        Self::add(&self.prompt_ns, n("prompt_eval_duration"));
+        Self::add(&self.output_tokens, n("eval_count"));
+        Self::add(&self.output_ns, n("eval_duration"));
+    }
+
+    /// Débit du modèle (jetons produits par seconde), si le serveur l'a donné.
+    pub fn tokens_per_sec(&self) -> Option<f64> {
+        let ns = self.output_ns.load(Ordering::Relaxed);
+        let n = self.output_tokens.load(Ordering::Relaxed);
+        (ns > 0 && n > 0).then(|| n as f64 / (ns as f64 / 1e9))
+    }
+
+    /// Bilan sur une ligne ; `None` si aucune requête n'est partie.
+    pub fn summary(&self) -> Option<String> {
+        let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        let requests = g(&self.requests);
+        if requests == 0 {
+            return None;
+        }
+        let mut s = format!(
+            "{requests} requête(s) en {:.0} s cumulées ({} échouée(s)) ; reprises : {} lot(s) entier(s), {} ciblée(s), {} lot(s) coupé(s), {} ligne(s) en texte brut, {} réparation(s)",
+            g(&self.wall_ms) as f64 / 1000.0,
+            g(&self.failed),
+            g(&self.whole_retries),
+            g(&self.targeted_retries),
+            g(&self.splits),
+            g(&self.plain),
+            g(&self.repairs),
+        );
+        if let Some(tps) = self.tokens_per_sec() {
+            s.push_str(&format!(
+                " ; {} jetons produits à {tps:.0} jetons/s, {} jetons de prompt lus en {:.0} s",
+                g(&self.output_tokens),
+                g(&self.prompt_tokens),
+                g(&self.prompt_ns) as f64 / 1e9
+            ));
+        }
+        Some(s)
+    }
+}
+
+fn count(o: &TranslateContext, pick: impl Fn(&TranslateStats) -> &AtomicU64) {
+    if let Some(s) = &o.stats {
+        TranslateStats::add(pick(s), 1);
+    }
+}
+
 /// Contexte d'une traduction.
 #[derive(Clone, Default)]
 pub struct TranslateContext {
+    /// Mesures du travail en cours (facultatif).
+    pub stats: Option<Arc<TranslateStats>>,
     /// Match en cours (« Memphis Grizzlies @ Portland Trail Blazers »).
     pub match_label: Option<String>,
     /// Effectif du match (donné au LLM, toléré par le contrôle des noms).
@@ -1483,15 +1573,21 @@ pub async fn chat_completion(
                 Service::Traduction,
             ));
         }
-        let res = match send(
+        count(o, |s| &s.requests);
+        let started = std::time::Instant::now();
+        let sent = send(
             post_json(&url, &body, &cfg.translate_api_key),
             timeout,
             signal,
         )
-        .await
-        {
+        .await;
+        let res = match sent {
             Sent::Ok(r) => r,
             Sent::Failed(why) => {
+                count(o, |s| &s.failed);
+                if let Some(s) = &o.stats {
+                    TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+                }
                 last = format!(
                     "serveur de traduction injoignable ({}) : {why}",
                     cfg.translate_url
@@ -1515,6 +1611,12 @@ pub async fn chat_completion(
         if res.status().is_success() {
             let data = body_text(res, signal).await.and_then(|t| js_parse(&t));
             let d = data.as_ref();
+            if let Some(s) = &o.stats {
+                TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+                if native {
+                    s.record_ollama(d);
+                }
+            }
             if minimax {
                 let code = js::prop(js::prop(d, "base_resp"), "status_code");
                 if js::truthy(code) {
@@ -1562,6 +1664,10 @@ pub async fn chat_completion(
             });
         }
         let detail = detail_of(body_text(res, signal).await);
+        count(o, |s| &s.failed);
+        if let Some(s) = &o.stats {
+            TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+        }
         let api = if minimax { "API MiniMax" } else { "API OpenAI" };
         last = if online {
             match status {
@@ -1609,6 +1715,8 @@ struct Attempt {
     got: IndexMap<i64, String>,
     missing: usize,
     suspect: usize,
+    /// Lignes renvoyées sous un numéro qui n'était pas demandé : réponse décalée.
+    extra: usize,
 }
 
 async fn chat_attempt(
@@ -1654,6 +1762,7 @@ async fn chat_attempt(
         missing: lines.len() - got.len() + extra,
         got,
         suspect,
+        extra,
     })
 }
 
@@ -1685,6 +1794,9 @@ async fn plain_attempt_note(
     );
     if let Some(n) = note {
         user = format!("{n}\n\n{user}");
+        count(o, |s| &s.repairs);
+    } else {
+        count(o, |s| &s.plain);
     }
     let fr = parse_plain_translation(
         &chat_completion(plain_translate_prompt(), &user, cfg, o, temperature, false).await?,
@@ -1762,17 +1874,34 @@ async fn repair_lines(
         rcfg.translate_model = m.to_string();
     }
     let rcfg = &rcfg;
-    let tries = todo.iter().map(|&k| {
-        let line = lines.iter().find(|l| l.i == out[k].i).cloned();
-        async move {
-            let line = line?;
-            plain_attempt_note(&line, context, rcfg, o, 0.0, Some(REPAIR_NOTE))
-                .await
-                .ok()
-                .flatten()
-        }
-    });
-    let fixed = futures_util::future::join_all(tries).await;
+    let tries: Vec<_> = todo
+        .iter()
+        .copied()
+        .map(|k| {
+            let line = lines.iter().find(|l| l.i == out[k].i).cloned();
+            async move {
+                let line = line?;
+                plain_attempt_note(&line, context, rcfg, o, 0.0, Some(REPAIR_NOTE))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        })
+        .collect();
+    // Ollama ne sert que quelques requêtes à la fois et ce lot occupe déjà une
+    // de ses places : les reprises passent l'une après l'autre. Lancées toutes
+    // ensemble, elles attendaient chez Ollama et cette attente comptait dans
+    // le délai de chaque requête (faux « serveur injoignable »). Une API en
+    // ligne les prend toutes en même temps.
+    let at_once = if cfg.translate_provider == TranslateProvider::Ollama {
+        1
+    } else {
+        todo.len()
+    };
+    let fixed: Vec<Option<String>> = futures_util::stream::iter(tries)
+        .buffered(at_once)
+        .collect()
+        .await;
     let mut n = 0;
     for (&k, fr) in todo.iter().zip(fixed) {
         let Some(fr) = fr else { continue };
@@ -1798,6 +1927,62 @@ async fn repair_lines(
 
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Un lot dont le reste est sain (numéros respectés, lignes cohérentes) mais
+/// où quelques lignes manquent ou sont refusées : on garde les lignes bonnes
+/// et on ne redemande que les manquantes, au lieu de refaire traduire tout le
+/// lot puis ses moitiés (deux à quatre fois le travail pour une seule ligne).
+/// `None` : le cas ne s'applique pas (lot complet, décalé, douteux ou vide).
+async fn translate_missing(
+    system: &str,
+    lines: &[TranslateLine],
+    context: &[String],
+    cfg: &CommentaryConfig,
+    o: &TranslateContext,
+    r: &Attempt,
+) -> Result<Option<Vec<TranslatedLine>>, ServiceError> {
+    let n = lines.len();
+    let healthy = r.extra == 0 && r.suspect < 2usize.max(n.div_ceil(4));
+    if n < 2 || r.missing == 0 || r.got.is_empty() || !healthy {
+        return Ok(None);
+    }
+    let todo: Vec<TranslateLine> = lines
+        .iter()
+        .filter(|l| !r.got.contains_key(&l.i))
+        .cloned()
+        .collect();
+    // Contexte : ce qui se dit juste avant la première ligne manquante.
+    let first = lines
+        .iter()
+        .position(|l| !r.got.contains_key(&l.i))
+        .unwrap_or(0);
+    let mut ctx: Vec<String> = context.to_vec();
+    ctx.extend(lines[..first].iter().map(|l| l.en.clone()));
+    let ctx = ctx[ctx.len().saturating_sub(CONTEXT_LINES)..].to_vec();
+    count(o, |s| &s.targeted_retries);
+    let mut redone: IndexMap<i64, TranslatedLine> = translate_chat(system, &todo, &ctx, cfg, o)
+        .await?
+        .into_iter()
+        .map(|l| (l.i, l))
+        .collect();
+    Ok(Some(
+        lines
+            .iter()
+            .map(|l| match r.got.get(&l.i) {
+                Some(fr) => TranslatedLine {
+                    i: l.i,
+                    fr: fr.clone(),
+                    untranslated: false,
+                },
+                None => redone.swap_remove(&l.i).unwrap_or(TranslatedLine {
+                    i: l.i,
+                    fr: l.en.clone(),
+                    untranslated: true,
+                }),
+            })
+            .collect(),
+    ))
+}
+
 fn translate_chat<'a>(
     system: &'a str,
     lines: &'a [TranslateLine],
@@ -1810,13 +1995,21 @@ fn translate_chat<'a>(
             return Ok(Vec::new());
         }
         let mut best = chat_attempt(system, lines, context, cfg, o, 0.2).await?;
+        if let Some(out) = translate_missing(system, lines, context, cfg, o, &best).await? {
+            return Ok(out);
+        }
         if doubtful(&best, lines.len()) {
+            count(o, |s| &s.whole_retries);
             let again = chat_attempt(system, lines, context, cfg, o, 0.0).await?;
             if badness(&again) < badness(&best) {
                 best = again;
             }
+            if let Some(out) = translate_missing(system, lines, context, cfg, o, &best).await? {
+                return Ok(out);
+            }
         }
         if doubtful(&best, lines.len()) && lines.len() > 1 {
+            count(o, |s| &s.splits);
             let mid = lines.len().div_ceil(2);
             let (head, tail) = lines.split_at(mid);
             let mut a = translate_chat(system, head, context, cfg, o).await?;
@@ -1928,15 +2121,21 @@ pub async fn mt_complete(
                 Service::Traduction,
             ));
         }
-        let res = match send(
+        count(o, |s| &s.requests);
+        let started = std::time::Instant::now();
+        let sent = send(
             post_json(&url, &body, &cfg.translate_api_key),
             timeout,
             signal,
         )
-        .await
-        {
+        .await;
+        let res = match sent {
             Sent::Ok(r) => r,
             Sent::Failed(why) => {
+                count(o, |s| &s.failed);
+                if let Some(s) = &o.stats {
+                    TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+                }
                 last = format!(
                     "serveur de traduction injoignable ({}) : {why}",
                     cfg.translate_url

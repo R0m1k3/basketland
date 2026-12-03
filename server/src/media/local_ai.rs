@@ -242,6 +242,34 @@ pub struct WhisperSession {
     closed: Arc<AtomicBool>,
 }
 
+/// Échec d'une transcription embarquée. `service` : panne de Whisper (délai
+/// dépassé, processus mort, mémoire épuisée), à réessayer sans la compter
+/// contre le match ; sinon l'erreur vient du fichier ou d'une interruption.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhisperFailure {
+    pub message: String,
+    pub service: bool,
+}
+
+/// Délai d'une transcription embarquée : `WHISPER_REQUEST_TIMEOUT_MS`, sinon
+/// trois fois la durée du tronçon, dix minutes au moins (un Whisper sur
+/// processeur reste sous cette borne ; sur carte, un tronçon prend quelques
+/// secondes).
+pub fn whisper_request_timeout(chunk_sec: f64) -> Duration {
+    let n = std::env::var("WHISPER_REQUEST_TIMEOUT_MS")
+        .ok()
+        .map_or(f64::NAN, |v| crate::api::js_number(&v));
+    if n.is_finite() && n >= 1.0 {
+        return Duration::from_millis(n as u64);
+    }
+    let chunk = if chunk_sec.is_finite() && chunk_sec > 0.0 {
+        chunk_sec
+    } else {
+        120.0
+    };
+    Duration::from_secs_f64((chunk * 3.0).max(600.0))
+}
+
 fn whisper_ready_error(e: Option<&Value>) -> String {
     match e {
         None | Some(Value::Null) => "Whisper : échec du chargement".into(),
@@ -419,12 +447,39 @@ impl WhisperSession {
         signal: Option<&AbortSignal>,
         hotwords: Option<&str>,
     ) -> Result<Transcript, String> {
+        self.transcribe_within(file, prompt, signal, hotwords, None)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    /// [`Self::transcribe`] avec un délai (`limit`) et la nature de l'échec.
+    /// Un worker qui ne répond plus (carte bloquée, processus figé) retenait
+    /// le travail jusqu'au délai général de la file (des heures) : passé
+    /// `limit`, la requête est abandonnée et la session fermée. Délai dépassé,
+    /// processus mort (SIGKILL, mémoire épuisée) ou session fermée sont des
+    /// pannes du service (`service`) : le match n'y est pour rien.
+    pub async fn transcribe_within(
+        &self,
+        file: &str,
+        prompt: Option<&str>,
+        signal: Option<&AbortSignal>,
+        hotwords: Option<&str>,
+        limit: Option<Duration>,
+    ) -> Result<Transcript, WhisperFailure> {
+        let service = |message: String| WhisperFailure {
+            message,
+            service: true,
+        };
+        let other = |message: String| WhisperFailure {
+            message,
+            service: false,
+        };
         if self.closed.load(Ordering::SeqCst) {
-            return Err("session Whisper fermée".into());
+            return Err(service("session Whisper fermée".into()));
         }
         if is_aborted(signal) {
             self.spawn_close();
-            return Err("transcription interrompue".into());
+            return Err(other("transcription interrompue".into()));
         }
         let mut req = Map::new();
         req.insert("file".into(), Value::from(file));
@@ -439,26 +494,46 @@ impl WhisperSession {
             req.insert("voices".into(), Value::from(true));
         }
         let (id, rx) = self.worker.request(req).await;
+        let expired = async {
+            match limit {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        };
         let reply = tokio::select! {
             r = rx => r.unwrap_or_else(|_| Err("session Whisper fermée".into())),
             _ = wait_aborted(signal) => {
                 self.worker.forget(id);
                 self.spawn_close();
-                return Err("transcription interrompue".into());
+                return Err(other("transcription interrompue".into()));
+            }
+            _ = expired => {
+                self.worker.forget(id);
+                self.spawn_close();
+                return Err(service(format!(
+                    "Whisper ne répond plus (aucun résultat après {} s) : session arrêtée",
+                    limit.unwrap_or_default().as_secs()
+                )));
             }
         };
         match reply {
             Ok(msg) if msg.get("ok").is_some_and(|v| crate::js::truthy(Some(v))) => Ok(
                 parse_verbose_json(msg.get("result").unwrap_or(&Value::Null)),
             ),
-            Ok(msg) => Err(format!(
-                "Whisper : {}",
-                match msg.get("error") {
+            Ok(msg) => {
+                let e = match msg.get("error") {
                     None | Some(Value::Null) => "transcription impossible".into(),
                     Some(v) => js_string(v),
-                }
-            )),
-            Err(e) => Err(e),
+                };
+                // Mémoire de la carte épuisée : le fichier n'y est pour rien.
+                let oom = e.to_lowercase().contains("out of memory");
+                Err(WhisperFailure {
+                    message: format!("Whisper : {e}"),
+                    service: oom,
+                })
+            }
+            // Le processus s'est arrêté sans répondre (tué, mémoire épuisée…).
+            Err(e) => Err(service(e)),
         }
     }
 

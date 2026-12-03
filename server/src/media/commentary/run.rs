@@ -24,8 +24,8 @@ use crate::media::audio::{
 use crate::media::audio_energy::{audio_envelope, with_energy, Envelope};
 use crate::media::commentary_ai::{
     transcribe_audio, translate_batch, whisper_prompt, CommentaryConfig, Service, ServiceMode,
-    TranscribeOptions, TranslateContext, TranslateLine, TranslateProvider, TranslatedLine,
-    CONTEXT_LINES,
+    TranscribeOptions, TranslateContext, TranslateLine, TranslateProvider, TranslateStats,
+    TranslatedLine, CONTEXT_LINES,
 };
 use crate::media::commentary_cues::{parse_verbose_json, Transcript};
 use crate::media::local_ai::{OllamaSession, WhisperSession};
@@ -340,18 +340,30 @@ impl CommentaryDeps {
                         .await
                         .map_err(|e| CommentaryError::service(e, Service::Transcription))?;
                     let s2 = s.clone();
+                    let limit =
+                        crate::media::local_ai::whisper_request_timeout(f64::from(cfg.chunk_sec));
                     Ok(Transcriber {
                         transcribe: Arc::new(move |file, prompt, signal, hotwords| {
                             let s = s.clone();
                             Box::pin(async move {
-                                s.transcribe(
+                                s.transcribe_within(
                                     &file,
                                     prompt.as_deref(),
                                     Some(&signal),
                                     hotwords.as_deref(),
+                                    Some(limit),
                                 )
                                 .await
-                                .map_err(CommentaryError::Other)
+                                .map_err(|e| {
+                                    // Whisper figé ou tué : panne du service,
+                                    // réessayée vite et sans compter dans les
+                                    // échecs du match.
+                                    if e.service {
+                                        CommentaryError::service(e.message, Service::Transcription)
+                                    } else {
+                                        CommentaryError::Other(e.message)
+                                    }
+                                })
                             })
                         }),
                         close: Arc::new(move || {
@@ -1270,8 +1282,10 @@ impl Commentary {
             match_label: Some(format!("{} @ {}", m.away_name, m.home_name)),
             roster: Some(roster.clone()),
             signal: Some(signal.clone()),
+            stats: Some(Arc::new(TranslateStats::default())),
             ..Default::default()
         };
+        let stats = leftover_ctx.stats.clone();
 
         // Piste déjà complète pour ce replay, sans relance forcée : seulement le
         // rattrapage des lignes restées en anglais (ni flux vidéo, ni Whisper).
@@ -1392,6 +1406,7 @@ impl Commentary {
             .db()
             .with(|c| cdb::open_commentary_track(c, job.match_id, &track, fresh))
             .map_err(db_err)?;
+        let done_at_start = done.len();
         let done = Arc::new(Mutex::new(done));
 
         let cache_file = dir.join("translation.json");
@@ -1576,6 +1591,18 @@ impl Commentary {
         }
         ctx.close_asr().await;
         ctx.close_mt().await;
+        // Bilan du travail, même interrompu ou en échec : c'est lui qui dit
+        // où part le temps (débit du modèle, reprises, prompt réévalué).
+        let done_now = locked(&done).len().saturating_sub(done_at_start);
+        if let Some(sum) = stats.as_ref().and_then(|s| s.summary()) {
+            let secs = t0.elapsed().as_secs_f64().max(1.0);
+            println!(
+                "[commentaires] match {} : bilan — {done_now} tronçon(s) en {:.0} s, soit {:.1} fois la vitesse de lecture ; traduction : {sum}",
+                job.match_id,
+                secs,
+                done_now as f64 * chunk_sec / secs,
+            );
+        }
         let paused = match outcome {
             Ok(p) => p,
             Err(RunFail::Stream(msg)) => return Ok(self.network_outcome(&msg, job.match_id)),
