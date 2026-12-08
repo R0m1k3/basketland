@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
 
 env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  REGISTRY: git.vonrodbox.eu
+  IMAGE_NAME: michael/basketland
 
 # Une seule exécution à la fois par branche ou PR. Sur une PR, un nouveau commit
 # annule l'exécution en cours ; sur main, on ne coupe jamais une publication.
@@ -103,24 +103,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup /usr/local/share/powershell
-          docker image prune --all --force
-          df -h /
-
       # Connexion aussi sur une pull request (même dépôt) : l'image de base est
       # lue dans le registre. Une PR ne publie jamais rien.
       - name: Log in to Container Registry
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}
 
       # Image de base (Dockerfile.base, plusieurs Go) : étiquetée par
       # l'empreinte de ses fichiers, construite seulement si elle n'existe
@@ -152,7 +142,7 @@ jobs:
           tags: |
             ${{ steps.base.outputs.image }}
             ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.base.outputs.moving || '' }}
-          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          labels: org.opencontainers.image.source=https://git.vonrodbox.eu/${{ github.repository }}
 
       # PR qui change Dockerfile.base : la base est construite pour la vérifier,
       # sans être publiée. L'image de l'application, qui en dépend, sera
@@ -197,5 +187,3 @@ jobs:
             BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
           # Étages légers (Node, Rust) : tout est mis en cache (mode=max) ;
           # un échec d'export du cache ne fait jamais échouer la publication.
-          cache-from: type=gha
-          cache-to: type=gha,mode=max,ignore-error=true

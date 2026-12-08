@@ -6,7 +6,7 @@
 # de l'application ne change que les dernières couches (~100 Mo).
 # `BASE_IMAGE` : `…/basketland-base:lite` ; la CI passe l'étiquette exacte
 # (empreinte).
-ARG BASE_IMAGE=ghcr.io/r0m1k3/basketland-base:lite
+ARG BASE_IMAGE=git.vonrodbox.eu/michael/basketland-base:lite
 
 # ---------------------------------------------------------------- interface
 # Export statique de Next (`out/`) : pages en fichiers statiques, servies par

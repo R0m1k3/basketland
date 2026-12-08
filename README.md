@@ -73,7 +73,7 @@ dossier du fichier fait la même chose.
 ```yaml
 services:
   basketland:
-    image: ghcr.io/r0m1k3/basketland:latest
+    image: git.vonrodbox.eu/michael/basketland:latest
     container_name: basketland
     restart: unless-stopped
     runtime: nvidia
@@ -114,7 +114,7 @@ docker run -d \
   -p 3012:3012 \
   -e TZ=Europe/Paris \
   -v /mnt/user/appdata/basketland:/data \
-  ghcr.io/r0m1k3/basketland:latest
+  git.vonrodbox.eu/michael/basketland:latest
 ```
 
 > **Mémoire du NAS protégée sans réglage** : une traduction ne
@@ -157,7 +157,7 @@ Dans Unraid : **Docker → Add Container**
 | Champ | Valeur |
 |---|---|
 | Name | `basketland` |
-| Repository | `ghcr.io/r0m1k3/basketland` |
+| Repository | `git.vonrodbox.eu/michael/basketland` |
 | Repository : Access Token | *(vide — l'image est publique)* |
 | Network Type | `bridge` |
 | Port (HTTP) | `3012` |
@@ -172,10 +172,10 @@ Puis **Apply**.
 
 ### Image
 
-L'image est construite automatiquement par GitHub Actions à chaque push sur `main` :
+L'image est construite automatiquement par Gitea Actions (runner de l'Unraid) à chaque push sur `main` :
 
 ```
-ghcr.io/r0m1k3/basketland:latest
+git.vonrodbox.eu/michael/basketland:latest
 ```
 
 Une seule image : l'application, Ollama (CUDA 12) et Whisper. Le doublage
@@ -192,7 +192,7 @@ dernières couches (serveur, interface : ~100 Mo) : le NAS garde le reste. Le
 tout premier tirage après ce changement télécharge encore la base une fois.
 
 L'image est **publique** : aucun jeton n'est nécessaire sur le NAS, Unraid la
-tire directement. (Le dépôt GitHub et le paquet GHCR sont publics, comme les
+tire directement. (Le dépôt Gitea et le paquet du registre Gitea sont publics, comme les
 autres dépôts et paquets du compte.)
 
 ### Mettre à jour le conteneur
@@ -215,13 +215,13 @@ qui compte, pas celle du dépôt.
 **Avec `docker run`** :
 
 ```bash
-docker pull ghcr.io/r0m1k3/basketland:latest && \
+docker pull git.vonrodbox.eu/michael/basketland:latest && \
 docker stop basketland && docker rm basketland && \
 docker run -d --name basketland --restart unless-stopped \
   --runtime=nvidia -e NVIDIA_VISIBLE_DEVICES=all \
   -p 3012:3012 -e TZ=Europe/Paris \
   -v /mnt/user/appdata/basketland:/data \
-  ghcr.io/r0m1k3/basketland:latest
+  git.vonrodbox.eu/michael/basketland:latest
 ```
 
 Le volume `/data` (base SQLite, jeton, cache, modèles de traduction) est conservé : `docker rm`
@@ -233,9 +233,9 @@ versions de l'image (sinon chacune reste sur le disque du NAS).
 ### Revenir à une version précédente
 
 Chaque image publiée depuis `main` porte aussi l'étiquette `sha-<commit>`
-(7 premiers caractères du commit, visibles dans l'historique GitHub ou sur la page
-du paquet GHCR). Pour revenir en arrière, relancer le conteneur avec cette étiquette
-à la place de `latest`, par exemple `ghcr.io/r0m1k3/basketland:sha-8e4ba72` (avec compose : ligne `image:` du fichier, puis **Update Stack**).
+(7 premiers caractères du commit, visibles dans l'historique Gitea ou sur la page
+du paquet du registre Gitea). Pour revenir en arrière, relancer le conteneur avec cette étiquette
+à la place de `latest`, par exemple `git.vonrodbox.eu/michael/basketland:sha-8e4ba72` (avec compose : ligne `image:` du fichier, puis **Update Stack**).
 
 Avant de revenir en arrière, copier le dossier `/mnt/user/appdata/basketland` :
 une version récente peut avoir modifié la base, et une ancienne version ne sait
@@ -321,7 +321,7 @@ verrouillé du téléphone, les commandes vocales du Fire TV (« Alexa, pause »
 garde l'écran allumé pendant la lecture. Un seul APK sert partout.
 
 - **Télécharger** : Paramètres › Mes appareils › « télécharger l'APK », ou
-  `https://github.com/R0m1k3/basketland/releases/latest/download/basketland.apk`.
+  `https://git.vonrodbox.eu/api/packages/michael/generic/basketland-apk/latest/basketland.apk`.
 - **Téléphone** : ouvrir le lien, autoriser l'installation depuis le navigateur.
 - **Fire TV Cube / Fire TV** : installer l'application *Downloader* (Amazon
   Appstore), puis Paramètres › Ma Fire TV › Options pour les développeurs ›

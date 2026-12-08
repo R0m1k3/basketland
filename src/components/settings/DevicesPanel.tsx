@@ -12,7 +12,7 @@ interface SessionRow {
 }
 
 /** Dernier APK publié par la CI (tag android-vX.Y.Z, .github/workflows/android.yml). */
-export const ANDROID_APK_URL = 'https://github.com/R0m1k3/basketland/releases/latest/download/basketland.apk';
+export const ANDROID_APK_URL = 'https://git.vonrodbox.eu/api/packages/michael/generic/basketland-apk/latest/basketland.apk';
 
 const DATE = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Paris' });
 
