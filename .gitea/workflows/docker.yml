@@ -39,8 +39,10 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
+      # Délai par test relevé : le runner de l'Unraid est plus lent que ceux de GitHub
+      # (trois tests de migration SQLite dépassaient les 5 s par défaut).
       - name: Tests
-        run: npm test
+        run: npm test -- --testTimeout=30000
 
       - name: Build
         run: npm run build
@@ -65,6 +67,12 @@ jobs:
           fi
 
       # Version de Rust lue dans rust-toolchain.toml.
+      # Le conteneur du runner Gitea n'a pas rustup (les runners GitHub l'avaient).
+      - name: Install rustup
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Install Rust toolchain
         run: rustup toolchain install
 
