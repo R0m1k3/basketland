@@ -22,6 +22,10 @@ jobs:
   # Interface (Next.js) : types, tests, build.
   node:
     runs-on: ubuntu-latest
+    # Fichiers temporaires (bases SQLite des tests) en mémoire : sur le disque du runner
+    # de l'Unraid, les verrous SQLite font dépasser les délais des tests.
+    env:
+      TMPDIR: /dev/shm
     permissions:
       contents: read
     steps:
@@ -51,6 +55,10 @@ jobs:
   # comme dans l'image Docker (fonction cargo `ocr`).
   rust:
     runs-on: ubuntu-latest
+    # Fichiers temporaires (bases SQLite des tests) en mémoire : sur le disque du runner
+    # de l'Unraid, les verrous SQLite font dépasser les délais des tests.
+    env:
+      TMPDIR: /dev/shm
     permissions:
       contents: read
     steps:
