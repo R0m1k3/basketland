@@ -55,10 +55,6 @@ jobs:
   # comme dans l'image Docker (fonction cargo `ocr`).
   rust:
     runs-on: ubuntu-latest
-    # Fichiers temporaires (bases SQLite des tests) en mémoire : sur le disque du runner
-    # de l'Unraid, les verrous SQLite font dépasser les délais des tests.
-    env:
-      TMPDIR: /dev/shm
     permissions:
       contents: read
     steps:
@@ -105,7 +101,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --manifest-path server/Cargo.toml --locked --all-targets --features ocr -- -D warnings
 
+      # Fichiers temporaires (bases SQLite des tests) en mémoire : sur le disque du runner
+      # de l'Unraid, les verrous SQLite font dépasser les délais des tests.
+      # Seulement ici : /dev/shm est en noexec (rustup-init n'y démarre pas).
       - name: Tests
+        env:
+          TMPDIR: /dev/shm
         run: cargo test --manifest-path server/Cargo.toml --locked --features ocr
 
   docker:
