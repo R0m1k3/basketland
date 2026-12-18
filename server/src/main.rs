@@ -1,4 +1,5 @@
 use basketland_server::{app, cron, db, node, proxy, schema, state, video};
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::signal::unix::{signal, SignalKind};
@@ -180,13 +181,21 @@ async fn main() {
         }
     });
     // Adresse de la socket : base de l'adresse du client (`client.rs`).
+    let media = st.media.clone();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let server = axum::serve(
         listener,
         app(st).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    );
+    )
+    .with_graceful_shutdown(async {
+        let _ = stop_rx.await;
+    })
+    .into_future();
+    tokio::pin!(server);
 
+    let mut by_signal = false;
     let code = tokio::select! {
-        r = server => {
+        r = &mut server => {
             if let Err(e) = r { eprintln!("[serveur] arrêt sur erreur : {e}"); }
             1
         }
@@ -195,11 +204,32 @@ async fn main() {
             eprintln!("[serveur] l'application Node s'est arrêtée ({status:?}) : arrêt du serveur");
             1
         }
-        _ = term.recv() => 0,
-        _ = int.recv() => 0,
+        _ = term.recv() => { by_signal = true; 0 },
+        _ = int.recv() => { by_signal = true; 0 },
     };
+    if by_signal {
+        // Arrêt propre en moins de 8 s (Docker laisse 10 s avant SIGKILL) :
+        // plus de nouvelles connexions, travail de traduction interrompu (il
+        // reprendra au démarrage, sans compter d'échec), puis les processus
+        // restants (ffmpeg, Whisper, Ollama lancé par nous) reçoivent SIGTERM.
+        println!("[serveur] arrêt demandé");
+        let _ = stop_tx.send(());
+        let work = async {
+            media.commentary.shutdown(Duration::from_secs(4)).await;
+            basketland_server::media::proc::terminate_all(Duration::from_secs(2)).await
+        };
+        let (_, forced) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(4), &mut server),
+            tokio::time::timeout(Duration::from_secs(6), work)
+        );
+        if let Ok(n) = forced {
+            if n > 0 {
+                eprintln!("[serveur] {n} processus tué(s) de force");
+            }
+        }
+    }
     if let Some(c) = child.as_mut() {
-        node::stop(c, Duration::from_secs(10)).await;
+        node::stop(c, Duration::from_secs(1)).await;
     }
     std::process::exit(code);
 }

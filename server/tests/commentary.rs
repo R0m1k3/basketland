@@ -244,6 +244,27 @@ async fn un_match_regarde_interrompt_le_travail_de_fond() {
     assert!(t.svc.record(A).unwrap().ok);
 }
 
+/// O2 : l'arrêt du serveur interrompt le travail en cours, qui n'est pas un
+/// échec, et plus aucun travail ne démarre ensuite.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn arret_du_serveur_interrompt_sans_echec() {
+    let _g = LOCK.lock().await;
+    let t = setup(&[A, B]);
+    let g = Gated::default();
+    t.svc.set_runner(Some(g.runner(true, None)));
+    t.svc.enqueue(A, EnqueueOptions::default());
+    t.svc.enqueue(B, EnqueueOptions::default());
+    assert_eq!(g.started(), vec![A]);
+    let t0 = std::time::Instant::now();
+    assert!(t.svc.shutdown(Duration::from_secs(5)).await);
+    assert!(t0.elapsed() < Duration::from_secs(2));
+    assert_eq!(g.started(), vec![A], "B ne démarre pas");
+    assert!(t.svc.record(A).is_none(), "ni échec ni succès");
+    assert_eq!(t.svc.running_match_id(), None);
+    t.svc.enqueue(B, EnqueueOptions::default());
+    assert_eq!(g.started(), vec![A], "plus de démarrage après l'arrêt");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fiche_quittee_le_travail_cede_la_place_sans_attendre() {
     let _g = LOCK.lock().await;

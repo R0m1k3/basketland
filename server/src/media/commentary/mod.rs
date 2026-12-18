@@ -650,6 +650,8 @@ struct Running {
 
 #[derive(Default)]
 struct QueueState {
+    /// Arrêt du serveur demandé : plus aucun travail ne démarre.
+    shutdown: bool,
     queue: Vec<Job>,
     running: Option<Running>,
     next_id: u64,
@@ -1258,6 +1260,36 @@ impl Commentary {
         (self.now() < q.until && q.config == self.quota_config()).then_some(q.until)
     }
 
+    /// Arrêt du serveur (SIGTERM) : plus de démarrage, le travail en cours est
+    /// interrompu comme une mise en pause (ni échec ni arrêt demandé : il
+    /// reprendra au prochain démarrage) et on attend sa fin, `grace` au plus.
+    /// Ses processus (ffmpeg, Whisper) s'arrêtent avec le signal. Rend `true`
+    /// si plus rien ne tourne.
+    pub async fn shutdown(&self, grace: Duration) -> bool {
+        {
+            let mut st = self.st();
+            st.shutdown = true;
+            if let Some(r) = st.running.as_mut() {
+                r.preempted = true;
+                r.signal.abort();
+                println!(
+                    "[commentaires] arrêt du serveur : match {} interrompu",
+                    r.job.match_id
+                );
+            }
+        }
+        let deadline = tokio::time::Instant::now() + grace;
+        loop {
+            if self.st().running.is_none() {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// `pump` : lance le premier travail qui peut partir.
     fn pump(&self) {
         if let Some(t) = self
@@ -1282,7 +1314,7 @@ impl Commentary {
                 st.quota = None;
                 println!("[commentaires] fin de la pause pour quota : la file reprend");
             }
-            while st.running.is_none() && !st.queue.is_empty() {
+            while !st.shutdown && st.running.is_none() && !st.queue.is_empty() {
                 let queue = std::mem::take(&mut st.queue);
                 st.queue = queue
                     .into_iter()
