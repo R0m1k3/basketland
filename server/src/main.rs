@@ -112,29 +112,6 @@ async fn main() {
             std::process::exit(1);
         }
     }
-    // Doublage français, Parakeet v2 et Hunyuan-MT 2025 retirés : leurs
-    // modèles (plusieurs Go) et les pistes doublées (audio) ne servent plus.
-    tokio::task::spawn_blocking(|| {
-        let models = basketland_server::media::local_ai::models_dir();
-        let (removed, freed) = basketland_server::media::local_ai::purge_retired_models(&models);
-        if !removed.is_empty() {
-            println!(
-                "[serveur] modèles retirés (voix du doublage, Parakeet v2, Hunyuan-MT) effacés : {} dossier(s), {:.1} Go libérés",
-                removed.len(),
-                freed as f64 / 1e9
-            );
-        }
-        let dir = basketland_server::ingest::data_dir().join("dub");
-        if dir.is_dir() {
-            match std::fs::remove_dir_all(&dir) {
-                Ok(()) => println!(
-                    "[serveur] doublage retiré : pistes doublées effacées ({})",
-                    dir.display()
-                ),
-                Err(e) => eprintln!("[serveur] {} non effacé : {e}", dir.display()),
-            }
-        }
-    });
     println!(
         "[serveur] Basketland (Rust {}) sur http://{addr}, interface servie depuis {}",
         env!("CARGO_PKG_VERSION"),

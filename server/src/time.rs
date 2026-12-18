@@ -40,6 +40,11 @@ pub fn iso_utc(d: DateTime<Utc>) -> String {
     d.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// Maintenant, au format de [`iso_utc`].
+pub fn now_iso() -> String {
+    iso_utc(Utc::now())
+}
+
 /// Clé de jour `YYYY-MM-DD` à Paris.
 pub fn paris_date_key(d: DateTime<Utc>) -> String {
     d.with_timezone(&Paris).format("%Y-%m-%d").to_string()
