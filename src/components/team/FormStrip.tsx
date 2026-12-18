@@ -24,10 +24,11 @@ export default function FormStrip({ games, team }: { games: GameView[]; team: st
           return (
             <li key={g.id}>
               <Link
+                prefetch={false}
                 href={`/matchs/${g.id}`}
                 title={label}
                 aria-label={label}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg font-display text-[15px] font-extrabold transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flame ${
+                className={`flex h-8 w-8 items-center justify-center rounded-lg font-display text-[15px] font-bold transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flame ${
                   won ? 'bg-win text-ink-950' : 'bg-loss/90 text-ink-950'
                 } ${i === games.length - 1 ? 'ring-2 ring-paper/70 ring-offset-2 ring-offset-ink-900' : ''}`}
               >

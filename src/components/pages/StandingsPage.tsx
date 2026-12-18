@@ -114,6 +114,7 @@ function ConferenceTable({ name, rows }: { name: string; rows: StandingRow[] }) 
                     </td>
                     <td className="py-2 pr-2">
                       <Link
+                        prefetch={false}
                         href={`/equipes/${r.abbr}`}
                         className="flex min-w-0 items-center gap-2.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flame"
                       >

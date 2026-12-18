@@ -16,6 +16,7 @@ export default function TeamPicker({ selected, allHref }: { selected?: string; a
     return (
       <li key={abbr}>
         <Link
+          prefetch={false}
           href={active ? allHref : `/matchs?team=${abbr}`}
           aria-label={active ? `${label} (filtre actif, retirer)` : `Matchs des ${label}`}
           title={label}
@@ -45,6 +46,7 @@ export default function TeamPicker({ selected, allHref }: { selected?: string; a
   return (
     <div className="flex items-center gap-2">
       <Link
+        prefetch={false}
         href={allHref}
         className={`shrink-0 rounded-full px-3 py-1.5 font-display text-sm font-semibold uppercase tracking-wider transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flame ${
           selected ? 'text-paper-mute hover:text-paper' : 'bg-paper text-ink-950'

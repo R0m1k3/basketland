@@ -33,7 +33,7 @@ export default function AccountPanel({ username, role }: { username: string; rol
       <div className="flex flex-col gap-5 border-b border-ink-700/70 p-5 sm:p-6 md:border-b-0 md:border-r">
         <div className="flex items-center gap-4">
           <span
-            className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-flame/15 font-display text-3xl font-extrabold uppercase text-flame-hot"
+            className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-flame/15 font-display text-3xl font-bold uppercase text-flame-hot"
             aria-hidden="true"
           >
             {username.slice(0, 1)}

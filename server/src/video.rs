@@ -780,7 +780,7 @@ fn segment_headers(res: &mut Response, len: Option<u64>) {
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
     h.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=3600"),
+        HeaderValue::from_static("private, max-age=3600"),
     );
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(
@@ -1198,7 +1198,7 @@ impl Video {
         );
         h.insert(
             header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=3600"),
+            HeaderValue::from_static("private, max-age=3600"),
         );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,

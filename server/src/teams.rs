@@ -327,12 +327,9 @@ pub fn is_nba_team(abbr: &str) -> bool {
     find(abbr).is_some()
 }
 
-/// `teamLogoUrl`.
+/// `teamLogoUrl` (96 px) : logo local d'une équipe NBA (`public/logos/nba/96/`).
 pub fn team_logo_url(abbr: &str) -> String {
-    format!(
-        "https://a.espncdn.com/i/teamlogos/nba/500/{}.png",
-        abbr.to_lowercase()
-    )
+    format!("/logos/nba/96/{}.webp", abbr.to_lowercase())
 }
 
 #[cfg(test)]
@@ -357,10 +354,7 @@ mod tests {
             ),
             ("WEST", "WEST", "", "Est")
         );
-        assert_eq!(
-            team_logo_url("UTAH"),
-            "https://a.espncdn.com/i/teamlogos/nba/500/utah.png"
-        );
+        assert_eq!(team_logo_url("UTAH"), "/logos/nba/96/utah.webp");
         assert_eq!(
             serde_json::to_string(&team_info("BOS").to_json()).unwrap(),
             r##"{"abbr":"BOS","city":"Boston","nick":"Celtics","conference":"Est","division":"Atlantique","primary":"#007A33","accent":"#2FBF6B"}"##

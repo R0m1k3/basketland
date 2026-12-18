@@ -4,6 +4,7 @@
 use crate::accounts::{self, Fail, LoggedIn};
 use crate::api::{error, json_response};
 use crate::auth::{self, Session};
+use crate::client;
 use crate::device_auth;
 use crate::routes::{db_error, guarded};
 use crate::state::AppState;
@@ -22,23 +23,14 @@ fn fail_response((code, msg): Fail) -> Response {
     error(status(code), &msg)
 }
 
-/// `clientIp` : premier `X-Forwarded-For`, sinon `X-Real-IP`, sinon « inconnue ».
-fn client_ip(h: &HeaderMap) -> String {
-    let get = |n: &str| {
-        h.get(n)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    h.get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| get("x-real-ip"))
-        .unwrap_or_else(|| "inconnue".into())
+/// Place pour un calcul scrypt (S1b), sinon 429 « serveur occupé ».
+async fn scrypt_slot() -> Result<accounts::ScryptPermit, Response> {
+    accounts::ScryptPermit::acquire().await.ok_or_else(|| {
+        let mut r = error(StatusCode::TOO_MANY_REQUESTS, accounts::MSG_BUSY);
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("2"));
+        r
+    })
 }
 
 /// `safeNextPath` : destination après connexion, chemin relatif du même site seulement.
@@ -91,9 +83,12 @@ fn with_session_cookie(
     headers: &HeaderMap,
     s: &accounts::NewSession,
 ) -> Response {
-    if let Some(v) =
-        auth::session_cookie(&s.token, &s.expires_at, auth::is_https(headers), Utc::now())
-    {
+    if let Some(v) = auth::session_cookie(
+        &s.token,
+        &s.expires_at,
+        auth::secure_cookie(headers),
+        Utc::now(),
+    ) {
         res.headers_mut().append(header::SET_COOKIE, v);
     }
     res
@@ -142,12 +137,21 @@ pub async fn login(State(st): State<AppState>, req: Request) -> Response {
         Ok(b) => b,
         Err(r) => return r,
     };
-    let ip = client_ip(&parts.headers);
+    let ip = client::client_ip(&parts.extensions);
     let (u, p) = (get(&body, "username"), get(&body, "password"));
     let next = safe_next_path(body.get("next").and_then(Value::as_str));
+    // Déjà bloqué : réponse immédiate, sans attendre de place scrypt.
+    let wait = accounts::login_wait(u.as_ref(), &ip, Utc::now().timestamp_millis());
+    if wait > 0 {
+        return fail_response(accounts::too_many::<()>(wait).unwrap_err());
+    }
+    let slot = match scrypt_slot().await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let r = st
         .db
-        .run_own(move |c| accounts::login(c, u.as_ref(), p.as_ref(), &ip))
+        .run_own(move |c| accounts::login(c, u.as_ref(), p.as_ref(), &ip, &slot))
         .await;
     match r {
         Ok(Ok(LoggedIn { user, session })) => with_session_cookie(
@@ -175,9 +179,16 @@ pub async fn setup(State(st): State<AppState>, req: Request) -> Response {
         get(&body, "password"),
         get(&body, "confirm"),
     );
+    let slot = match scrypt_slot().await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     match st
         .db
-        .run_own(move |c| accounts::setup_first_admin(c, u.as_ref(), p.as_ref(), cf.as_ref()))
+        .run_own(move |c| {
+            let _slot = slot;
+            accounts::setup_first_admin(c, u.as_ref(), p.as_ref(), cf.as_ref())
+        })
         .await
     {
         Ok(Ok(LoggedIn { user, session })) => with_session_cookie(
@@ -205,7 +216,7 @@ pub async fn logout(State(st): State<AppState>, req: Request) -> Response {
     let mut res = json_response(StatusCode::OK, &json!({ "ok": true }));
     res.headers_mut().append(
         header::SET_COOKIE,
-        auth::clear_session_cookie(auth::is_https(&parts.headers)),
+        auth::clear_session_cookie(auth::secure_cookie(&parts.headers)),
     );
     res
 }
@@ -235,6 +246,10 @@ pub async fn account_password(
             get(&body, "password"),
             get(&body, "confirm"),
         );
+        let slot = match scrypt_slot().await {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
         match st2
             .db
             .run_own(move |c| {
@@ -245,6 +260,7 @@ pub async fn account_password(
                     cur.as_ref(),
                     pw.as_ref(),
                     cf.as_ref(),
+                    &slot,
                 )
             })
             .await
@@ -273,7 +289,7 @@ pub async fn device_start(req: Request) -> Response {
         Ok(b) => b,
         Err(r) => return r,
     };
-    let ip = client_ip(&parts.headers);
+    let ip = client::client_ip(&parts.extensions);
     let name = device_auth::clean_name(body.get("name").and_then(Value::as_str));
     match device_auth::start(&ip, &name, Utc::now().timestamp_millis()) {
         Ok(s) => json_response(
@@ -326,7 +342,8 @@ pub async fn device_poll(State(st): State<AppState>, req: Request) -> Response {
                         StatusCode::OK,
                         &json!({
                             "status": "approved",
-                            "user": { "id": u.id, "username": u.username, "role": u.role },
+                            // Session d'appareil : jamais administrateur (S9).
+                            "user": { "id": u.id, "username": u.username, "role": "user" },
                         }),
                     ),
                     &parts.headers,
@@ -355,7 +372,7 @@ async fn device_validate(st: AppState, uri: OriginalUri, req: Request, approve: 
             Err(r) => return r,
         };
         let code = body_str(&body, "code");
-        let ip = client_ip(&parts.headers);
+        let ip = client::client_ip(&parts.extensions);
         let now = Utc::now().timestamp_millis();
         let r = if approve {
             device_auth::approve(&code, &ip, s.user_id, now)
@@ -482,9 +499,14 @@ pub async fn users_post(State(st): State<AppState>, uri: OriginalUri, req: Reque
                 get(&body, "password"),
                 get(&body, "role"),
             );
+            let slot = match scrypt_slot().await {
+                Ok(s) => s,
+                Err(r) => return r,
+            };
             let r = st2
                 .db
                 .run_own(move |c| {
+                    let _slot = slot;
                     Ok(
                         match accounts::create_user(c, u.as_ref(), p.as_ref(), role.as_ref())? {
                             Ok(id) => Ok((id, accounts::list_users(c)?)),
@@ -517,9 +539,18 @@ pub async fn users_post(State(st): State<AppState>, uri: OriginalUri, req: Reque
         };
         let (pw, role) = (get(&body, "password"), get(&body, "role"));
         let actor = s.user_id;
+        let slot = if action.as_deref() == Some("reset-password") {
+            match scrypt_slot().await {
+                Ok(s) => Some(s),
+                Err(r) => return r,
+            }
+        } else {
+            None
+        };
         let r = st2
             .db
             .run_own(move |c| {
+                let _slot = slot;
                 let r = match action.as_deref() {
                     Some("delete") => accounts::delete_user(c, actor, id)?,
                     Some("reset-password") => {

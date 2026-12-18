@@ -19,6 +19,7 @@ export default function UserMenu({ username }: { username: string }) {
   return (
     <div className="flex shrink-0 items-center gap-1">
       <Link
+        prefetch={false}
         href="/parametres"
         aria-current={active ? 'page' : undefined}
         aria-label={`Paramètres (connecté en tant que ${username})`}

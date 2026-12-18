@@ -11,7 +11,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 http-body-util = "0.1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -33,6 +33,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 unicode-normalization = "0.1"
 fancy-regex = "0.14"
 flate2 = "1"
+# Compression des réponses JSON de l'API (gzip, brotli).
+tower-http = { version = "0.6", features = ["compression-gzip", "compression-br"] }
+# `basketland-server precompress <dossier>` : variantes .br de l'interface.
+brotli = "9"
 
 [features]
 # Moteur OCR natif (libtesseract 5 + Leptonica, voir src/media/tesseract.rs) :

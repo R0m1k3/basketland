@@ -435,7 +435,7 @@ CREATE TABLE matches (
   broadcast TEXT DEFAULT '', slug TEXT, video_ok_id TEXT, video_duration INTEGER, video_available INTEGER DEFAULT 0,
   video_checked_at TEXT, stats_synced_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, video_kind TEXT);
 CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL DEFAULT 'x', last_login_at TEXT);
-CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, label TEXT);
 ";
 
 async fn harness(env: &[(&str, &str)]) -> H {
@@ -465,7 +465,7 @@ async fn harness(env: &[(&str, &str)]) -> H {
     )
     .unwrap();
     c.execute(
-        "INSERT INTO sessions VALUES (?1, 1, 'x', '2999-01-01T00:00:00.000Z')",
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, 1, 'x', '2999-01-01T00:00:00.000Z')",
         [basketland_server::auth::hash_token("jeton")],
     )
     .unwrap();
@@ -588,7 +588,7 @@ async fn sert_le_segment_puis_precharge_90_s() {
     assert_eq!(hdr(&r, "content-type").as_deref(), Some("video/mp2t"));
     assert_eq!(
         hdr(&r, "cache-control").as_deref(),
-        Some("public, max-age=3600")
+        Some("private, max-age=3600")
     );
     assert_eq!(hdr(&r, "accept-ranges").as_deref(), Some("bytes"));
     assert_eq!(hdr(&r, "access-control-allow-origin").as_deref(), Some("*"));
@@ -1218,7 +1218,7 @@ async fn ressource_annexe_relayee_depuis_le_dossier_de_la_variante() {
     assert_eq!(hdr(&r, "content-type").as_deref(), Some("video/mp2t"));
     assert_eq!(
         hdr(&r, "cache-control").as_deref(),
-        Some("public, max-age=3600")
+        Some("private, max-age=3600")
     );
     assert_eq!(body(r).await.unwrap(), seg_bytes(1));
 }
