@@ -308,6 +308,10 @@ async fn sous_titres_publies_et_signe_de_vie() {
     assert_eq!(res.status, StatusCode::NO_CONTENT);
     assert!(res.bytes.is_empty());
     assert_eq!(t.media.commentary.viewer_position(t.partial), Some(300.0));
+    // Match inconnu : réponse identique, aucun spectateur retenu (R11).
+    let res = post(&t, "/api/matches/987654/watching", "paul", r#"{"t":5}"#).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert_eq!(t.media.commentary.viewer_position(987654), None);
     for body in ["", "x", r#"{"t":"9"}"#, "null"] {
         assert_eq!(
             post(&t, &w, "paul", body).await.status,

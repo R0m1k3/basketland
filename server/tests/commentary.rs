@@ -259,7 +259,10 @@ async fn disque_plein_classe_a_part() {
     assert!(g.started().is_empty(), "aucun travail lancé");
     let r = t.svc.record(A).expect("échec enregistré");
     assert!(!r.ok);
-    assert_eq!(r.kind, Some(basketland_server::media::commentary::FailureKind::Service));
+    assert_eq!(
+        r.kind,
+        Some(basketland_server::media::commentary::FailureKind::Service)
+    );
     assert_eq!(r.failures, Some(0.0), "pas compté dans l'abandon");
     assert!(r.reason.contains("disque presque plein"), "{}", r.reason);
 }

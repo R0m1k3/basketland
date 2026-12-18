@@ -28,6 +28,7 @@ pub mod ingest_db;
 pub mod js;
 pub mod jsval;
 pub mod linescore;
+pub mod maintenance;
 pub mod media;
 pub mod mp4_proxy;
 pub mod node;
