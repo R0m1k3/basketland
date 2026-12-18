@@ -124,6 +124,7 @@ function Home({ d }: { d: HomeData }) {
           )}
           {nightGames.length > 0 && (
             <Link
+              prefetch={false}
               href={`/matchs?d=${nightGames[0].day_paris}`}
               className="mt-auto flex shrink-0 items-center justify-between border-t border-ink-700/70 px-5 py-3.5 text-sm font-medium text-paper-dim transition-colors hover:bg-ink-800 hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-flame"
             >
@@ -195,6 +196,7 @@ function Home({ d }: { d: HomeData }) {
                   ))}
                 </ol>
                 <Link
+                  prefetch={false}
                   href={`/matchs?d=${d.key}`}
                   className="mt-auto flex items-center gap-1.5 px-4 pb-4 pt-1 text-sm font-medium text-paper-mute transition-colors hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flame"
                 >
@@ -238,6 +240,7 @@ function Home({ d }: { d: HomeData }) {
                     return (
                       <li key={r.abbr}>
                         <Link
+                          prefetch={false}
                           href={`/equipes/${r.abbr}`}
                           className="flex items-center gap-3 rounded-lg px-3 py-2 transition-colors hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flame"
                         >

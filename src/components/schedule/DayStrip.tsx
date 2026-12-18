@@ -64,6 +64,7 @@ export default function DayStrip({
             return (
               <li key={k} className="lg:flex-1">
                 <Link
+                  prefetch={false}
                   href={hrefFor(k)}
                   data-selected={isSel ? '' : undefined}
                   aria-current={isSel ? 'date' : undefined}

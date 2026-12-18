@@ -61,6 +61,7 @@ function TaskRow({ task, watching }: { task: ActivityTask; watching: boolean }) 
   const pct = task.pct === null ? null : Math.max(0, Math.min(100, task.pct));
   return (
     <Link
+      prefetch={false}
       href={`/matchs/${task.match.id}`}
       className="group grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 px-4 py-3 transition-colors hover:bg-ink-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-flame"
     >
@@ -213,6 +214,7 @@ export default function ActivityPanel({ initial, idleText }: { initial: Activity
           <span className="mr-1 text-xs text-paper-faint">En attente</span>
           {shown.map(({ match, kinds }) => (
             <Link
+              prefetch={false}
               key={match.id}
               href={`/matchs/${match.id}`}
               title={`${matchTitle(match)} : ${kinds.map((k) => KIND_LABEL[k].toLowerCase()).join(' puis ')}`}
