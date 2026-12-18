@@ -203,6 +203,10 @@ pub fn app(state: state::AppState) -> Router {
         .route("/api/pages/home", get(routes_pages::home))
         .route("/api/pages/matchs", get(routes_pages::matchs))
         .route("/api/pages/matchs/{id}", get(routes_pages::match_page))
+        .route(
+            "/api/pages/matchs/{id}/actions",
+            get(routes_pages::match_actions),
+        )
         .route("/api/pages/equipes", get(routes_pages::equipes))
         .route("/api/pages/equipes/{abbr}", get(routes_pages::equipe))
         .route("/api/pages/classement", get(routes_pages::classement))

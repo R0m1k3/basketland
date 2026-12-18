@@ -160,6 +160,19 @@ pub async fn match_page(
     .await
 }
 
+/// Actions de jeu d'une fiche (V6), voir [`pages::match_actions`].
+pub async fn match_actions(
+    State(st): State<AppState>,
+    Path(raw): Path<String>,
+    uri: OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    page(&st, &uri, &headers, false, move |c, _| {
+        pages::match_actions(c, &raw)
+    })
+    .await
+}
+
 pub async fn equipes(State(st): State<AppState>, uri: OriginalUri, headers: HeaderMap) -> Response {
     page(&st, &uri, &headers, true, |c, ctx| {
         Ok(Ok(pages::equipes(c, ctx)?))
@@ -187,16 +200,17 @@ pub async fn nba_cup(State(st): State<AppState>, uri: OriginalUri, headers: Head
     .await
 }
 
-/// `loadStandings` de la page Classement : cache de 30 min, sinon ESPN
-/// (`fetch`), cache périmé si ESPN échoue, `[]` faute de mieux.
+/// `loadStandings` de la page Classement : cache de 30 min (périmé : servi
+/// et rafraîchi en arrière-plan, voir [`load_cached`]), ESPN (`fetch`) faute
+/// de cache, `[]` faute de mieux.
 pub async fn load_standings<F, Fut>(
     db: &db::Db,
     now: DateTime<Utc>,
     fetch: F,
 ) -> Result<Value, String>
 where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<Value, String>>,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<Value, String>> + Send + 'static,
 {
     Ok(
         load_cached(db, STANDINGS_KEY.to_string(), 30 * 60_000, now, fetch)
@@ -205,9 +219,36 @@ where
     )
 }
 
-/// Valeur de `key` en cache si plus récente que `max_age_ms`, sinon `fetch`
-/// (mise en cache), sinon le cache périmé si `fetch` échoue ; `None` faute
-/// de mieux.
+/// Clés du cache en cours de rafraîchissement en arrière-plan.
+static REFRESHING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Rafraîchissement de `key` réservé jusqu'à sa fin (même en cas de panique).
+struct RefreshSlot(String);
+
+impl RefreshSlot {
+    fn take(key: &str) -> Option<Self> {
+        let mut keys = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+        if keys.iter().any(|k| k == key) {
+            return None;
+        }
+        keys.push(key.to_string());
+        Some(RefreshSlot(key.to_string()))
+    }
+}
+
+impl Drop for RefreshSlot {
+    fn drop(&mut self) {
+        let mut keys = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+        keys.retain(|k| *k != self.0);
+    }
+}
+
+/// Valeur de `key` en cache (stale-while-revalidate, V8) :
+/// - plus récente que `max_age_ms` : servie telle quelle ;
+/// - plus ancienne : servie tout de suite, et `fetch` part en arrière-plan
+///   (un seul rafraîchissement à la fois par clé ; en cas d'échec, le cache
+///   reste tel quel) ;
+/// - absente : `fetch` attendu (mis en cache), `None` s'il échoue.
 pub async fn load_cached<F, Fut>(
     db: &db::Db,
     key: String,
@@ -216,31 +257,46 @@ pub async fn load_cached<F, Fut>(
     fetch: F,
 ) -> Result<Option<Value>, String>
 where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<Value, String>>,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<Value, String>> + Send + 'static,
 {
     let k = key.clone();
-    if let Some(v) = db
-        .run(move |c| db::kv_get_at(c, &k, Some(max_age_ms), now))
-        .await?
-    {
+    let (fresh, any) = db
+        .run(move |c| {
+            Ok(match db::kv_get_at(c, &k, Some(max_age_ms), now)? {
+                Some(v) => (true, Some(v)),
+                None => (false, db::kv_get_at(c, &k, None, now)?),
+            })
+        })
+        .await?;
+    if let Some(v) = any {
+        if !fresh {
+            if let Some(slot) = RefreshSlot::take(&key) {
+                let db = db.clone();
+                tokio::spawn(async move {
+                    let _slot = slot;
+                    if let Ok(v) = fetch().await {
+                        if let Err(e) = db.run(move |c| db::kv_set(c, &key, &v)).await {
+                            eprintln!("[cache] {} : écriture impossible : {e}", _slot.0);
+                        }
+                    }
+                });
+            }
+        }
         return Ok(Some(v));
     }
-    let fresh = match fetch().await {
+    match fetch().await {
         Ok(v) => {
-            let (v2, k) = (v.clone(), key.clone());
-            db.run(move |c| db::kv_set(c, &k, &v2)).await.map(|_| v)
+            let v2 = v.clone();
+            db.run(move |c| db::kv_set(c, &key, &v2)).await?;
+            Ok(Some(v))
         }
-        Err(e) => Err(e),
-    };
-    match fresh {
-        Ok(v) => Ok(Some(v)),
-        Err(_) => db.run(move |c| db::kv_get_at(c, &key, None, now)).await,
+        Err(_) => Ok(None),
     }
 }
 
 /// Onglet Euroleague (voir [`crate::euroleague`]) : API officielle, cache de
-/// 10 min, cache périmé si l'API ne répond pas.
+/// 10 min, périmé servi et rafraîchi en arrière-plan ([`load_cached`]).
 pub async fn euroleague(
     State(st): State<AppState>,
     uri: OriginalUri,
