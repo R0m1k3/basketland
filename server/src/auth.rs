@@ -23,7 +23,8 @@ const PUBLIC_EXACT: [&str; 7] = [
     "/api/auth/device/start",
     "/api/auth/device/poll",
 ];
-const PUBLIC_PREFIXES: [&str; 2] = ["/_next/", "/__nextjs"];
+/// `/logos/` : logos d'équipes de `public/logos/` (images, aucune donnée).
+const PUBLIC_PREFIXES: [&str; 3] = ["/_next/", "/__nextjs", "/logos/"];
 const ROOT_STATIC_EXT: [&str; 13] = [
     "ico",
     "png",

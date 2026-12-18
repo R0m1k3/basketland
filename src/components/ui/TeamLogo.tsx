@@ -17,7 +17,7 @@ export default function TeamLogo({ abbr, size = 40, className = '' }: { abbr: st
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src={teamLogoUrl(abbr)}
+        src={teamLogoUrl(abbr, Math.round(size * 0.8))}
         alt={`${t.city} ${t.nick}`.trim()}
         width={Math.round(size * 0.8)}
         height={Math.round(size * 0.8)}
