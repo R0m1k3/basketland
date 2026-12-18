@@ -80,6 +80,70 @@ pub async fn get_with_retry(
     Err(last)
 }
 
+type Flight<T> = futures_util::future::Shared<futures_util::future::BoxFuture<'static, Option<T>>>;
+
+/// Appels dédoublonnés par clé (effet de troupeau) : tant qu'un appel pour une
+/// clé est en cours, les autres demandes de cette clé attendent SON résultat au
+/// lieu de refaire la requête. L'appel est lancé dans sa propre tâche (il va au
+/// bout même si le premier demandeur s'en va) et la clé est libérée quoi qu'il
+/// arrive (fin, panique).
+pub struct SingleFlight<T: Clone + Send + Sync + 'static> {
+    inflight: std::sync::Mutex<Vec<(String, Flight<T>)>>,
+}
+
+/// Libère la clé de la table à la fin de la tâche, même en cas de panique.
+struct Slot<T: Clone + Send + Sync + 'static>(&'static SingleFlight<T>, String);
+
+impl<T: Clone + Send + Sync + 'static> Drop for Slot<T> {
+    fn drop(&mut self) {
+        self.0.map().retain(|(k, _)| *k != self.1);
+    }
+}
+
+impl<T: Clone + Send + Sync + 'static> SingleFlight<T> {
+    pub const fn new() -> Self {
+        SingleFlight {
+            inflight: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, Vec<(String, Flight<T>)>> {
+        self.inflight.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Résultat de `make()` pour `key`, partagé avec les appels simultanés.
+    /// `None` : la tâche s'est arrêtée (panique) sans résultat.
+    pub async fn run<F, Fut>(&'static self, key: &str, make: F) -> Option<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = T> + Send + 'static,
+    {
+        use futures_util::FutureExt;
+        let shared = {
+            let mut map = self.map();
+            if let Some((_, f)) = map.iter().find(|(k, _)| k == key) {
+                f.clone()
+            } else {
+                let fut = make();
+                let slot_key = key.to_string();
+                let f: Flight<T> = async move {
+                    let _slot = Slot(self, slot_key);
+                    // Une panique de l'appel rend `None` à tous (au lieu de les faire paniquer).
+                    futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fut))
+                        .await
+                        .ok()
+                }
+                .boxed()
+                .shared();
+                map.push((key.to_string(), f.clone()));
+                tokio::spawn(f.clone());
+                f
+            }
+        };
+        shared.await
+    }
+}
+
 /// `fetchJson` : JSON d'une URL, erreur `HTTP <statut> pour <url>` hors 2xx.
 pub async fn fetch_json(url: &str) -> Result<Value, String> {
     let res = get_with_retry(url, "application/json", 2).await?;
@@ -95,6 +159,36 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[tokio::test]
+    async fn appels_simultanes_partages_puis_cle_liberee() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SF: SingleFlight<usize> = SingleFlight::new();
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let call = || {
+            SF.run("k", || async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                N.fetch_add(1, Ordering::SeqCst) + 1
+            })
+        };
+        let (a, b, c) = tokio::join!(call(), call(), call());
+        assert_eq!((a, b, c), (Some(1), Some(1), Some(1)));
+        assert_eq!(
+            N.load(Ordering::SeqCst),
+            1,
+            "un seul appel pour trois demandes"
+        );
+        // Clé libérée : un appel suivant refait la requête.
+        assert_eq!(call().await, Some(2));
+    }
+
+    #[tokio::test]
+    async fn panique_de_l_appel_libere_la_cle() {
+        static SF: SingleFlight<u8> = SingleFlight::new();
+        let r = SF.run("p", || async { panic!("boum") }).await;
+        assert_eq!(r, None);
+        assert_eq!(SF.run("p", || async { 7 }).await, Some(7));
+    }
+
     #[test]
     fn retry_after_lu_et_borne() {
         assert_eq!(retry_after(Some("2")), Some(Duration::from_secs(2)));
@@ -105,7 +199,9 @@ mod tests {
     }
 
     /// Serveur minimal : rend les réponses dans l'ordre, une par connexion.
-    async fn serveur(reponses: Vec<&'static str>) -> (String, tokio::task::JoinHandle<Vec<std::time::Instant>>) {
+    async fn serveur(
+        reponses: Vec<&'static str>,
+    ) -> (String, tokio::task::JoinHandle<Vec<std::time::Instant>>) {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/x", l.local_addr().unwrap());
         let h = tokio::spawn(async move {
@@ -132,7 +228,11 @@ mod tests {
         let res = get_with_retry(&url, "*/*", 2).await.unwrap();
         assert_eq!(res.status().as_u16(), 200);
         let t = h.await.unwrap();
-        assert!(t[1] - t[0] >= Duration::from_millis(950), "attente {:?}", t[1] - t[0]);
+        assert!(
+            t[1] - t[0] >= Duration::from_millis(950),
+            "attente {:?}",
+            t[1] - t[0]
+        );
     }
 
     #[tokio::test]
