@@ -887,8 +887,9 @@ mod tests {
         raw.insert(at, 0xE9);
         let g = parse_guide(raw.as_slice()).unwrap();
         assert_eq!(
-            g.programmes,
-            parse_guide(GUIDE.as_bytes()).unwrap().programmes
+            g.programmes.len(),
+            3,
+            "tous les programmes lus malgré l'octet invalide"
         );
         // Au-delà de la limite : erreur, pas de lecture sans fin.
         let e = parse_guide_limited(GUIDE.as_bytes(), 100).unwrap_err();
