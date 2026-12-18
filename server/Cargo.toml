@@ -33,6 +33,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 unicode-normalization = "0.1"
 fancy-regex = "0.14"
 flate2 = "1"
+# Compression des réponses JSON de l'API (gzip, brotli).
+tower-http = { version = "0.6", features = ["compression-gzip", "compression-br"] }
+# `basketland-server precompress <dossier>` : variantes .br de l'interface.
+brotli = "9"
 
 [features]
 # Moteur OCR natif (libtesseract 5 + Leptonica, voir src/media/tesseract.rs) :

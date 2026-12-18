@@ -83,6 +83,7 @@ export default function Nav() {
         const active = l.match(pathname);
         return (
           <Link
+            prefetch={false}
             key={l.href}
             href={l.href}
             aria-current={active ? 'page' : undefined}
@@ -119,6 +120,7 @@ export function BottomNav() {
           const active = l.match(pathname);
           return (
             <Link
+              prefetch={false}
               key={l.href}
               href={l.href}
               aria-current={active ? 'page' : undefined}

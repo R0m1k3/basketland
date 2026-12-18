@@ -141,6 +141,7 @@ function TeamSide({ abbr, name, role, align }: { abbr: string; name: string; rol
   const t = teamInfo(abbr);
   return (
     <Link
+      prefetch={false}
       href={`/equipes/${abbr}`}
       className={`group flex min-w-0 flex-col items-center gap-2 rounded-xl p-1 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flame/60 sm:flex-row sm:gap-4 ${
         align === 'right' ? 'sm:flex-row-reverse sm:text-right' : 'sm:text-left'
@@ -152,7 +153,7 @@ function TeamSide({ abbr, name, role, align }: { abbr: string; name: string; rol
         <span className="block truncate text-[11px] font-medium uppercase tracking-[0.14em] text-paper-mute sm:text-xs">
           {t.city || role}
         </span>
-        <span className="block truncate font-display text-xl font-extrabold uppercase leading-none tracking-tight text-paper group-hover:text-flame-hot sm:text-4xl">
+        <span className="block truncate font-display text-xl font-bold uppercase leading-none tracking-tight text-paper group-hover:text-flame-hot sm:text-4xl">
           {t.city ? t.nick : name}
         </span>
         <span className="mt-1 hidden text-[11px] uppercase tracking-wider text-paper-faint sm:block">{role}</span>

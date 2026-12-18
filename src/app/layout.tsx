@@ -3,9 +3,11 @@ import { Barlow_Condensed, Inter } from 'next/font/google';
 import SiteShell from '@/components/layout/SiteShell';
 import './globals.css';
 
+// Trois graisses (500 texte, 600 titres, 700 accents) : 800 retiré, le
+// navigateur prend 700 à sa place (sous-titres « moment fort » compris).
 const display = Barlow_Condensed({
   subsets: ['latin'],
-  weight: ['500', '600', '700', '800'],
+  weight: ['500', '600', '700'],
   variable: '--font-display',
   display: 'swap',
 });

@@ -172,10 +172,84 @@ pub fn resolve(root: &Path, path: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|c| is_file(c))
 }
 
-/// Réponse d'un fichier (corps omis pour HEAD).
-async fn file_response(file: &Path, status: StatusCode, head: bool, rel: &str) -> Response {
-    let Ok(bytes) = tokio::fs::read(file).await else {
-        return error(StatusCode::NOT_FOUND, "introuvable");
+/// `coding` accepté par `Accept-Encoding` (q > 0) : entrée explicite, sinon `*`.
+fn accepts(headers: &HeaderMap, coding: &str) -> bool {
+    let mut star = None;
+    for v in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(v) = v.to_str() else { continue };
+        for item in v.split(',') {
+            let mut parts = item.split(';');
+            let name = parts.next().unwrap_or("").trim();
+            let q = parts
+                .filter_map(|p| p.trim().strip_prefix("q=").or(p.trim().strip_prefix("Q=")))
+                .find_map(|q| q.trim().parse::<f32>().ok())
+                .unwrap_or(1.0);
+            if name.eq_ignore_ascii_case(coding) {
+                return q > 0.0;
+            }
+            if name == "*" {
+                star = Some(q > 0.0);
+            }
+        }
+    }
+    star.unwrap_or(false)
+}
+
+/// Variante précompressée (`basketland-server precompress`) à servir, et si
+/// le fichier en a au moins une (réponse alors marquée `Vary`). Une variante
+/// plus ancienne que l'original (export refait sans précompression) est ignorée.
+fn precompressed(file: &Path, headers: &HeaderMap) -> (Option<(PathBuf, &'static str)>, bool) {
+    if !crate::precompress::is_compressible(file) {
+        return (None, false);
+    }
+    let Ok(orig) = std::fs::metadata(file).and_then(|m| m.modified()) else {
+        return (None, false);
+    };
+    let mut chosen = None;
+    let mut any = false;
+    for (suffix, coding) in [(".br", "br"), (".gz", "gzip")] {
+        let mut p = file.as_os_str().to_owned();
+        p.push(suffix);
+        let p = PathBuf::from(p);
+        let fresh = std::fs::metadata(&p)
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok())
+            .is_some_and(|t| t >= orig);
+        if fresh {
+            any = true;
+            if chosen.is_none() && accepts(headers, coding) {
+                chosen = Some((p, coding));
+            }
+        }
+    }
+    (chosen, any)
+}
+
+/// Réponse d'un fichier (corps omis pour HEAD) ; variante `.br` ou `.gz`
+/// quand elle existe et que le client l'accepte.
+async fn file_response(
+    file: &Path,
+    status: StatusCode,
+    head: bool,
+    rel: &str,
+    req_headers: &HeaderMap,
+) -> Response {
+    let (variant, has_variant) = precompressed(file, req_headers);
+    let mut encoding = None;
+    let mut bytes = None;
+    if let Some((p, coding)) = variant {
+        if let Ok(b) = tokio::fs::read(&p).await {
+            bytes = Some(b);
+            encoding = Some(coding);
+        }
+    }
+    let bytes = match bytes {
+        Some(b) => b,
+        None => match tokio::fs::read(file).await {
+            Ok(b) => b,
+            Err(_) => return error(StatusCode::NOT_FOUND, "introuvable"),
+        },
     };
     let len = bytes.len();
     let mut res = Response::new(if head {
@@ -190,8 +264,18 @@ async fn file_response(file: &Path, status: StatusCode, head: bool, rel: &str) -
         HeaderValue::from_static(content_type(file)),
     );
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    if let Some(coding) = encoding {
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+    }
+    if has_variant {
+        h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
     let cache = if rel.starts_with("/_next/static/") {
         "public, max-age=31536000, immutable"
+    } else if rel.starts_with("/logos/") {
+        // Logos d'équipes (public/logos/) : nom stable ; changer un logo =
+        // nouveau dossier (p. ex. `/logos/nba/96b/`).
+        "public, max-age=2592000, immutable"
     } else if matches!(
         file.extension().and_then(|e| e.to_str()),
         Some("html" | "txt")
@@ -204,10 +288,10 @@ async fn file_response(file: &Path, status: StatusCode, head: bool, rel: &str) -
     res
 }
 
-async fn not_found(root: &Path, head: bool, path: &str) -> Response {
+async fn not_found(root: &Path, head: bool, path: &str, req_headers: &HeaderMap) -> Response {
     let page = root.join("404.html");
     if is_file(&page) {
-        return file_response(&page, StatusCode::NOT_FOUND, head, path).await;
+        return file_response(&page, StatusCode::NOT_FOUND, head, path, req_headers).await;
     }
     error(StatusCode::NOT_FOUND, "introuvable")
 }
@@ -280,8 +364,8 @@ pub async fn serve(st: &AppState, root: &Path, req: Request) -> Response {
             StatusCode::METHOD_NOT_ALLOWED.into_response()
         }
         Access::Allow => match resolve(root, &path) {
-            Some(f) => file_response(&f, StatusCode::OK, head, &path).await,
-            None => not_found(root, head, &path).await,
+            Some(f) => file_response(&f, StatusCode::OK, head, &path, &headers).await,
+            None => not_found(root, head, &path, &headers).await,
         },
     };
     renew_cookie(&mut res, &headers, session.as_ref());
@@ -313,6 +397,10 @@ mod tests {
         );
         assert_eq!(
             decide_access("/_next/static/x.js", "", false, false),
+            Access::Allow
+        );
+        assert_eq!(
+            decide_access("/logos/nba/96/lal.webp", "", false, true),
             Access::Allow
         );
         assert_eq!(decide_access("/setup", "", false, false), Access::Allow);

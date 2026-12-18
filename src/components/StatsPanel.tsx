@@ -146,8 +146,9 @@ const LEADER_CATS = [
   { key: 'assists', label: 'Passes décisives', unit: 'pd' },
 ];
 
+/** Photo ESPN réduite par son redimensionneur (≈ 20 Ko au lieu de ≈ 190 Ko) pour une pastille de 56 px. */
 function headshot(id: string) {
-  return `https://a.espncdn.com/i/headshots/nba/players/full/${id}.png`;
+  return `https://a.espncdn.com/combiner/i?img=/i/headshots/nba/players/full/${id}.png&w=160&h=116`;
 }
 
 function Summary({ data }: { data: StatsPayload }) {

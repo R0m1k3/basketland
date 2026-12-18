@@ -726,6 +726,23 @@ npm test             # tests vitest (code de référence TypeScript)
 cargo test --manifest-path server/Cargo.toml   # tests du serveur Rust
 ```
 
+Poids du réseau :
+
+- l'image Docker précompresse l'interface au build
+  (`basketland-server precompress /out` : variantes `.br` et `.gz` des fichiers
+  texte) ; le serveur sert la variante acceptée par le navigateur
+  (`Accept-Encoding`), sinon le fichier brut. En local, `out/` n'a pas de
+  variantes tant qu'on ne lance pas cette commande
+  (`cargo run --manifest-path server/Cargo.toml -- precompress out`), et tout
+  marche pareil. Une variante plus ancienne que son fichier est ignorée ;
+- les réponses JSON de l'API sont compressées à la volée (gzip ou brotli), jamais
+  la vidéo (`/api/video/…`) ;
+- les logos des 30 équipes NBA sont dans `public/logos/nba/` (96 px pour les
+  petites tailles, 256 px pour les en-têtes et filigranes, WebP), publics et en
+  cache 30 jours : pour changer un logo, créer un nouveau dossier plutôt que
+  remplacer le fichier. Les autres équipes (All-Star…) passent par le
+  redimensionneur d'ESPN.
+
 Pour travailler sur l'interface avec le rechargement à chaud, lancer Next en
 mode développement sur le port interne et le serveur Rust devant lui, qui lui
 relaie tout ce qu'il ne sert pas lui-même (pages, fichiers de Next) :

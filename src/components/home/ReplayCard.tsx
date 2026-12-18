@@ -46,6 +46,7 @@ export default function ReplayCard({ game, when, className = '' }: { game: GameV
     >
       <div className="team-stripe absolute inset-x-0 top-0 h-[3px]" />
       <Link
+        prefetch={false}
         href={`/matchs/${game.id}`}
         aria-label={gameLabel(game)}
         className="absolute inset-0 z-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-flame"

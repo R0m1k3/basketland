@@ -3,6 +3,7 @@
  * Base : https://site.api.espn.com/apis/site/v2/sports/basketball/<league>/
  */
 import { fetchJson } from './http';
+import { isNbaTeam, teamLogoUrl } from './teams';
 import { espnDate } from './time';
 import { classifyPlay, isKeyCategory } from './vf';
 import type { LeaderRow, MatchStatus, ParsedMatch, PlayRow, PlayerStatRow, SeasonType, TeamStatRow } from './types';
@@ -13,8 +14,10 @@ export const ESPN_V2 = 'https://site.api.espn.com/apis/v2/sports/basketball';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Json = any;
 
+/** Logo 96 px de l'API (`logo` des matchs) : comme `team_logo` de server/src/present.rs. */
 export function teamLogo(abbr: string, league = 'nba'): string {
-  return `https://a.espncdn.com/i/teamlogos/${league}/500/${abbr.toLowerCase()}.png`;
+  if (league === 'nba' && isNbaTeam(abbr)) return teamLogoUrl(abbr);
+  return `https://a.espncdn.com/combiner/i?img=/i/teamlogos/${league}/500/${abbr.toLowerCase()}.png&w=96&h=96`;
 }
 
 /** '11:43' → 703 ; '4.9' → 5 ; '0.0' → 0. */
