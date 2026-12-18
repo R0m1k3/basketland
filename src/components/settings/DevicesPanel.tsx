@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { postJson } from '@/components/auth/client';
+import { apiFetch } from '@/lib/apiFetch';
 
 interface SessionRow {
   id: string;
@@ -24,9 +25,7 @@ export default function DevicesPanel() {
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch('/api/account/sessions', { cache: 'no-store', credentials: 'same-origin' });
-      if (!r.ok) throw new Error(String(r.status));
-      setRows(((await r.json()) as { sessions: SessionRow[] }).sessions);
+      setRows((await apiFetch<{ sessions: SessionRow[] }>('/api/account/sessions')).sessions);
     } catch {
       setError('Liste des appareils indisponible.');
     }

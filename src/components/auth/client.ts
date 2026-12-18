@@ -1,4 +1,5 @@
 /** Appels JSON des formulaires d'authentification et de paramètres (côté navigateur). */
+import { clearPageCache } from '@/lib/pageCache';
 
 export type PostResult<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -22,8 +23,13 @@ export async function postJson<T = Record<string, unknown>>(url: string, body: u
   }
 }
 
-/** Déconnexion puis retour à la page de connexion (rechargement complet). */
+/**
+ * Déconnexion puis retour à la page de connexion (rechargement complet). Les
+ * dernières données connues des pages (V4) sont oubliées.
+ */
 export async function logout(): Promise<void> {
+  clearPageCache();
   await postJson('/api/auth/logout', {});
+  clearPageCache();
   window.location.assign('/login');
 }
