@@ -60,6 +60,8 @@ enum R {
     /// Comme `Stall`, et lève le drapeau quand le serveur abandonne le corps
     /// (connexion fermée par le proxy).
     StallUntilClosed(Vec<(&'static str, String)>, Vec<u8>, Arc<AtomicBool>),
+    /// Corps bridé à `rate` octets/s sur cette connexion (comme ok.ru).
+    Paced(u16, Vec<(&'static str, String)>, Vec<u8>, usize),
 }
 
 /// Lève le drapeau à sa destruction.
@@ -220,6 +222,27 @@ async fn render(r: R) -> Response {
             build(200, h, Body::from_stream(s))
         }
         R::Hang => std::future::pending().await,
+        R::Paced(status, h, b, rate) => {
+            const PIECE: usize = 8192;
+            let pause = Duration::from_secs_f64(PIECE as f64 / rate as f64);
+            let st = futures_util::stream::unfold(0usize, move |off| {
+                let b = b.clone();
+                async move {
+                    if off >= b.len() {
+                        return None;
+                    }
+                    if off > 0 {
+                        tokio::time::sleep(pause).await;
+                    }
+                    let end = (off + PIECE).min(b.len());
+                    Some((
+                        Ok::<_, std::io::Error>(Bytes::copy_from_slice(&b[off..end])),
+                        end,
+                    ))
+                }
+            });
+            build(status, h, Body::from_stream(st))
+        }
         R::StallUntilClosed(h, b, flag) => {
             let guard = OnDrop(flag);
             let s =
@@ -1849,4 +1872,196 @@ async fn mp4_qualites_listees_de_la_meilleure_a_la_plus_legere() {
     let (names, default) = h.v.mp4_qualities(&h.db, OK_ID).await.unwrap();
     assert_eq!(names, vec!["sd".to_string(), "mobile".to_string()]);
     assert_eq!(default.as_deref(), Some("sd"));
+}
+
+// ------------------------------------------------------------------ démarrage (lot D)
+
+/// Gros segment dont chaque octet dépend de sa position (un décalage se voit).
+fn big_segment(len: usize) -> Vec<u8> {
+    (0..len).map(|i| ((i * 31 + i / 997) % 251) as u8).collect()
+}
+
+/// Segment bridé à `rate` octets/s par connexion, avec (`honor`) ou sans
+/// prise en charge de `Range`, comme un ok.ru qui ignorerait les plages.
+fn paced(data: &[u8], range: Option<&str>, honor: bool, rate: usize) -> R {
+    let len = data.len();
+    let span = range.filter(|_| honor).and_then(|r| {
+        let (a, b) = r.strip_prefix("bytes=")?.split_once('-')?;
+        let a: usize = a.parse().ok()?;
+        let b: usize = if b.is_empty() {
+            len - 1
+        } else {
+            b.parse::<usize>().ok()?.min(len - 1)
+        };
+        (a <= b).then_some((a, b))
+    });
+    match span {
+        Some((a, b)) => R::Paced(
+            206,
+            vec![
+                ("content-type", TS.into()),
+                ("content-length", (b - a + 1).to_string()),
+                ("content-range", format!("bytes {a}-{b}/{len}")),
+            ],
+            data[a..=b].to_vec(),
+            rate,
+        ),
+        None => R::Paced(200, ts_headers(Some(len)), data.to_vec(), rate),
+    }
+}
+
+/// Sert `data` pour le segment `name` (bridé), les autres comme d'habitude.
+fn serve_big(h: &H, name: &'static str, data: Arc<Vec<u8>>, honor: bool, rate: usize) {
+    *h.f.segment_responder.lock().unwrap() = Some(Box::new(move |n, _, range| {
+        (n == name).then(|| paced(&data, range, honor, rate))
+    }));
+}
+
+/// Durée pour recevoir le segment entier, demandé par le lecteur.
+async fn timed_seg(h: &H, name: &str) -> (Vec<u8>, Duration) {
+    let t0 = Instant::now();
+    let b = h.seg_body("sd", name).await;
+    (b, t0.elapsed())
+}
+
+#[tokio::test]
+async fn segment_attendu_tire_en_plages_paralleles_octets_identiques() {
+    // 384 Ko à 768 Ko/s par connexion : 0,5 s sur une connexion.
+    let data = Arc::new(big_segment(384 * 1024));
+    let rate = 768 * 1024;
+    let one = harness(&[("SEGMENT_SPLIT_PARTS", "1")]).await;
+    serve_big(&one, "MEDIUM00003.ts", data.clone(), true, rate);
+    let (b1, t1) = timed_seg(&one, "MEDIUM00003.ts").await;
+    assert!(b1 == *data, "octets identiques (une connexion)");
+    assert_eq!(one.f.seg_ranges("MEDIUM00003.ts"), vec![None]);
+
+    let h = harness(&[]).await;
+    serve_big(&h, "MEDIUM00003.ts", data.clone(), true, rate);
+    let (b4, t4) = timed_seg(&h, "MEDIUM00003.ts").await;
+    assert!(b4 == *data, "octets identiques (plages parallèles)");
+    let mut ranges = h.f.seg_ranges("MEDIUM00003.ts");
+    ranges.sort();
+    // Début sur la connexion principale, fin en 3 plages contiguës.
+    let q = data.len() / 4;
+    let mut want = vec![
+        None,
+        Some(format!("bytes={q}-{}", 2 * q - 1)),
+        Some(format!("bytes={}-{}", 2 * q, 3 * q - 1)),
+        Some(format!("bytes={}-{}", 3 * q, 4 * q - 1)),
+    ];
+    want.sort();
+    assert_eq!(ranges, want);
+    eprintln!("segment de 384 Ko : une connexion {t1:?}, plages parallèles {t4:?}");
+    assert!(t4 < t1.mul_f64(0.75), "{t4:?} contre {t1:?}");
+    // Le segment est en cache : rien de plus chez ok.ru.
+    assert!(h.seg_body("sd", "MEDIUM00003.ts").await == *data);
+    assert_eq!(h.f.seg_ranges("MEDIUM00003.ts").len(), 4);
+    // Le préchargement de fond reste sur une connexion par segment.
+    eventually(|| h.f.seg_calls(&seg(4)) >= 1).await;
+    h.v.prefetch_idle().await;
+    assert_eq!(h.f.seg_ranges(&seg(4)), vec![None]);
+}
+
+#[tokio::test]
+async fn amont_qui_ignore_range_repli_sur_une_connexion() {
+    let data = Arc::new(big_segment(384 * 1024));
+    let h = harness(&[]).await;
+    serve_big(&h, "MEDIUM00003.ts", data.clone(), false, 2 << 20);
+    assert!(h.seg_body("sd", "MEDIUM00003.ts").await == *data);
+    assert!(
+        h.v.logs()
+            .iter()
+            .any(|l| l.contains("plages parallèles impossibles")),
+        "{:?}",
+        h.v.logs()
+    );
+    // Refus retenu : le segment urgent suivant (saut) ne retente pas les plages.
+    serve_big(&h, "MEDIUM00030.ts", data.clone(), false, 2 << 20);
+    assert!(h.seg_body("sd", "MEDIUM00030.ts").await == *data);
+    assert_eq!(h.f.seg_ranges("MEDIUM00030.ts"), vec![None]);
+}
+
+#[tokio::test]
+async fn plages_paralleles_bornees_par_replay() {
+    // 3 connexions de plus nécessaires, 2 permises : une seule connexion.
+    let data = Arc::new(big_segment(384 * 1024));
+    let h = harness(&[("SEGMENT_SPLIT_MAX_CONN", "2")]).await;
+    serve_big(&h, "MEDIUM00003.ts", data.clone(), true, 4 << 20);
+    assert!(h.seg_body("sd", "MEDIUM00003.ts").await == *data);
+    assert_eq!(h.f.seg_ranges("MEDIUM00003.ts"), vec![None]);
+}
+
+#[tokio::test]
+async fn master_precharge_le_premier_segment_une_seule_fois() {
+    let h = harness(&[]).await;
+    h.v.master(&h.db, OK_ID).await.unwrap();
+    h.v.master(&h.db, OK_ID).await.unwrap();
+    // Variante probable : hd (720p) ; son premier segment part sans attendre le lecteur.
+    eventually(|| h.f.seg_order(3) == vec![0]).await;
+    h.v.prefetch_idle().await;
+    h.v.master(&h.db, OK_ID).await.unwrap();
+    h.v.prefetch_idle().await;
+    assert_eq!(h.f.seg_order(3), vec![0], "une seule fois, rien d'autre");
+    assert!(h.f.seg_order(2).is_empty(), "pas la variante sd");
+    // Le lecteur le trouve en cache ; la ligne de démarrage le dit.
+    let b = body(h.seg("hd", &seg(0)).await.unwrap()).await.unwrap();
+    assert_eq!(b, seg_bytes(0));
+    assert_eq!(h.f.seg_order(3)[..1], [0]);
+    assert_eq!(h.f.seg_calls(&seg(0)), 1);
+    let logs = h.v.logs();
+    assert!(
+        logs.iter().any(|l| l.contains("[vidéo] démarrage")
+            && l.contains("premier segment servi en")
+            && l.contains("(cache, 1 Ko)")
+            && l.contains("hd MEDIUM00000.ts")),
+        "{logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn journal_de_demarrage_une_ligne_par_lecture() {
+    let h = harness(&[("HLS_WARM_START", "0")]).await;
+    h.v.master(&h.db, OK_ID).await.unwrap();
+    h.seg_body("sd", &seg(5)).await;
+    h.seg_body("sd", &seg(6)).await;
+    let n = |h: &H| {
+        h.v.logs()
+            .iter()
+            .filter(|l| l.contains("[vidéo] démarrage"))
+            .count()
+    };
+    eventually(|| n(&h) == 1).await;
+    let line =
+        h.v.logs()
+            .into_iter()
+            .find(|l| l.contains("[vidéo] démarrage"))
+            .unwrap();
+    assert!(
+        line.contains("(ok.ru, 1 Ko)") && line.contains("sd MEDIUM00005.ts"),
+        "{line}"
+    );
+    assert_eq!(
+        h.f.seg_calls(&seg(0)),
+        0,
+        "préchargement du master désactivé"
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(n(&h), 1);
+}
+
+/// Banc : segment réel (2303 Ko, comme le « segment lent » mesuré) avec un
+/// faux ok.ru bridé à 2 Mb/s par connexion. `cargo test --test video --
+/// --ignored banc_premier_segment --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn banc_premier_segment_2_mbps() {
+    let data = Arc::new(big_segment(2303 * 1024));
+    let rate = 2_000_000 / 8;
+    for parts in ["1", "4", "6"] {
+        let h = harness(&[("SEGMENT_SPLIT_PARTS", parts)]).await;
+        serve_big(&h, "MEDIUM00000.ts", data.clone(), true, rate);
+        let (b, t) = timed_seg(&h, "MEDIUM00000.ts").await;
+        assert!(b == *data);
+        eprintln!("{parts} connexion(s) : {:.1} s", t.as_secs_f64());
+    }
 }
