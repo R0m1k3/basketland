@@ -1414,3 +1414,40 @@ async fn pas_de_lecture_sous_le_verrou_de_la_file() {
         "lecture sous le verrou de la file"
     );
 }
+
+// ------------------------------------------------------------------ disque presque plein
+
+/// Disque presque plein avant l'analyse : panne de service (reprise espacée,
+/// jamais décomptée dans l'abandon du match), comme pour la traduction.
+#[tokio::test]
+async fn disque_presque_plein_classe_panne_de_service() {
+    let _l = LOCK.lock().await;
+    let t = setup_with(deps_unused());
+    insert(&t.db, 1, Some(""), 24, None);
+    std::env::set_var("DISK_MIN_FREE_MB", "999999999999");
+    t.svc.enqueue(1, eo(false, true));
+    let mut rec = None;
+    for _ in 0..100 {
+        rec = t.svc.record(1);
+        if rec.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    std::env::remove_var("DISK_MIN_FREE_MB");
+    let r = rec.expect("analyse terminée");
+    assert_eq!(
+        (r.ok, r.kind, r.failures, r.net_failures),
+        (
+            false,
+            Some(AnalysisFailureKind::Service),
+            Some(0.0),
+            Some(1.0)
+        )
+    );
+    assert!(r.reason.contains("disque presque plein"), "{}", r.reason);
+    // Reprise automatique espacée (comme un flux inaccessible), pas abandonnée.
+    assert!(!auto_retry_allowed(Some(&r), None, t.clock.now()));
+    t.clock.advance_ms(16 * 60_000);
+    assert!(auto_retry_allowed(Some(&r), None, t.clock.now()));
+}
