@@ -4,7 +4,26 @@ use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::signal::unix::{signal, SignalKind};
 
-/// `GET /api/health` sur le port local (`PORT`, 3012) : 0 si 200, sinon 1.
+/// Adresse du contrôle de santé : celle où le serveur écoute (`BL_LISTEN_HOST`),
+/// ou le bouclage local quand il écoute sur toutes les interfaces (vide, `0.0.0.0`,
+/// `::`) ou sur un nom qui n'est pas une adresse IP.
+fn health_addr(host: Option<&str>, port: u16) -> SocketAddr {
+    use std::net::{IpAddr, Ipv4Addr};
+    let ip = host
+        .map(str::trim)
+        .and_then(|h| {
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .ok()
+        })
+        .filter(|ip| !ip.is_unspecified())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    SocketAddr::new(ip, port)
+}
+
+/// `GET /api/health` sur le port local (`PORT`, 3012) et l'adresse d'écoute
+/// (`BL_LISTEN_HOST`) : 0 si 200, sinon 1.
 /// La raison est écrite sur la sortie : Docker la garde dans le journal du
 /// contrôle (`docker inspect --format '{{json .State.Health}}' basketland`).
 fn health_check() -> i32 {
@@ -13,14 +32,14 @@ fn health_check() -> i32 {
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(3012);
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let addr = health_addr(std::env::var("BL_LISTEN_HOST").ok().as_deref(), port);
     let res = (|| -> std::io::Result<String> {
         // 2 s + 2 s : sous le délai de Docker (5 s), sinon il tue le contrôle
         // avant que la raison soit écrite.
         let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
         s.set_read_timeout(Some(Duration::from_secs(2)))?;
         s.set_write_timeout(Some(Duration::from_secs(1)))?;
-        s.write_all(b"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")?;
+        s.write_all(format!("GET /api/health HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes())?;
         let mut head = [0u8; 12];
         s.read_exact(&mut head)?;
         Ok(String::from_utf8_lossy(&head).into_owned())
@@ -232,4 +251,22 @@ async fn main() {
         node::stop(c, Duration::from_secs(1)).await;
     }
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::health_addr;
+
+    #[test]
+    fn controle_de_sante_sur_l_adresse_d_ecoute() {
+        let a = |h: Option<&str>| health_addr(h, 3012).to_string();
+        assert_eq!(a(None), "127.0.0.1:3012");
+        assert_eq!(a(Some("")), "127.0.0.1:3012");
+        assert_eq!(a(Some("0.0.0.0")), "127.0.0.1:3012");
+        assert_eq!(a(Some("::")), "127.0.0.1:3012");
+        assert_eq!(a(Some("localhost")), "127.0.0.1:3012");
+        assert_eq!(a(Some("192.168.1.20")), "192.168.1.20:3012");
+        assert_eq!(a(Some("::1")), "[::1]:3012");
+        assert_eq!(a(Some("[::1]")), "[::1]:3012");
+    }
 }

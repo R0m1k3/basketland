@@ -14,10 +14,19 @@ DATA="${DATA_DIR:-/data}"
 
 if [ "$(id -u)" = "0" ]; then
   mkdir -p "$DATA"
-  # chown -R seulement si un fichier n'appartient pas à node : évite de
-  # reparcourir le volume à chaque démarrage.
-  if [ -n "$(find "$DATA" \( ! -user node -o ! -group node \) -print -quit)" ]; then
+  # Ne parcourt PAS le volume à chaque démarrage (des dizaines de milliers de
+  # fichiers sur Unraid) : la racine de /data est rendue à `node` (non récursif),
+  # et le contenu seulement tant que le fichier repère .owner-fixed n'existe pas
+  # (première fois, ou volume venu d'une ancienne image qui tournait en root).
+  # Fichiers déposés à la main en root plus tard : `chown -R node:node` sur
+  # l'hôte, ou supprimer .owner-fixed pour refaire la passe complète.
+  MARK="$DATA/.owner-fixed"
+  if [ ! -e "$MARK" ]; then
     chown -R node:node "$DATA"
+    : > "$MARK"
+    chown node:node "$MARK"
+  elif [ -n "$(find "$DATA" -maxdepth 0 \( ! -user node -o ! -group node \) -print)" ]; then
+    chown node:node "$DATA"
   fi
   # setpriv garde HOME=/root : Ollama y chercherait sa clé (~/.ollama/id_ed25519)
   # et Python son cache, dans un dossier interdit à `node`.
