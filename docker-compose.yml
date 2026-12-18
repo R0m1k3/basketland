@@ -7,7 +7,32 @@ services:
     # embarqués) : plugin « Nvidia Driver » installé sur Unraid.
     runtime: nvidia
     ports:
+      # Publié sur toutes les interfaces : depuis le réseau local on peut joindre
+      # l'app sans passer par le proxy HTTPS. Pour l'éviter, liez le port à une
+      # seule adresse : '127.0.0.1:3012:3012' (proxy sur le même hôte) ou
+      # '<IP du NAS>:3012:3012' (proxy sur une autre machine), puis restreignez
+      # BL_TRUSTED_PROXIES à l'adresse du proxy.
       - '3012:3012'
+    # Aucun programme du conteneur ne peut gagner de privilèges (setuid, capacités
+    # de fichier) ; l'entrypoint ne fait que les abandonner (setpriv).
+    security_opt:
+      - no-new-privileges:true
+    # Capacités : l'entrypoint démarre en root pour `chown -R node:node /data`
+    # puis passe à `node` (setpriv) ; tini (PID 1, root) relaie ensuite les
+    # signaux d'arrêt au serveur. Capacités requises par ce démarrage : CHOWN,
+    # DAC_OVERRIDE et FOWNER (volume appartenant à un autre utilisateur),
+    # SETUID et SETGID (setpriv, setgroups), KILL (signal de tini vers `node`).
+    # Non testé sur l'Unraid avec la carte NVIDIA : à activer en décommentant,
+    # puis vérifier le démarrage, la traduction et un `docker stop` rapide.
+    # cap_drop:
+    #   - ALL
+    # cap_add:
+    #   - CHOWN
+    #   - DAC_OVERRIDE
+    #   - FOWNER
+    #   - SETUID
+    #   - SETGID
+    #   - KILL
     environment:
       TZ: Europe/Paris
       NVIDIA_VISIBLE_DEVICES: all
@@ -22,6 +47,13 @@ services:
       INGEST_TOKEN: ${INGEST_TOKEN:-}
       # Clé API MiniMax : traduction des commentaires en ligne (facultatif).
       MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      # Proxys dont on lit X-Forwarded-For / X-Forwarded-Proto (CIDR, IPv4 ou IPv6,
+      # séparés par des virgules ; `none` = aucun). Vide : boucle locale + réseaux
+      # privés (127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16, fc00::/7).
+      BL_TRUSTED_PROXIES: ${BL_TRUSTED_PROXIES:-}
+      # Cookie de session « Secure » : auto (HTTPS vu par le proxy de confiance),
+      # 1 (toujours), 0 (jamais).
+      BL_COOKIE_SECURE: ${BL_COOKIE_SECURE:-auto}
     volumes:
       - /mnt/user/appdata/basketland:/data
     healthcheck:

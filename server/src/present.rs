@@ -4,11 +4,18 @@ use crate::db::{sql_to_json, MatchRow};
 use crate::time::{self, PARIS_TZ};
 use serde_json::{json, Value};
 
+/// Logo d'équipe en 96 px : fichier local (`public/logos/nba/96/`) pour les
+/// 30 équipes NBA, sinon (All-Star, autre ligue) l'image ESPN réduite par son
+/// redimensionneur (`combiner`), jamais l'original en 500 px.
 pub fn team_logo(abbr: &str, league: &str) -> String {
-    format!(
-        "https://a.espncdn.com/i/teamlogos/{league}/500/{}.png",
-        abbr.to_lowercase()
-    )
+    if league == "nba" && crate::teams::is_nba_team(abbr) {
+        crate::teams::team_logo_url(abbr)
+    } else {
+        format!(
+            "https://a.espncdn.com/combiner/i?img=/i/teamlogos/{league}/500/{}.png&w=96&h=96",
+            abbr.to_lowercase()
+        )
+    }
 }
 
 /// Champs d'heure de Paris d'une date en base (vides si elle est illisible).
@@ -119,4 +126,23 @@ pub fn group_by_paris_day(items: Vec<Value>) -> Vec<DayGroup> {
         groups[idx].matches.push(it);
     }
     groups
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use super::team_logo;
+
+    #[test]
+    fn logo_local_pour_la_nba_sinon_espn_reduit() {
+        assert_eq!(team_logo("LAL", "nba"), "/logos/nba/96/lal.webp");
+        assert_eq!(team_logo("utah", "nba"), "/logos/nba/96/utah.webp");
+        assert_eq!(
+            team_logo("WEST", "nba"),
+            "https://a.espncdn.com/combiner/i?img=/i/teamlogos/nba/500/west.png&w=96&h=96"
+        );
+        assert_eq!(
+            team_logo("LV", "wnba"),
+            "https://a.espncdn.com/combiner/i?img=/i/teamlogos/wnba/500/lv.png&w=96&h=96"
+        );
+    }
 }

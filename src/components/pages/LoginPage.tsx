@@ -6,6 +6,7 @@ import AuthShell from '@/components/auth/AuthShell';
 import LoginForm from '@/components/auth/LoginForm';
 import DeviceCodeLogin from '@/components/auth/DeviceCodeLogin';
 import { isTvApp } from '@/lib/appBridge';
+import { clearPageCache } from '@/lib/pageCache';
 import type { SessionPage } from '@/components/page/types';
 
 /**
@@ -21,6 +22,9 @@ export default function LoginPage() {
   // TV (appli Android) : connexion par code par défaut, le formulaire reste accessible.
   const [withCode, setWithCode] = useState(false);
   useEffect(() => setWithCode(isTvApp()), []);
+  // Plus de session (déconnexion, session expirée ou révoquée ailleurs) :
+  // les dernières données connues des pages (V4) ne restent pas sur l'appareil.
+  useEffect(() => clearPageCache(), []);
 
   useEffect(() => {
     let live = true;

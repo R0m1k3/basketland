@@ -8,7 +8,8 @@
  * - /api/health (healthcheck Docker) ;
  * - /api/ingest, qui a sa propre authentification par jeton (INGEST_TOKEN) ;
  * - les fichiers internes et statiques de Next (/_next/…), les icônes et
- *   fichiers posés à la racine (favicon.ico, robots.txt, icon.svg…).
+ *   fichiers posés à la racine (favicon.ico, robots.txt, icon.svg…), les logos
+ *   d'équipes (/logos/…).
  */
 
 export const LOGIN_PATH = '/login';
@@ -25,8 +26,11 @@ const PUBLIC_EXACT = new Set([
   '/api/auth/device/poll',
 ]);
 
-/** Ressources internes de Next (build, polices, HMR et overlay en développement). */
-const PUBLIC_PREFIXES = ['/_next/', '/__nextjs'];
+/**
+ * Ressources internes de Next (build, polices, HMR et overlay en développement)
+ * et logos d'équipes (public/logos/).
+ */
+const PUBLIC_PREFIXES = ['/_next/', '/__nextjs', '/logos/'];
 
 /**
  * Fichier statique à la racine (dossier public/, icônes de l'app). Limité à la

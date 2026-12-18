@@ -31,6 +31,7 @@ export default function TeamGameRow({ game, team }: { game: GameView; team: stri
       style={{ '--team': opp.accent } as CSSProperties}
     >
       <Link
+        prefetch={false}
         href={`/matchs/${game.id}`}
         aria-label={`${weekdayShort(key)} ${dayNumber(key)} ${monthShort(key)} : ${isHome ? 'contre' : 'à'} ${opp.city} ${opp.nick}`}
         className="absolute inset-0 z-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-flame"
@@ -66,7 +67,7 @@ export default function TeamGameRow({ game, team }: { game: GameView; team: stri
           <>
             <span className="spoil-show flex items-center gap-2">
               <span
-                className={`inline-flex h-6 w-6 items-center justify-center rounded-md font-display text-sm font-extrabold ${
+                className={`inline-flex h-6 w-6 items-center justify-center rounded-md font-display text-sm font-bold ${
                   won ? 'bg-win/15 text-win' : 'bg-loss/15 text-loss'
                 }`}
               >

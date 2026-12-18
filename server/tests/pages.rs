@@ -42,6 +42,9 @@ fn setup() -> Env {
     for s in fx["schema"].as_array().unwrap() {
         c.execute_batch(s.as_str().unwrap()).unwrap();
     }
+    // Colonne ajoutée depuis Node par `schema::migrate` (nom de l'appareil, S9).
+    c.execute_batch("ALTER TABLE sessions ADD COLUMN label TEXT")
+        .unwrap();
     for s in fx["inserts"].as_array().unwrap() {
         c.execute(s.as_str().unwrap(), []).unwrap();
     }
@@ -99,10 +102,11 @@ async fn get(r: &axum::Router, uri: &str, cookie: Option<&str>) -> Res {
     }
 }
 
-const PROTECTED: [&str; 8] = [
+const PROTECTED: [&str; 9] = [
     "/api/pages/home",
     "/api/pages/matchs?d=2026-10-28",
     "/api/pages/matchs/401909880",
+    "/api/pages/matchs/401909880/actions",
     "/api/pages/equipes",
     "/api/pages/equipes/LAL",
     "/api/pages/classement",
@@ -294,6 +298,8 @@ async fn pages_introuvables() {
         "/api/pages/matchs/abc",
         "/api/pages/matchs/0",
         "/api/pages/matchs/999",
+        "/api/pages/matchs/abc/actions",
+        "/api/pages/matchs/999/actions",
     ] {
         let res = get(&r, p, cookie).await;
         assert_eq!(res.status, StatusCode::NOT_FOUND, "{p}");
@@ -343,14 +349,15 @@ async fn classement_cache_puis_espn_puis_cache_perime() {
     touch(now - Duration::minutes(29));
     let v = routes_pages::load_standings(&shared, now, || async { panic!("ESPN appelé") }).await;
     assert_eq!(v.unwrap(), cached);
-    // Cache périmé, ESPN répond : nouvelle valeur, mise en cache.
+    // Cache périmé (V8) : servi tout de suite, ESPN relu en arrière-plan.
     touch(now - Duration::minutes(31));
     let f2 = fresh.clone();
     let v = routes_pages::load_standings(&shared, now, || async move { Ok(f2) }).await;
-    assert_eq!(v.unwrap(), fresh);
+    assert_eq!(v.unwrap(), cached);
+    wait_kv(&c, "standings:nba", &fresh).await;
     let v = routes_pages::load_standings(&shared, now, || async { panic!("ESPN appelé") }).await;
     assert_eq!(v.unwrap(), fresh);
-    // Cache périmé, ESPN injoignable : cache périmé ; plus de cache : [].
+    // Cache périmé, ESPN injoignable : cache périmé, inchangé ; plus de cache : [].
     let later = now + Duration::hours(1);
     let offline = || async { Err::<Value, String>("hors ligne".into()) };
     let v = routes_pages::load_standings(&shared, later, offline).await;
@@ -368,4 +375,120 @@ async fn classement_cache_puis_espn_puis_cache_perime() {
     let res = get(&r, "/api/pages/classement", Some("bl_session=paul-frais")).await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.body, json!({ "conferences": cached }));
+}
+
+/// Attend (5 s au plus) que la tâche de fond ait écrit `want` sous `key`.
+async fn wait_kv(c: &Connection, key: &str, want: &Value) {
+    for _ in 0..500 {
+        let v: Option<String> = c
+            .query_row("SELECT value FROM kv_cache WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .ok();
+        if v.and_then(|v| serde_json::from_str::<Value>(&v).ok())
+            .as_ref()
+            == Some(want)
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{key} jamais rafraîchi");
+}
+
+/// V8 : cache périmé servi sans attendre la source, un seul rafraîchissement
+/// en arrière-plan à la fois ; premier appel sans cache : la source, attendue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_perime_servi_un_seul_rafraichissement_a_la_fois() {
+    let env = setup();
+    let shared = db::Db::new(env.path.clone());
+    let c = Connection::open(&env.path).unwrap();
+    let key = "test:swr".to_string();
+    let now = Utc::now();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+
+    // Pas de cache : la source est attendue et sa valeur mise en cache.
+    let k = key.clone();
+    let v = routes_pages::load_cached(&shared, k, 60_000, now, || async { Ok(json!(1)) }).await;
+    assert_eq!(v.unwrap(), Some(json!(1)));
+    c.execute(
+        "UPDATE kv_cache SET updated_at = ?1 WHERE key = ?2",
+        rusqlite::params![iso(now - Duration::minutes(5)), key],
+    )
+    .unwrap();
+
+    // Cache périmé, source lente (bloquée) : trois requêtes servies tout de
+    // suite avec l'ancienne valeur, une seule lecture de la source.
+    for _ in 0..3 {
+        let (calls, gate) = (calls.clone(), gate.clone());
+        let fetch = move || async move {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            gate.notified().await;
+            Ok(json!(2))
+        };
+        let t0 = std::time::Instant::now();
+        let v = routes_pages::load_cached(&shared, key.clone(), 60_000, now, fetch).await;
+        assert_eq!(v.unwrap(), Some(json!(1)));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1));
+    }
+    for _ in 0..200 {
+        if calls.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    gate.notify_one();
+    wait_kv(&c, &key, &json!(2)).await;
+
+    // Rafraîchissement terminé : le suivant peut repartir.
+    c.execute(
+        "UPDATE kv_cache SET updated_at = ?1 WHERE key = ?2",
+        rusqlite::params![iso(now - Duration::minutes(5)), key],
+    )
+    .unwrap();
+    let v = routes_pages::load_cached(&shared, key.clone(), 60_000, now, || async { Ok(json!(3)) })
+        .await;
+    assert_eq!(v.unwrap(), Some(json!(2)));
+    wait_kv(&c, &key, &json!(3)).await;
+
+    // Source en erreur en arrière-plan : le cache périmé reste.
+    c.execute(
+        "UPDATE kv_cache SET updated_at = ?1 WHERE key = ?2",
+        rusqlite::params![iso(now - Duration::minutes(5)), key],
+    )
+    .unwrap();
+    let v = routes_pages::load_cached(&shared, key.clone(), 60_000, now, || async {
+        Err::<Value, String>("hors ligne".into())
+    })
+    .await;
+    assert_eq!(v.unwrap(), Some(json!(3)));
+}
+
+/// V6 : la fiche n'embarque plus les actions de jeu (leur nombre seulement) ;
+/// elles sont lues à part, à l'ouverture de l'onglet « Actions ».
+#[tokio::test]
+async fn fiche_legere_actions_a_part() {
+    let env = setup();
+    let (r, _) = router(&env);
+    let cookie = Some("bl_session=paul-frais");
+    let page = get(&r, "/api/pages/matchs/401909880", cookie).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.get("plays").is_none());
+    let n = page.body["plays_count"].as_u64().unwrap();
+    assert!(n > 100, "{n}");
+    assert_eq!(page.body["lite"].as_array().unwrap().len() as u64, n);
+    let size = page.body.to_string().len();
+    assert!(size < 20_000, "fiche de {size} octets");
+    let actions = get(&r, "/api/pages/matchs/401909880/actions", cookie).await;
+    assert_eq!(actions.status, StatusCode::OK);
+    assert_eq!(actions.headers[header::CACHE_CONTROL], "no-store");
+    let plays = actions.body["plays"].as_array().unwrap();
+    assert_eq!(plays.len() as u64, n);
+    assert!(plays[0]["text"].is_string());
+    // Match à venir : aucune action.
+    let actions = get(&r, "/api/pages/matchs/401910147/actions", cookie).await;
+    assert_eq!(actions.status, StatusCode::OK);
+    assert_eq!(actions.body, json!({ "plays": [] }));
 }

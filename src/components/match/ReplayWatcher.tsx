@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useReloadPage } from '@/components/page/pageData';
+import { apiFetch, ApiError } from '@/lib/apiFetch';
 import { WATCH_POLL_MS, manualCheckWaitMs, replayStatusLine, replayWatchStep } from './watch';
 
 interface VideoState {
@@ -42,10 +43,9 @@ export default function ReplayWatcher({ matchId, dateUtc, checkedAt }: { matchId
 
   const poll = useCallback(async () => {
     try {
-      const r = await fetch(`/api/matches/${matchId}`, { cache: 'no-store' });
-      if (r.ok) apply(((await r.json()) as { video?: VideoState }).video);
+      apply((await apiFetch<{ video?: VideoState }>(`/api/matches/${matchId}`)).video);
     } catch {
-      /* réseau momentanément coupé : prochain tick */
+      /* réseau momentanément coupé ou erreur serveur : état gardé, prochain tick */
     }
     setNow(Date.now());
   }, [matchId, apply]);
@@ -53,20 +53,22 @@ export default function ReplayWatcher({ matchId, dateUtc, checkedAt }: { matchId
   const check = useCallback(async () => {
     setSearching(true);
     setLastRequestAt(Date.now());
+    type Reply = { video?: VideoState; message?: string; pending?: boolean; error?: string };
     try {
-      const r = await fetch(`/api/matches/${matchId}/replay`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'check' }),
-      });
-      const d = (await r.json().catch(() => ({}))) as { video?: VideoState; message?: string; pending?: boolean; error?: string };
+      const d = await apiFetch<Reply>(`/api/matches/${matchId}/replay`, { json: { action: 'check' } });
       apply(d.video);
-      // 429 (recherche très récente) n'est pas une erreur : la ligne d'état dit déjà quand.
-      setMessage(r.status === 429 ? null : (d.message ?? d.error ?? null));
+      setMessage(d.message ?? d.error ?? null);
       // Recherche encore en cours côté serveur : un coup d'œil un peu plus tôt.
       if (d.pending) setTimeout(() => void poll(), 20_000);
-    } catch {
-      setMessage('Recherche impossible : connexion au serveur perdue.');
+    } catch (e) {
+      if (e instanceof ApiError && e.status !== 0) {
+        const d = (e.body ?? {}) as Reply;
+        apply(d.video);
+        // 429 (recherche très récente) n'est pas une erreur : la ligne d'état dit déjà quand.
+        if (e.status !== 401) setMessage(e.status === 429 ? null : (d.message ?? d.error ?? e.message));
+      } else {
+        setMessage('Recherche impossible : connexion au serveur perdue.');
+      }
     } finally {
       setSearching(false);
       setNow(Date.now());

@@ -64,10 +64,11 @@ export default function DevicePage() {
       <AuthShell kicker="Connecter une TV" title="Confirmer">
         <div className="space-y-2 rounded-2xl bg-ink-800 p-4">
           <p className="font-display text-2xl font-bold">{device.name}</p>
-          {device.ip !== 'inconnue' && <p className="text-sm text-paper-faint">Adresse IP : {device.ip}</p>}
+          <p className="text-sm text-paper-faint">Adresse IP du demandeur : {device.ip}</p>
         </div>
         <p className="text-sm leading-relaxed text-paper-dim">
-          Cet appareil aura accès à votre compte. Ne validez que si c’est bien votre TV et que le code y est affiché en ce moment.
+          Cet appareil aura accès à votre compte (sans les droits d’administration). Ne validez que si c’est bien votre TV et que le code y
+          est affiché en ce moment.
         </p>
         {error && (
           <p className="form-error" role="alert">
@@ -89,6 +90,9 @@ export default function DevicePage() {
   return (
     <AuthShell kicker="Connecter une TV" title="Code de la TV" intro="Saisissez le code affiché sur l’écran de connexion de la TV.">
       <form onSubmit={check} className="space-y-4" noValidate>
+        <p className="text-sm font-medium text-paper" role="note">
+          N’entrez que le code affiché sur votre propre TV.
+        </p>
         <Field
           id="device-code"
           label="Code"

@@ -28,6 +28,7 @@ export default function CompactGame({ game, highlight, note, dense }: { game: Ga
     // Une seule ligne : heure (ou score) · visiteur @ recevant.
     return (
       <Link
+        prefetch={false}
         href={`/matchs/${game.id}`}
         aria-label={gameLabel(game)}
         data-scope={game.id}
@@ -64,6 +65,7 @@ export default function CompactGame({ game, highlight, note, dense }: { game: Ga
   }
   return (
     <Link
+      prefetch={false}
       href={`/matchs/${game.id}`}
       aria-label={gameLabel(game)}
       data-scope={game.id}

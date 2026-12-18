@@ -101,6 +101,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --manifest-path server/Cargo.toml --locked --all-targets --features ocr -- -D warnings
 
+      # Dépendances vulnérables (base RustSec). cargo-audit est installé une fois puis
+      # gardé par rust-cache (~/.cargo/bin). Une vulnérabilité fait échouer le job ;
+      # les avertissements (« unmaintained », « yanked ») sont affichés sans le faire échouer.
+      - name: Audit des dépendances
+        run: |
+          command -v cargo-audit > /dev/null || cargo install cargo-audit --locked
+          cargo audit --file server/Cargo.lock
+
       # Fichiers temporaires (bases SQLite des tests) en mémoire : sur le disque du runner
       # de l'Unraid, les verrous SQLite font dépasser les délais des tests.
       # Seulement ici : /dev/shm est en noexec (rustup-init n'y démarre pas).

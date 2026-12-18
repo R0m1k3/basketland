@@ -251,7 +251,7 @@ fn vf_comme_node() {
 
 fn rows(c: &Connection, sql: &str) -> Value {
     let mut st = c.prepare(sql).unwrap();
-    let names: Vec<String> = st.column_names().into_iter().map(str::to_string).collect();
+    let names: Vec<String> = st.column_names().map(str::to_string).collect();
     let out: Vec<Value> = st
         .query_map([], |r| {
             let mut m = serde_json::Map::new();

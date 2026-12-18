@@ -28,10 +28,14 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::{Map, Value};
 
-/// Exception de Node (TypeError…) : réponse 500 de Next.
+/// Exception de Node (TypeError…) : réponse 500 de Next. Le détail (erreur SQLite…)
+/// reste au journal ; le client reçoit un message générique.
 fn crash(msg: &str) -> Response {
     eprintln!("[sync] erreur : {msg}");
-    error(StatusCode::INTERNAL_SERVER_ERROR, msg)
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        crate::routes::DB_ERROR_MSG,
+    )
 }
 
 /// `syncState` : réglages, ancres, statut d'analyse et profil audio d'un match.
