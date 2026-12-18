@@ -578,7 +578,10 @@ mod tests {
                parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
         )
         .unwrap();
-        let insert = || c.execute("INSERT INTO enfant (parent) VALUES (42)", []).map(|_| ());
+        let insert = || {
+            c.execute("INSERT INTO enfant (parent) VALUES (42)", [])
+                .map(|_| ())
+        };
         for (name, run) in [
             ("tx", tx(&c, insert)),
             ("commentary_db::tx", crate::commentary_db::tx(&c, insert)),
@@ -587,8 +590,10 @@ mod tests {
             assert!(run.is_err(), "{name} : COMMIT refusé");
             assert!(c.is_autocommit(), "{name} : transaction annulée");
             // La transaction suivante s'ouvre sans « cannot start a transaction within a transaction ».
-            tx(&c, || c.execute("INSERT INTO parent (id) VALUES (NULL)", []))
-                .unwrap_or_else(|e| panic!("{name} : {e}"));
+            tx(&c, || {
+                c.execute("INSERT INTO parent (id) VALUES (NULL)", [])
+            })
+            .unwrap_or_else(|e| panic!("{name} : {e}"));
         }
         let n: i64 = c
             .query_row("SELECT COUNT(*) FROM enfant", [], |r| r.get(0))

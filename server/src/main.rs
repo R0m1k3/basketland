@@ -105,8 +105,16 @@ async fn main() {
     let db_path = db::default_db_path();
     match tokio::task::spawn_blocking(move || schema::ensure_schema(&db_path)).await {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => eprintln!("[serveur] {e}"),
-        Err(e) => eprintln!("[serveur] schéma de la base : {e}"),
+        // Migration en échec ou base plus récente que le binaire : on ne
+        // démarre pas (le conteneur le dit au lieu d'écrire dans un schéma inconnu).
+        Ok(Err(e)) => {
+            eprintln!("[serveur] {e}");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("[serveur] schéma de la base : {e}");
+            std::process::exit(1);
+        }
     }
     // Doublage français, Parakeet v2 et Hunyuan-MT 2025 retirés : leurs
     // modèles (plusieurs Go) et les pistes doublées (audio) ne servent plus.
