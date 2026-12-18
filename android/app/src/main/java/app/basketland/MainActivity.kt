@@ -59,6 +59,11 @@ class MainActivity : Activity() {
     val isTv: Boolean by lazy { detectTv(this) }
     private val siteHost: String = Uri.parse(BuildConfig.SITE_URL).host ?: ""
 
+    /** La page affichée est celle du site configuré : seule condition pour que le pont réponde. */
+    @Volatile
+    var pageTrusted: Boolean = false
+        private set
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -316,7 +321,7 @@ class MainActivity : Activity() {
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url
-            if (url.scheme == "https" && url.host == siteHost) return false
+            if (TrustedUrls.isSite(url.toString(), BuildConfig.SITE_URL)) return false
             // Tout lien hors du site s'ouvre dans le navigateur du système.
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -328,6 +333,15 @@ class MainActivity : Activity() {
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (request.isForMainFrame) showOffline()
+        }
+
+        // Avant tout script de la page : le pont n'est ouvert qu'à l'origine du site.
+        override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            pageTrusted = TrustedUrls.isSite(url, BuildConfig.SITE_URL)
+        }
+
+        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            pageTrusted = TrustedUrls.isSite(url, BuildConfig.SITE_URL)
         }
 
         override fun onPageFinished(view: WebView, url: String) {

@@ -8,19 +8,22 @@ import org.json.JSONObject
  * Pont `window.BasketLandApp` exposé au site (voir `src/lib/appBridge.ts`).
  *
  * Seul le site BasketLand est chargé dans le WebView (tout autre lien part dans le
- * navigateur) ; les méthodes ne donnent de toute façon accès à rien de sensible.
+ * navigateur), et chaque méthode vérifie que la page affichée est bien celle de l'origine
+ * configurée ([MainActivity.pageTrusted]) : aucune réponse sinon. Les sous-cadres d'une
+ * autre origine sont de toute façon interdits par la CSP du site (`frame-src` = `self`).
  */
 class WebBridge(private val activity: MainActivity, private val media: MediaController) {
 
     @JavascriptInterface
-    fun isTv(): Boolean = activity.isTv
+    fun isTv(): Boolean = activity.pageTrusted && activity.isTv
 
     @JavascriptInterface
-    fun version(): String = BuildConfig.VERSION_NAME
+    fun version(): String = if (activity.pageTrusted) BuildConfig.VERSION_NAME else ""
 
     /** Nom montré lors de la validation du code de connexion. */
     @JavascriptInterface
     fun deviceName(): String {
+        if (!activity.pageTrusted) return ""
         val pm = activity.packageManager
         // Les modèles Fire TV ont des noms opaques (AFTGAZL…) : nom commercial.
         if (pm.hasSystemFeature("amazon.hardware.fire_tv")) return "Fire TV"
@@ -35,6 +38,7 @@ class WebBridge(private val activity: MainActivity, private val media: MediaCont
      */
     @JavascriptInterface
     fun mediaState(json: String) {
+        if (!activity.pageTrusted) return
         val o = try {
             JSONObject(json)
         } catch (_: Exception) {
@@ -53,7 +57,7 @@ class WebBridge(private val activity: MainActivity, private val media: MediaCont
 
     /** Lecteur natif disponible (TV) : le site lui confie la lecture. */
     @JavascriptInterface
-    fun hasNativePlayer(): Boolean = activity.isTv
+    fun hasNativePlayer(): Boolean = activity.pageTrusted && activity.isTv
 
     /**
      * Lecture dans le lecteur natif : `{"url":"https://…/master.m3u8","kind":"hls","position":12.3,
@@ -61,6 +65,7 @@ class WebBridge(private val activity: MainActivity, private val media: MediaCont
      */
     @JavascriptInterface
     fun playNative(json: String) {
+        if (!activity.pageTrusted) return
         val o = try {
             JSONObject(json)
         } catch (_: Exception) {
@@ -78,6 +83,7 @@ class WebBridge(private val activity: MainActivity, private val media: MediaCont
     /** Le lecteur a disparu (page quittée) : plus de session média. */
     @JavascriptInterface
     fun mediaClear() {
+        if (!activity.pageTrusted) return
         activity.setKeepScreenOn(false)
         media.clear()
     }
