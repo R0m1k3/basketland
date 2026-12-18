@@ -119,3 +119,79 @@ fn cree_un_administrateur_puis_change_son_mot_de_passe_et_ferme_ses_sessions() {
         .unwrap();
     assert_eq!(n, 1);
 }
+
+/// Mot de passe lu sur l'entrée standard (hors de la liste des processus).
+fn run_stdin(db: &std::path::Path, args: &[&str], input: &str) -> std::process::Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_basketland-server"))
+        .arg("reset-password")
+        .args(args)
+        .env("DB_PATH", db)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("binaire");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn mot_de_passe_lu_sur_l_entree_standard() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("basketland.db");
+    let out = run_stdin(&db, &["secours"], "mot de passe 1\r\n");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c = Connection::open(&db).unwrap();
+    let hash: String = c
+        .query_row(
+            "SELECT password_hash FROM users WHERE username = 'secours'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(verify_password("mot de passe 1", &hash));
+    // Le mot de passe en argument reste accepté (compatibilité), avec un avertissement.
+    let out = run(&db, &["secours", "autremdp22"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Avertissement"));
+    // Entrée vide : usage.
+    assert_eq!(run_stdin(&db, &["secours"], "").status.code(), Some(2));
+}
+
+/// Lancé en root sur une base appartenant à un autre utilisateur : le processus prend
+/// son identité (groupes compris) avant d'ouvrir la base ; les fichiers créés sont à lui.
+#[test]
+fn en_root_prend_l_identite_du_proprietaire_de_la_base() {
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    if unsafe { libc::getuid() } != 0 {
+        return;
+    }
+    // Hors du TMPDIR du test (souvent privé) : le nouvel uid doit pouvoir y descendre.
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    chown(&data, Some(23456), Some(23457)).unwrap();
+    let db = data.join("basketland.db");
+    let out = run(&db, &["secours", "motdepasse1"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let meta = std::fs::metadata(&db).unwrap();
+    assert_eq!((meta.uid(), meta.gid()), (23456, 23457));
+}

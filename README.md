@@ -336,11 +336,16 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
 - **Mot de passe perdu** : depuis le NAS,
 
   ```bash
-  docker exec -it basketland basketland-server reset-password <identifiant> <nouveau-mot-de-passe>
+  docker exec -it basketland basketland-server reset-password <identifiant>
   ```
 
-  redéfinit le mot de passe (et crée le compte en administrateur s'il n'existe
-  pas), puis ferme ses sessions ouvertes.
+  demande le nouveau mot de passe (saisie masquée, deux fois), le redéfinit (et crée
+  le compte en administrateur s'il n'existe pas), puis ferme ses sessions ouvertes.
+  Sans terminal (script), le mot de passe se lit sur l'entrée standard :
+  `printf '%s\n' "$MDP" | docker exec -i basketland basketland-server reset-password <identifiant>`.
+  L'ancienne forme `reset-password <identifiant> <mot-de-passe>` fonctionne encore
+  mais affiche un avertissement : un mot de passe en argument se voit dans la liste
+  des processus et l'historique du shell.
 
 ## Sauvegarde, restauration et entretien
 

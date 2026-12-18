@@ -87,7 +87,7 @@ COPY --from=rust /out ./out
 ENV BL_STATIC_DIR=/app/out
 COPY scripts/whisper_worker.py ./scripts/
 RUN chmod -R go-w,a+rX /app/out /app/scripts
-# Récupération d'accès : docker exec -it basketland basketland-server reset-password <identifiant> <mot-de-passe>
+# Récupération d'accès : docker exec -it basketland basketland-server reset-password <identifiant>  (mot de passe demandé)
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 # Ancien contrôle de santé `node -e "fetch(…/api/health)"` (compose d'Unraid
 # pas mis à jour) : redirigé vers `basketland-server health`.

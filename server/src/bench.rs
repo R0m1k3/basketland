@@ -343,7 +343,10 @@ pub async fn run(args: &[String]) -> i32 {
     };
     // `docker exec` tourne en root : les modèles téléchargés doivent rester
     // au propriétaire du volume (comme reset-password).
-    crate::reset_password::drop_root(&local_ai::models_dir());
+    if let Err(e) = crate::reset_password::drop_root(&local_ai::models_dir()) {
+        eprintln!("[banc] {e}");
+        return 1;
+    }
     let base = ai::commentary_config(&load_settings());
     let models = models.unwrap_or_else(|| vec![base.translate_model.clone()]);
     let roster = roster_index(&bench.roster);
