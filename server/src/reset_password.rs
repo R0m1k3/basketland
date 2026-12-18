@@ -85,7 +85,7 @@ pub(crate) fn drop_root(db_file: &Path) -> Result<(), String> {
 fn read_password_stdin() -> Result<Option<String>, String> {
     use std::io::{BufRead, Write};
     let tty = unsafe { libc::isatty(0) } == 1;
-    let mut read = |prompt: &str| -> Result<String, String> {
+    let read = |prompt: &str| -> Result<String, String> {
         let mut saved: Option<libc::termios> = None;
         if tty {
             eprint!("{prompt}");
