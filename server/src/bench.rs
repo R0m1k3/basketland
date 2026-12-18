@@ -205,7 +205,13 @@ fn load_settings() -> Settings {
     rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .ok()
         .and_then(|c| Settings::load(&c).ok())
-        .unwrap_or_else(|| Settings::from_pairs([]))
+        .unwrap_or_else(|| {
+            eprintln!(
+                "Réglages illisibles ({}) : modèle de TRANSLATE_MODEL ou par défaut ; lancer avec `docker exec -u node` ou passer --models.",
+                db.display()
+            );
+            Settings::from_pairs([])
+        })
 }
 
 /// Configuration d'un modèle embarqué : celle des matchs, modèle imposé.
@@ -268,8 +274,10 @@ async fn bench_model(
     // Comme un match : moteur `Mt` = une phrase par requête, `parallel` à la
     // fois (dans translate_batch) ; moteur `Chat` = lots de `batch` lignes,
     // `parallel` lots à la fois, avec les deux lignes précédentes pour le sens.
+    // Moteur `Mt` : une phrase par lot, pour qu'un délai dépassé ne coûte
+    // que sa phrase (comptée invalide) et pas toute la ligne du modèle.
     let lots: Vec<&[TranslateLine]> = if cfg.translate_engine == TranslateEngine::Mt {
-        vec![&lines[..]]
+        lines.chunks(1).collect()
     } else {
         lines.chunks(cfg.batch.max(1)).collect()
     };
@@ -284,12 +292,24 @@ async fn bench_model(
     .collect()
     .await;
     let seconds = started.elapsed().as_secs_f64();
+    let lots_total = results.len();
     let mut out = Vec::new();
+    let mut first_err = None;
+    let mut failed = 0;
     for r in results {
         match r {
             Ok(v) => out.extend(v),
-            Err(e) => return fail(e.to_string()),
+            Err(e) => {
+                failed += 1;
+                first_err.get_or_insert_with(|| e.to_string());
+            }
         }
+    }
+    if failed == lots_total {
+        return fail(first_err.unwrap_or_default());
+    }
+    if let Some(e) = first_err {
+        eprintln!("{model} : {failed} lot(s) sur {lots_total} en erreur (phrases comptées invalides) : {e}");
     }
     score(
         model,

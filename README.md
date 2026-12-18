@@ -310,7 +310,7 @@ Tout le site (pages et API) est réservé aux comptes connectés. Restent public
   Hunyuan-MT 7B (2025, retiré du menu) retombe sur le modèle par défaut. Le
   choix l'emporte sur `TRANSLATE_MODEL` ; un serveur externe (`TRANSLATE_URL`)
   doit avoir le modèle installé.
-- **Banc de traduction** : `docker exec basketland basketland-server bench translate`
+- **Banc de traduction** : `docker exec -u node basketland basketland-server bench translate`
   traduit 40 phrases de commentaire NBA (`server/bench/translate_phrases.json`,
   avec l'effectif du match) par le même chemin que les matchs et affiche
   phrases/s, jetons/s, sorties invalides (vides, anglais resté, bavardage) et
