@@ -99,12 +99,14 @@ fn ok_iframe_re() -> &'static regex::Regex {
     )
 }
 
-/// Adresse d'un lien « Server » : seulement sur la liste d'hôtes autorisés (S2).
+/// Adresse d'un lien « Server » : page publique en https (S2) ; ces pages
+/// intermédiaires sont sur des hôtes qui changent (nbaontv.com, nhlgamestoday.com…).
+/// L'adresse résolue est contrôlée à la connexion.
 pub fn server_url(entry_url: &str, href: &str) -> Option<url::Url> {
     url::Url::parse(entry_url)
         .and_then(|b| b.join(href))
         .ok()
-        .filter(crate::egress::is_allowed)
+        .filter(crate::egress::is_public_page)
 }
 
 /// `parseFirstOkIframe` : premier iframe ok.ru de la page (c'est le bon match).
@@ -762,11 +764,17 @@ mod tests {
         let e = "https://basketball-video.com/2025-2026/x";
         assert!(server_url(e, "/2025-2026/x/2/").is_some());
         assert!(server_url(e, "https://ok.ru/videoembed/1").is_some());
+        assert!(server_url(e, "https://nbaontv.com/nba-games-on-tv-today-x/").is_some());
+        assert!(server_url(e, "https://nhlgamestoday.com/x").is_some());
         for h in [
+            "http://nbaontv.com/x",
+            "https://localhost/x",
+            "https://10.0.0.5/x",
+            "https://192.168.1.2/x",
+            "https://[::1]/x",
             "http://127.0.0.1:11434/api/tags",
             "https://127.0.0.1:11434/api/tags",
             "//169.254.169.254/latest",
-            "https://evil.example/x",
             "file:///etc/passwd",
         ] {
             assert!(server_url(e, h).is_none(), "{h}");

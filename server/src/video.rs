@@ -588,12 +588,25 @@ pub struct TestConfig {
     pub env: HashMap<String, String>,
 }
 
+/// Client utilisé pour une requête sortante.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Médias, redirections suivies (liste stricte).
+    Follow,
+    /// Médias, redirections à la main.
+    Manual,
+    /// Pages : hôtes publics.
+    Page,
+}
+
 /// En-tête portant l'hôte d'origine vers l'amont simulé (tests).
 pub const TEST_HOST_HEADER: &str = "x-upstream-host";
 
 struct Inner {
     follow: reqwest::Client,
     manual: reqwest::Client,
+    /// Pages (basketball-video et pages intermédiaires des liens « Server »).
+    pages: reqwest::Client,
     test_upstream: Option<String>,
     env: Option<Mutex<HashMap<String, String>>>,
     clock_offset: AtomicI64,
@@ -891,7 +904,7 @@ impl Video {
     }
 
     fn build(test: Option<TestConfig>) -> Self {
-        let client = |follow: bool| {
+        let client = |follow: bool, page: bool| {
             let mut b = reqwest::Client::builder()
                 .http1_only()
                 // Connexions persistantes vers ok.ru (30 s, comme l'agent dédié de Node).
@@ -901,6 +914,8 @@ impl Video {
                     // simulé est local : redirections libres).
                     if test.is_some() {
                         reqwest::redirect::Policy::limited(20)
+                    } else if page {
+                        crate::egress::page_redirect_policy()
                     } else {
                         crate::egress::redirect_policy()
                     }
@@ -909,6 +924,9 @@ impl Video {
                 });
             if test.is_some() {
                 b = b.no_proxy();
+            } else {
+                // S2 : seules les adresses publiques sont connectables.
+                b = b.dns_resolver(Arc::new(crate::egress::PublicResolver));
             }
             b.build().expect("client HTTP")
         };
@@ -929,8 +947,9 @@ impl Video {
             env_get("MP4_READAHEAD_BLOCKS").unwrap_or(48).min(256),
         );
         let inner = Inner {
-            follow: client(true),
-            manual: client(false),
+            follow: client(true, false),
+            manual: client(false, false),
+            pages: client(true, true),
             test_upstream: test.as_ref().and_then(|t| t.upstream.clone()),
             env,
             clock_offset: AtomicI64::new(0),
@@ -1082,10 +1101,15 @@ impl Video {
         extra: Vec<(&'static str, String)>,
         timeout_ms: u64,
     ) -> Result<String, String> {
-        self.0
-            .fetch_text(url, extra, timeout_ms)
+        let res = self
+            .0
+            .fetch_with_retry_on(Kind::Page, url, extra, timeout_ms, 2)
             .await
-            .map_err(|e| e.msg)
+            .map_err(|e| e.msg)?;
+        if !res.ok() {
+            return Err(format!("HTTP {} pour {url}", res.status()));
+        }
+        res.text().await.map_err(|e| e.msg)
     }
 
     /// `fetchOkEmbed` : embed ok.ru lu à chaque appel, hors du cache des flux
@@ -1693,11 +1717,17 @@ impl Inner {
     fn request(
         &self,
         client: &reqwest::Client,
+        page: bool,
         url: &str,
         headers: &[(&'static str, String)],
     ) -> VResult<reqwest::RequestBuilder> {
-        // S2 : aucune requête sortante hors de la liste d'hôtes.
-        if !crate::egress::is_allowed_url(url) {
+        // S2 : médias sur la liste stricte, pages sur des hôtes publics en https.
+        let ok = if page {
+            crate::egress::is_public_page_url(url)
+        } else {
+            crate::egress::is_allowed_url(url)
+        };
+        if !ok {
             return Err(VErr::proxy(502, "hôte non autorisé"));
         }
         let (target, host) = self.target(url)?;
@@ -1730,6 +1760,19 @@ impl Inner {
         timeout_ms: u64,
         retries: u32,
     ) -> VResult<Up> {
+        let kind = if follow { Kind::Follow } else { Kind::Manual };
+        self.fetch_with_retry_on(kind, url, extra, timeout_ms, retries)
+            .await
+    }
+
+    async fn fetch_with_retry_on(
+        &self,
+        kind: Kind,
+        url: &str,
+        extra: Vec<(&'static str, String)>,
+        timeout_ms: u64,
+        retries: u32,
+    ) -> VResult<Up> {
         let mut headers: Vec<(&'static str, String)> = vec![
             ("User-Agent", crate::http::BROWSER_UA.to_string()),
             ("Accept-Language", "en-US,en;q=0.9".to_string()),
@@ -1738,11 +1781,15 @@ impl Inner {
             headers.retain(|(h, _)| *h != k);
             headers.push((k, v));
         }
-        let client = if follow { &self.follow } else { &self.manual };
+        let client = match kind {
+            Kind::Follow => &self.follow,
+            Kind::Manual => &self.manual,
+            Kind::Page => &self.pages,
+        };
         let mut last = VErr::plain("fetch failed");
         for attempt in 0..=retries {
             let req = self
-                .request(client, url, &headers)?
+                .request(client, kind == Kind::Page, url, &headers)?
                 .timeout(Duration::from_millis(timeout_ms));
             match req.send().await {
                 Ok(res) if res.status().is_server_error() && attempt < retries => {
@@ -1772,7 +1819,7 @@ impl Inner {
             h.retain(|(x, _)| x != k);
             h.push((k, v.clone()));
         }
-        let req = self.request(&self.manual, url, &h)?;
+        let req = self.request(&self.manual, false, url, &h)?;
         match tokio::time::timeout(Duration::from_millis(timeout_ms), req.send()).await {
             Err(_) => Err(VErr::plain("délai amont dépassé")),
             Ok(Err(e)) => Err(fetch_error(e)),
