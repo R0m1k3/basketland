@@ -26,19 +26,20 @@ fn now_iso() -> String {
     crate::time::iso_utc(chrono::Utc::now())
 }
 
-/// `tx` de `db.ts` : BEGIN … COMMIT, ROLLBACK en cas d'erreur.
-fn tx<T>(c: &Connection, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
-    c.execute_batch("BEGIN")?;
-    match f() {
-        Ok(v) => {
-            c.execute_batch("COMMIT")?;
-            Ok(v)
-        }
-        Err(e) => {
-            let _ = c.execute_batch("ROLLBACK");
-            Err(e)
-        }
+/// `tx` de `db.ts` : une [`rusqlite::Transaction`] (annulée si elle est
+/// abandonnée sans `commit`). Déjà dans une transaction : `f` s'y exécute,
+/// l'appelant valide ou annule l'ensemble.
+pub(crate) fn tx<T>(
+    c: &Connection,
+    f: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    if !c.is_autocommit() {
+        return f();
     }
+    let t = c.unchecked_transaction()?;
+    let v = f()?;
+    t.commit()?;
+    Ok(v)
 }
 
 /// Valeur SQLite lue → nombre JavaScript (`node:sqlite` rend INTEGER et REAL en `number`).
@@ -94,14 +95,27 @@ pub fn upsert_match(c: &Connection, m: &ParsedMatch) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Écrit les matchs d'un lot dans une transaction ; un évènement en erreur
+/// est annulé seul (point de sauvegarde) et journalisé, les autres sont
+/// écrits. Rend le nombre de matchs écrits.
 pub fn upsert_matches(c: &Connection, list: &[ParsedMatch]) -> rusqlite::Result<usize> {
     tx(c, || {
+        let mut n = 0;
         for m in list {
-            upsert_match(c, m)?;
+            c.execute_batch("SAVEPOINT evenement")?;
+            match upsert_match(c, m) {
+                Ok(()) => {
+                    c.execute_batch("RELEASE evenement")?;
+                    n += 1;
+                }
+                Err(e) => {
+                    c.execute_batch("ROLLBACK TO evenement; RELEASE evenement")?;
+                    eprintln!("[ingest] match ESPN {} ignoré : {e}", m.espn_id);
+                }
+            }
         }
-        Ok(())
-    })?;
-    Ok(list.len())
+        Ok(n)
+    })
 }
 
 /// Notes ESPN des matchs (colonne `competition`, ajoutée par `migrate`) :
@@ -130,12 +144,59 @@ fn matches_where(
     rows.collect()
 }
 
-pub fn final_matches_needing_stats(c: &Connection, limit: i64) -> rusqlite::Result<Vec<MatchRow>> {
+/// Essais au plus pour récupérer les stats complètes d'un match.
+pub const STATS_MAX_ATTEMPTS: i64 = 10;
+/// Délai après le 1er essai manqué ; doublé à chaque essai, plafonné à 24 h.
+pub const STATS_RETRY_BASE_MS: i64 = 15 * 60_000;
+pub const STATS_RETRY_MAX_MS: i64 = 24 * 3_600_000;
+
+/// Matchs terminés de la saison `season` sans stats complètes, encore sous
+/// le plafond d'essais et dont le délai est écoulé (`now` ISO), les plus
+/// récents d'abord.
+pub fn final_matches_needing_stats(
+    c: &Connection,
+    season: i64,
+    now: &str,
+    limit: i64,
+) -> rusqlite::Result<Vec<MatchRow>> {
     matches_where(
         c,
-        "SELECT * FROM matches WHERE status = 'final' AND stats_synced_at IS NULL ORDER BY date_utc DESC LIMIT ?1",
-        &[&limit],
+        "SELECT * FROM matches WHERE status = 'final' AND stats_synced_at IS NULL AND season = ?1
+           AND stats_attempts < ?2 AND (stats_next_at IS NULL OR stats_next_at <= ?3)
+         ORDER BY date_utc DESC LIMIT ?4",
+        &[&season, &STATS_MAX_ATTEMPTS, &now, &limit],
     )
+}
+
+/// Délai avant l'essai suivant, après `attempts` essais manqués.
+pub fn stats_retry_delay_ms(attempts: i64) -> i64 {
+    let shift = attempts.clamp(1, 20) - 1;
+    STATS_RETRY_BASE_MS
+        .saturating_mul(1i64 << shift)
+        .min(STATS_RETRY_MAX_MS)
+}
+
+/// Essai de stats manqué (fiche ESPN injoignable ou incomplète) : compteur
+/// et prochain essai permis.
+pub fn record_stats_attempt(
+    c: &Connection,
+    match_id: i64,
+    now: chrono::DateTime<chrono::Utc>,
+) -> rusqlite::Result<()> {
+    let attempts: i64 = c
+        .query_row(
+            "SELECT stats_attempts FROM matches WHERE id = ?1",
+            [match_id],
+            |r| r.get::<_, Option<i64>>(0),
+        )?
+        .unwrap_or(0)
+        + 1;
+    let next = now + chrono::Duration::milliseconds(stats_retry_delay_ms(attempts));
+    c.execute(
+        "UPDATE matches SET stats_attempts = ?1, stats_next_at = ?2 WHERE id = ?3",
+        params![attempts, crate::time::iso_utc(next), match_id],
+    )
+    .map(|_| ())
 }
 
 pub fn live_matches(c: &Connection) -> rusqlite::Result<Vec<MatchRow>> {
@@ -163,10 +224,18 @@ pub fn replace_stats(
     players: &[PlayerStatRow],
     leaders: &[LeaderRow],
 ) -> rusqlite::Result<()> {
+    // Jamais remplacées par un ensemble vide (fiche ESPN partielle) : chaque
+    // table n'est vidée que si la fiche apporte des lignes pour elle.
     tx(c, || {
-        c.execute("DELETE FROM team_stats WHERE match_id = ?1", [match_id])?;
-        c.execute("DELETE FROM player_stats WHERE match_id = ?1", [match_id])?;
-        c.execute("DELETE FROM match_leaders WHERE match_id = ?1", [match_id])?;
+        if !teams.is_empty() {
+            c.execute("DELETE FROM team_stats WHERE match_id = ?1", [match_id])?;
+        }
+        if !players.is_empty() {
+            c.execute("DELETE FROM player_stats WHERE match_id = ?1", [match_id])?;
+        }
+        if !leaders.is_empty() {
+            c.execute("DELETE FROM match_leaders WHERE match_id = ?1", [match_id])?;
+        }
         let mut ts = c.prepare(
             "INSERT INTO team_stats (match_id, team_abbr, stats_json) VALUES (?1, ?2, ?3)",
         )?;

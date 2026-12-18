@@ -246,18 +246,29 @@ pub fn store_match_details(
     m: &MatchRow,
     s: &espn_events::ParsedSummary,
 ) -> rusqlite::Result<Result<String, String>> {
+    // Match, stats, actions et VF : une seule transaction (tout ou rien).
+    let t = c.unchecked_transaction()?;
     if let Some(g) = &s.game {
         idb::upsert_match(c, g)?;
     }
     idb::replace_stats(c, m.id, &s.teams, &s.players, &s.leaders)?;
-    idb::replace_plays(c, m.id, &s.plays)?;
+    // Une fiche sans actions ne remplace pas celles déjà en base.
+    let plays = if s.plays.is_empty() {
+        None
+    } else {
+        idb::replace_plays(c, m.id, &s.plays)?;
+        Some(s.plays.clone())
+    };
     let fresh = db::get_match(c, m.id)?;
     // Synchronisé seulement si les données sont complètes (joueurs + fin de match).
     let complete = !s.players.is_empty() && has_game_end(&s.plays);
     if fresh.is_some_and(|f| f.status == "final") && complete {
         idb::mark_stats_synced(c, m.id)?;
     }
-    let subs = match regenerate_subtitles(c, m.id, Some(s.plays.clone()))? {
+    // Erreur de la VF (pas de la base) : stats et actions restent écrites, comme avant.
+    let subs = regenerate_subtitles(c, m.id, plays)?;
+    t.commit()?;
+    let subs = match subs {
         Ok(n) => n,
         Err(e) => return Ok(Err(e)),
     };
@@ -278,10 +289,25 @@ pub async fn ingest_match_details(db: &Db, m: &MatchRow) -> Result<String, Strin
 }
 
 pub async fn sync_stats(db: &Db, limit: i64) -> JobResult {
+    sync_stats_at(db, limit, i64::from(current_season()), Utc::now()).await
+}
+
+/// `sync-stats` à l'instant `now`, borné à la saison `season` : un match
+/// terminé dont la fiche reste incomplète (ou injoignable) compte un essai,
+/// retenté après un délai qui double, au plus
+/// [`idb::STATS_MAX_ATTEMPTS`] fois ; les matchs plus anciens passent
+/// pendant ce délai.
+pub async fn sync_stats_at(
+    db: &Db,
+    limit: i64,
+    season: i64,
+    now: chrono::DateTime<Utc>,
+) -> JobResult {
     run_logged(db, "sync-stats", || async {
+        let now_iso = crate::time::iso_utc(now);
         let todo = db
             .run(move |c| {
-                let mut v = idb::final_matches_needing_stats(c, limit)?;
+                let mut v = idb::final_matches_needing_stats(c, season, &now_iso, limit)?;
                 v.extend(idb::live_matches(c)?);
                 Ok(v)
             })
@@ -291,6 +317,21 @@ pub async fn sync_stats(db: &Db, limit: i64) -> JobResult {
             match ingest_match_details(db, m).await {
                 Ok(l) => done.push(l),
                 Err(e) => done.push(format!("{}: {e}", m.id)),
+            }
+            if m.status == "final" {
+                let id = m.id;
+                db.run(move |c| {
+                    let synced: bool = c.query_row(
+                        "SELECT stats_synced_at IS NOT NULL FROM matches WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    if !synced {
+                        idb::record_stats_attempt(c, id, now)?;
+                    }
+                    Ok(())
+                })
+                .await?;
             }
         }
         Ok(if done.is_empty() {
