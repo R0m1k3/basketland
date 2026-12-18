@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useState, type CSSProperties } from 'react';
-import type { GameView } from '@/lib/queries';
+import type { GameView } from '@/lib/dto';
 import { isNbaTeam, teamInfo } from '@/lib/teams';
 import { seasonLabel } from '@/lib/time';
 import GameRow from '@/components/schedule/GameRow';

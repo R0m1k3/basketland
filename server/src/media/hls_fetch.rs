@@ -5,7 +5,7 @@
 //! nets) : ffmpeg, qui lit les segments un par un sur une seule connexion,
 //! extrayait l'audio moins vite que le temps réel. Ici, les segments d'un
 //! tronçon partent en même temps sur plusieurs connexions (Paramètres, sinon
-//! `COMMENTARY_FETCH_PARALLEL`, 16 par défaut), chacun repris sur une
+//! `COMMENTARY_FETCH_CONNECTIONS`, 16 par défaut), chacun repris sur une
 //! connexion neuve s'il cale ; ils sont recollés dans l'ordre (MPEG-TS se
 //! concatène tel quel) puis découpés localement par ffmpeg.
 
@@ -104,10 +104,10 @@ pub fn set_fetch_parallel(n: Option<usize>) {
     CHOSEN.store(n.map_or(0, |n| n.clamp(1, 32)), Ordering::SeqCst);
 }
 
-/// Sans choix dans les Paramètres : `COMMENTARY_FETCH_PARALLEL`, sinon 16 (1 à 32).
+/// Sans choix dans les Paramètres : `COMMENTARY_FETCH_CONNECTIONS` (ancien nom
+/// `COMMENTARY_FETCH_PARALLEL`, lu en repli), sinon 16 (1 à 32).
 pub fn fetch_parallel_default() -> usize {
-    std::env::var("COMMENTARY_FETCH_PARALLEL")
-        .ok()
+    crate::settings::env_renamed("COMMENTARY_FETCH_CONNECTIONS", "COMMENTARY_FETCH_PARALLEL")
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n > 0)
         .map_or(16, |n| n.min(32))
@@ -122,9 +122,13 @@ pub fn fetch_parallel() -> usize {
     }
 }
 
-/// Téléchargement parallèle activé (`COMMENTARY_PARALLEL_FETCH`, sauf `0`).
+/// Téléchargement parallèle des segments activé (`COMMENTARY_FETCH_SEGMENTS`,
+/// ancien nom `COMMENTARY_PARALLEL_FETCH`, sauf `0`). Désactivé : ffmpeg lit
+/// chaque tronçon sur une seule connexion.
 pub fn parallel_fetch_enabled() -> bool {
-    std::env::var("COMMENTARY_PARALLEL_FETCH").ok().as_deref() != Some("0")
+    crate::settings::env_renamed("COMMENTARY_FETCH_SEGMENTS", "COMMENTARY_PARALLEL_FETCH")
+        .as_deref()
+        != Some("0")
 }
 
 /// Sans un octet pendant ce délai (`COMMENTARY_FETCH_STALL_MS`, 6 s par

@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Interface (Next.js) : types, tests, build.
+  # Interface (Next.js) : types, tests de l'interface, build.
   node:
     runs-on: ubuntu-latest
     # Fichiers temporaires (bases SQLite des tests) en mémoire : sur le disque du runner
@@ -43,10 +43,8 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
-      # Délai par test relevé : le runner de l'Unraid est plus lent que ceux de GitHub
-      # (trois tests de migration SQLite dépassaient les 5 s par défaut).
       - name: Tests
-        run: npm test -- --testTimeout=30000
+        run: npm test
 
       - name: Build
         run: npm run build
@@ -84,16 +82,16 @@ jobs:
         with:
           workspaces: server
 
-      # Données de langue « eng » de Tesseract utilisées par les tests OCR
-      # (paquet npm @tesseract.js-data/eng).
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
+      # Données de langue « eng » de Tesseract utilisées par les tests OCR (le
+      # même modèle que l'image Docker), vérifiées par empreinte sha256.
+      - name: Données de langue Tesseract
+        run: |
+          mkdir -p "$RUNNER_TEMP/tessdata"
+          curl -fsSL -o "$RUNNER_TEMP/eng.traineddata.gz" \
+            https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int/eng.traineddata.gz
+          echo "45b4cb346724ac1774f1c36f42f182b887bcdb28ebe63e6fff90ac41f3fcff91  $RUNNER_TEMP/eng.traineddata.gz" | sha256sum -c -
+          gunzip -c "$RUNNER_TEMP/eng.traineddata.gz" > "$RUNNER_TEMP/tessdata/eng.traineddata"
+          echo "TESSDATA_PREFIX=$RUNNER_TEMP/tessdata" >> "$GITHUB_ENV"
 
       - name: Format
         run: cargo fmt --manifest-path server/Cargo.toml --check

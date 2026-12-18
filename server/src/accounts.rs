@@ -406,9 +406,7 @@ pub fn list_users(c: &Connection) -> rusqlite::Result<Value> {
     Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
 }
 
-fn now_iso() -> String {
-    iso_utc(Utc::now())
-}
+use crate::time::now_iso;
 
 fn insert_user(c: &Connection, name: &str, hash: &str, role: &str) -> rusqlite::Result<i64> {
     c.execute(

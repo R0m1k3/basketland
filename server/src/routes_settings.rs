@@ -1,5 +1,5 @@
 //! `GET/POST /api/admin/settings` (équivalent de
-//! `src/app/api/admin/settings/route.ts`) : configuration OpenAI et MiniMax
+//! `src/app/api/admin/settings/route.ts`) : configuration MiniMax
 //! (clés MASQUÉES), traduction automatique, version française.
 //! Administrateurs seulement. La route ne fait que lire et écrire la table
 //! `settings` ; Node relit cette table à chaque usage.
@@ -32,9 +32,7 @@ pub async fn get(State(st): State<AppState>, uri: OriginalUri, headers: HeaderMa
 type Check = fn(&str) -> Option<&'static str>;
 
 /// Champs texte : (champ du corps, clé de la table, validation).
-const TEXT_FIELDS: [(&str, &str, Check); 4] = [
-    ("openaiApiKey", keys::OPENAI_API_KEY, s::api_key_error),
-    ("openaiModel", keys::OPENAI_MODEL, s::model_error),
+const TEXT_FIELDS: [(&str, &str, Check); 2] = [
     ("minimaxApiKey", keys::MINIMAX_API_KEY, s::minimax_key_error),
     (
         "minimaxTranslateModel",
@@ -136,7 +134,7 @@ fn plan_updates(body: &Map<String, Value>) -> Result<Vec<(&'static str, Option<S
     }
     if body.contains_key("translateEngine") && !s::is_translate_engine(body.get("translateEngine"))
     {
-        return Err("translateEngine invalide (attendu : 'local', 'minimax' ou 'openai')".into());
+        return Err("translateEngine invalide (attendu : 'local' ou 'minimax')".into());
     }
     if let Some(e) = body.get("translateEngine").and_then(Value::as_str) {
         updates.push((keys::TRANSLATE_ENGINE, Some(e.to_string())));
@@ -242,21 +240,24 @@ mod tests {
     #[test]
     fn validation_dans_l_ordre_de_node() {
         assert_eq!(
-            plan(json!({"openaiModel": 3, "openaiApiKey": "x"})),
+            plan(json!({"minimaxTranslateModel": "x", "minimaxApiKey": "x"})),
             Err("La clé API semble invalide (longueur inattendue).".into())
         );
         assert_eq!(
-            plan(json!({"openaiModel": 3})),
-            Err("openaiModel invalide".into())
+            plan(json!({"minimaxTranslateModel": 3})),
+            Err("minimaxTranslateModel invalide".into())
         );
+        // Le fournisseur OpenAI n'existe plus.
+        assert_eq!(plan(json!({"openaiApiKey": "x"})), Ok(vec![]));
+        assert!(plan(json!({"translateEngine": "openai"})).is_err());
         assert_eq!(
             plan(json!({"autoTranslate": "1"})),
             Err("autoTranslate invalide (attendu : true ou false)".into())
         );
         assert_eq!(
-            plan(json!({"openaiApiKey": "  ", "minimaxTranslate": true, "autoTranslate": false})),
+            plan(json!({"minimaxApiKey": "  ", "minimaxTranslate": true, "autoTranslate": false})),
             Ok(vec![
-                ("openai_api_key", None),
+                ("minimax_api_key", None),
                 ("minimax_translate", Some("1".into())),
                 ("translate_engine", Some("minimax".into())),
                 ("auto_translate", Some("0".into())),

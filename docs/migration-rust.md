@@ -24,23 +24,20 @@ navigateur ──► basketland-server (Rust, :3012)
                  └── le reste : export statique de l'interface (BL_STATIC_DIR=out/)
 ```
 
-Le relais vers Node n'est conservé que pour le développement de l'interface
-(`next dev` derrière Rust, sans `BL_STATIC_DIR`) ; il n'est plus utilisé en
-production.
+Plus de relais vers Node : `BL_STATIC_DIR` est obligatoire. Pour développer
+l'interface, `npm run dev` (3013) relaie `/api` au serveur Rust (3012).
 
 ## Règles de la migration
 
 - **Même contrat** : une route portée rend la même réponse que Node (statut,
   en-têtes utiles, JSON à l'octet près, ordre des clés compris). Chaque
   étape est vérifiée en comparant Node et Rust sur une même base.
-- **Une seule base** : pendant la migration, Rust et Node ouvraient le même
-  fichier SQLite (WAL, `busy_timeout` 5 s) et le schéma restait côté Node.
-  Aujourd'hui Rust seul crée la base et applique les migrations
-  (`server/src/schema.rs`).
+- **Une seule base** : Rust et Node ouvrent le même fichier SQLite (WAL,
+  `busy_timeout` 5 s). Le schéma et ses migrations restent côté Node
+  jusqu'à la dernière étape ; Rust ne crée jamais la base.
 - **Même sécurité** : les routes portées appliquent les mêmes règles d'accès
-  que le middleware Node d'origine (session `bl_session`, renouvellement
-  glissant, 401 JSON). Pendant la migration, les routes relayées passaient
-  encore par ce middleware ; aujourd'hui tout est servi par Rust.
+  que `src/middleware.ts` (session `bl_session`, renouvellement glissant,
+  401 JSON) ; les routes relayées passent toujours par le middleware Node.
 - **Relais transparent** : `Host` conservé (contrôles d'origine des
   écritures), corps en flux dans les deux sens (vidéo, segments HLS), les
   redirections de Next vers son adresse interne réécrites en relatif.
@@ -72,8 +69,6 @@ production.
 cargo test --manifest-path server/Cargo.toml   # tests du serveur Rust
 npm run build                                  # export statique de l'interface (out/)
 BL_STATIC_DIR=out server/target/debug/basketland-server   # ou `npm start`
-# interface avec rechargement à chaud : Next en développement derrière Rust
-npm run dev & BL_NODE_CMD= server/target/debug/basketland-server
 ```
 
 Variables du serveur Rust :
@@ -82,10 +77,7 @@ Variables du serveur Rust :
 |----------|--------|------|
 | `PORT` | `3012` | Port public. |
 | `BL_LISTEN_HOST` | `0.0.0.0` | Interface d'écoute. |
-| `BL_STATIC_DIR` | | Dossier de l'export statique de l'interface (`/app/out` dans l'image) : Rust le sert et ne lance pas Node. Sans lui, tout ce qui n'est pas routé est relayé à Node (développement). |
-| `BL_NODE_PORT` | `3013` | Port interne de Next.js. |
-| `BL_NODE_CMD` | `node --disable-warning=ExperimentalWarning server.js` | Sans `BL_STATIC_DIR` : commande de l'application Node relayée ; vide : Node lancé à part (`npm run dev`, sur 3013). |
-| `BL_NODE_URL` | `http://127.0.0.1:$BL_NODE_PORT` | Adresse de l'application Node relayée. |
+| `BL_STATIC_DIR` | | **Obligatoire.** Dossier de l'export statique de l'interface (`/app/out` dans l'image) : Rust le sert, le serveur refuse de démarrer sans lui. Plus de Node. |
 | `DB_PATH`, `DATA_DIR` | comme Node | Emplacement de la base SQLite. |
 | `DISABLE_CRON` | | `1` : le cron ne tourne pas. |
 | `INGEST_TOKEN` | fichier `$DATA_DIR/ingest_token` | Jeton de `POST /api/ingest`, comme Node. |

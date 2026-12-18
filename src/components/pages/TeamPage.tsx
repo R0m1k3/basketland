@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import type { CSSProperties } from 'react';
-import type { TeamRecord } from '@/lib/queries';
+import type { TeamRecord } from '@/lib/dto';
 import { teamLogoUrl } from '@/lib/teams';
 import { seasonLabel } from '@/lib/time';
 import GameRow from '@/components/schedule/GameRow';

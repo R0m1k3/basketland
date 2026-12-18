@@ -23,7 +23,7 @@ use basketland_server::replay::{self, Replays};
 use basketland_server::state::{AppState, Media};
 use basketland_server::video::testkit::{embed_html_with, signed_master, signed_mp4};
 use basketland_server::video::{TestConfig, Video, TEST_HOST_HEADER};
-use basketland_server::{app, auth, db, proxy};
+use basketland_server::{app, auth, db};
 use chrono::{Duration as Days, Utc};
 use http_body_util::BodyExt;
 use rusqlite::Connection;
@@ -1047,7 +1047,6 @@ impl R {
     fn app(&self) -> axum::Router {
         app(AppState {
             db: self.b.db.clone(),
-            upstream: proxy::Upstream::new("http://127.0.0.1:9"),
             video: self.h.video.clone(),
             replays: self.replays.clone(),
             media: self.media.clone(),

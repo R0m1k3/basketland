@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import type { CSSProperties } from 'react';
 import { shiftKey } from '@/lib/dayKeys';
-import type { GameView } from '@/lib/queries';
+import type { GameView } from '@/lib/dto';
 import { teamInfo } from '@/lib/teams';
 import DayStrip from '@/components/schedule/DayStrip';
 import GameRow from '@/components/schedule/GameRow';

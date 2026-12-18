@@ -22,9 +22,7 @@ fn opt_num(n: Option<f64>) -> SqlValue {
     n.map(num).unwrap_or(SqlValue::Null)
 }
 
-fn now_iso() -> String {
-    crate::time::iso_utc(chrono::Utc::now())
-}
+use crate::time::now_iso;
 
 pub(crate) use crate::db::tx;
 

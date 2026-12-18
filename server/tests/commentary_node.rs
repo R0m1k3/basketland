@@ -656,53 +656,11 @@ async fn travaux_complets_comme_node() {
         let (d, c) = fake_deps(Fake::default());
         vec![step(&x, "run", false, &d, &c, None).await]
     });
-    scenario!("son-complet", |x| {
-        set_env("COMMENTARY_FULL_AUDIO_POLL_MS", "5");
-        let mut out = Vec::new();
-        for (label, force) in [("sans-doublage", false)] {
-            let (mut d, c) = fake_deps(Fake::default());
-            let full = Arc::new(Mutex::new(Vec::<String>::new()));
-            let cuts = Arc::new(Mutex::new(Vec::<f64>::new()));
-            let f2 = full.clone();
-            d.extract_full = Some(Arc::new(move |url, out, _o, progress| {
-                // Partie synchrone de la fonction async de Node : le début est là tout de suite.
-                f2.lock().unwrap().push(url);
-                std::fs::write(&out, vec![0u8; 4096]).unwrap();
-                progress(700.0);
-                Box::pin(async move {
-                    tokio::time::sleep(Duration::from_millis(30)).await;
-                    progress(DURATION);
-                    Ok(())
-                })
-            }));
-            let c2 = cuts.clone();
-            d.cut = Some(Arc::new(move |file, start, _len, out, _sig| {
-                // `expect(fs.existsSync(file))` de Node : un échec rejette la découpe.
-                if !std::path::Path::new(&file).exists() {
-                    return Box::pin(async move { Err(format!("{file} absent")) });
-                }
-                c2.lock().unwrap().push(start);
-                Box::pin(
-                    async move { std::fs::write(&out, vec![0u8; 4096]).map_err(|e| e.to_string()) },
-                )
-            }));
-            if force {
-                // Transcriptions gardées par Rust, pas par Node : voir « relance-forcee ».
-                let _ = std::fs::remove_dir_all(cm::work_dir(&ok_id(&x.db, A)));
-            }
-            let mut s = step(&x, label, force, &d, &c, None).await;
-            let mut cuts = cuts.lock().unwrap().clone();
-            cuts.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            s["full"] = json!(full.lock().unwrap().clone());
-            s["cuts"] = json!(cuts.into_iter().map(n).collect::<Vec<_>>());
-            out.push(s);
-        }
-        out
-    });
+    // « son-complet » : mode retiré, scénario de Node écarté.
     assert_eq!(
         seen,
-        fx("runs").as_array().unwrap().len(),
-        "tous les scénarios de Node"
+        fx("runs").as_array().unwrap().len() - 1,
+        "tous les scénarios de Node (sauf « son-complet »)"
     );
 }
 

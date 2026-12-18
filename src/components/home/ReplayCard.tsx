@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { IconCup, TvMini } from '@/components/ui/TvBadge';
 import type { CSSProperties } from 'react';
-import type { GameView } from '@/lib/queries';
+import type { GameView } from '@/lib/dto';
 import { teamInfo, type TeamInfo } from '@/lib/teams';
 import TeamLogo from '@/components/ui/TeamLogo';
 import { RevealButton } from '@/components/ui/Score';

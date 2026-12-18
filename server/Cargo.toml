@@ -2,15 +2,12 @@
 name = "basketland-server"
 version = "0.1.0"
 edition = "2021"
-description = "Serveur Basketland : API, files médias, proxy vidéo, cron et interface statique, en Rust (SQLite)"
+description = "Serveur Basketland : serveur HTTP en Rust : API, files médias, cron et interface statique"
 publish = false
 
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "process", "time", "sync"] }
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
-http-body-util = "0.1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
@@ -47,6 +44,7 @@ ocr = []
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
+http-body-util = "0.1"
 
 [profile.release]
 lto = "thin"

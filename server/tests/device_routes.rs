@@ -2,7 +2,7 @@
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use basketland_server::{app, db, device_auth, proxy, state};
+use basketland_server::{app, db, device_auth, state};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -46,7 +46,6 @@ async fn call(
     }
     let router = app(state::AppState::new(
         db::Db::new(env.path.clone()),
-        proxy::Upstream::new("http://127.0.0.1:9"),
         basketland_server::video::Video::new(),
     ));
     let req = b
@@ -236,7 +235,6 @@ async fn origine_etrangere_refusee() {
         .unwrap();
     let router = app(state::AppState::new(
         db::Db::new(env.path.clone()),
-        proxy::Upstream::new("http://127.0.0.1:9"),
         basketland_server::video::Video::new(),
     ));
     let res = router.oneshot(req).await.unwrap();
