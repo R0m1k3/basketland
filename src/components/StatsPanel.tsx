@@ -1,10 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import TeamLogo from '@/components/ui/TeamLogo';
 import PlayByPlay, { type PlayItem } from '@/components/match/PlayByPlay';
 import { useNoSpoil } from '@/components/match/spoiler';
 import { teamInfo } from '@/lib/teams';
+import { ApiError } from '@/lib/apiFetch';
+import { loadActions, loadStats } from '@/components/match/matchData';
 
 interface PlayerStat {
   id: string;
@@ -48,7 +50,8 @@ interface Props {
   final: boolean;
   awayAbbr: string;
   homeAbbr: string;
-  plays: PlayItem[];
+  /** Nombre d'actions de jeu ; leur détail est lu à l'ouverture de l'onglet (V6). */
+  playsCount: number;
   hasVideo: boolean;
 }
 
@@ -57,33 +60,62 @@ interface Props {
  * d'équipes), Box score, Actions (play-by-play). En mode sans spoiler,
  * le résumé et le box score restent voilés jusqu'à demande explicite.
  */
-export default function StatsPanel({ matchId, final, awayAbbr, homeAbbr, plays, hasVideo }: Props) {
+export default function StatsPanel({ matchId, final, awayAbbr, homeAbbr, playsCount, hasVideo }: Props) {
   const [tab, setTab] = useState<Tab>(final ? 'resume' : 'actions');
   const [data, setData] = useState<StatsPayload | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const noSpoil = useNoSpoil();
 
+  // Stats : la demande partie avec la fiche (`prefetchStats`) est reprise ;
+  // « Réessayer » en relance une. Erreur : les stats déjà affichées restent.
   useEffect(() => {
     if (!final) return;
     let cancelled = false;
-    setData(null);
-    fetch(`/api/matches/${matchId}/stats`)
-      .then(async (r) => {
-        const d = (await r.json().catch(() => null)) as StatsPayload | null;
-        return d ?? { available: false, reason: `Erreur ${r.status} lors du chargement.` };
-      })
+    loadStats<StatsPayload>(matchId, attempt > 0)
       .then((d) => !cancelled && setData(d))
-      .catch(() => !cancelled && setData({ available: false, reason: 'Le serveur ne répond pas.' }));
+      .catch((e: unknown) => {
+        if (cancelled || (e instanceof ApiError && e.status === 401)) return;
+        const body = e instanceof ApiError ? (e.body as StatsPayload | null) : null;
+        const failed: StatsPayload =
+          body && body.available === false ? body : { available: false, reason: e instanceof ApiError && e.status === 0 ? 'Le serveur ne répond pas.' : `${e instanceof Error ? e.message : String(e)} lors du chargement.` };
+        setData((prev) => (prev?.available ? prev : failed));
+      });
     return () => {
       cancelled = true;
     };
   }, [matchId, final, attempt]);
 
+  // Actions de jeu (V6) : lues à l'ouverture de leur onglet, relues si leur
+  // nombre change (match en cours). Erreur : la liste affichée reste.
+  const [plays, setPlays] = useState<PlayItem[] | null>(null);
+  const [playsError, setPlaysError] = useState<string | null>(null);
+  const [playsAttempt, setPlaysAttempt] = useState(0);
+  const playsFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (tab !== 'actions' || !playsCount) return;
+    const want = `${matchId}:${playsCount}:${playsAttempt}`;
+    if (playsFor.current === want) return;
+    playsFor.current = want;
+    let cancelled = false;
+    setPlaysError(null);
+    loadActions<PlayItem>(matchId)
+      .then((p) => !cancelled && setPlays(p))
+      .catch((e: unknown) => {
+        if (cancelled || (e instanceof ApiError && e.status === 401)) return;
+        playsFor.current = null;
+        setPlaysError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+      if (playsFor.current === want) playsFor.current = null;
+    };
+  }, [tab, matchId, playsCount, playsAttempt]);
+
   const tabs: { id: Tab; label: string; disabled?: boolean }[] = [
     { id: 'resume', label: 'Résumé', disabled: !final },
     { id: 'box', label: 'Box score', disabled: !final },
-    { id: 'actions', label: 'Actions', disabled: !plays.length },
+    { id: 'actions', label: 'Actions', disabled: !playsCount },
   ];
 
   const gated = noSpoil && !revealed && tab !== 'actions';
@@ -119,7 +151,13 @@ export default function StatsPanel({ matchId, final, awayAbbr, homeAbbr, plays, 
 
       <div id={`panel-${tab}`} role="tabpanel" className="animate-fade-up" key={tab}>
         {tab === 'actions' ? (
-          <PlayByPlay plays={plays} awayAbbr={awayAbbr} homeAbbr={homeAbbr} hasVideo={hasVideo} />
+          plays ? (
+            <PlayByPlay plays={plays} awayAbbr={awayAbbr} homeAbbr={homeAbbr} hasVideo={hasVideo} />
+          ) : playsError ? (
+            <Empty text={`Actions indisponibles : ${playsError}`} onRetry={() => setPlaysAttempt((a) => a + 1)} />
+          ) : (
+            <ActionsSkeleton />
+          )
         ) : !final ? (
           <Empty text="Les statistiques détaillées seront disponibles dès la fin du match." />
         ) : gated ? (
@@ -127,7 +165,10 @@ export default function StatsPanel({ matchId, final, awayAbbr, homeAbbr, plays, 
         ) : !data ? (
           <StatsSkeleton />
         ) : !data.available ? (
-          <Empty text={data.reason ?? 'Statistiques indisponibles pour le moment.'} onRetry={() => setAttempt((a) => a + 1)} />
+          <Empty text={data.reason ?? 'Statistiques indisponibles pour le moment.'} onRetry={() => {
+              setData(null);
+              setAttempt((a) => a + 1);
+            }} />
         ) : tab === 'resume' ? (
           <Summary data={data} />
         ) : (
@@ -560,6 +601,16 @@ function Empty({ text, onRetry }: { text: string; onRetry?: () => void }) {
           Réessayer
         </button>
       )}
+    </div>
+  );
+}
+
+function ActionsSkeleton() {
+  return (
+    <div className="panel space-y-2 p-4" aria-busy="true" aria-label="Chargement des actions">
+      {[0, 1, 2, 3, 4, 5].map((i) => (
+        <div key={i} className="h-10 animate-pulse rounded-lg bg-ink-850/80" />
+      ))}
     </div>
   );
 }

@@ -21,6 +21,9 @@ const nextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
   images: { unoptimized: true },
+  // Version de l'interface : clé du cache local des pages (V4). Chaque build
+  // a la sienne, les données gardées par une version précédente sont ignorées.
+  env: { NEXT_PUBLIC_APP_BUILD: process.env.GIT_SHA || Date.now().toString(36) },
 };
 
 export default nextConfig;

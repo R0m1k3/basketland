@@ -103,6 +103,8 @@ async fn pages_comme_node() {
             "home" => ok(pages::home(&c, &ctx).unwrap()),
             "matchs" => ok(pages::matchs(&c, &ctx, param("team"), param("d")).unwrap()),
             "match" => paged(pages::match_page(&c, &ctx, param("id").unwrap()).unwrap()),
+            // Actions de jeu à part (V6) : `plays` d'avant, à l'ouverture de l'onglet.
+            "match_actions" => paged(pages::match_actions(&c, param("id").unwrap()).unwrap()),
             "equipes" => ok(pages::equipes(&c, &ctx).unwrap()),
             "equipe" => paged(pages::equipe(&c, &ctx, param("abbr").unwrap()).unwrap()),
             "classement" => {
