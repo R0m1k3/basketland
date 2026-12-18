@@ -23,7 +23,9 @@ CREATE TABLE matches (
   away_abbr TEXT NOT NULL, away_name TEXT NOT NULL, home_score INTEGER, away_score INTEGER, status TEXT NOT NULL,
   status_detail TEXT DEFAULT '', period INTEGER DEFAULT 0, clock_display TEXT DEFAULT '', venue TEXT DEFAULT '',
   broadcast TEXT DEFAULT '', slug TEXT, video_ok_id TEXT, video_duration INTEGER, video_available INTEGER DEFAULT 0,
-  video_checked_at TEXT, stats_synced_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, video_kind TEXT);
+  video_checked_at TEXT, stats_synced_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, video_kind TEXT,
+  video_provisional INTEGER NOT NULL DEFAULT 0, stats_attempts INTEGER NOT NULL DEFAULT 0, stats_next_at TEXT);
+CREATE TABLE kv_cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE player_stats (match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE, team_abbr TEXT NOT NULL,
   player_id TEXT NOT NULL, player_name TEXT NOT NULL, position TEXT DEFAULT '', jersey TEXT DEFAULT '', starter INTEGER DEFAULT 0,
   stats_json TEXT NOT NULL, PRIMARY KEY (match_id, player_id));
@@ -408,7 +410,10 @@ mod route {
     async fn empty_site() -> basketland_server::video::Video {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let r = axum::Router::new().fallback(|| async { "<p>vide</p>" });
+        // Une liste de replays (garde-fou : une liste vide est une erreur), sans ce match.
+        let r = axum::Router::new().fallback(|| async {
+            r#"<a href="https://basketball-video.com/boston-celtics-vs-miami-heat-nba-full-game-replay-october-1-2026">x</a>"#
+        });
         tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
         basketland_server::video::Video::for_tests(basketland_server::video::TestConfig {
             upstream: Some(format!("http://{addr}")),

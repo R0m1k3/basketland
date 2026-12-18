@@ -7,6 +7,7 @@ import MatchClient from '@/components/MatchClient';
 import StatsPanel from '@/components/StatsPanel';
 import MatchHeader from '@/components/match/MatchHeader';
 import Countdown from '@/components/match/Countdown';
+import ReplayAdmin from '@/components/match/ReplayAdmin';
 import ReplayWatcher from '@/components/match/ReplayWatcher';
 import StatusWatcher from '@/components/match/StatusWatcher';
 import TeamLogo from '@/components/ui/TeamLogo';
@@ -80,6 +81,9 @@ function Match({ d }: { d: MatchData }) {
             isAdmin={isAdmin}
           />
         )}
+
+        {/* Administrateurs : mauvais replay → dissocier et relancer la recherche. */}
+        {hasVideo && isFinal && isAdmin && <ReplayAdmin matchId={match.id} />}
 
         {isFinal && !hasVideo && (
           <Notice

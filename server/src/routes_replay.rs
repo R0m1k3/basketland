@@ -10,12 +10,19 @@
 //! - 429 : dernière recherche de ce match il y a moins de 2 min
 //!   (`retry_after`, en-tête `Retry-After`).
 //!
+//! `{ action: 'dissociate' }` (administrateurs) : mauvais replay — il est
+//! retiré du match (refusé ensuite pour lui), ancres, profil audio et pistes
+//! de traduction liées effacés, et la recherche relancée tout de suite
+//! (mêmes réponses que `check`, plus `dissociated` ; 409 sans replay ou
+//! pendant une recherche).
+//!
 //! Mêmes garde-fous que les autres écritures : session, origine contrôlée,
 //! Content-Type JSON exigé.
 
 use crate::api::{error, json_response};
 use crate::db;
 use crate::routes::{db_error, guarded};
+use crate::routes_auth::require_admin;
 use crate::routes_match::parse_id;
 use crate::state::AppState;
 use crate::writes::{allowed_origins, is_json_content_type, is_origin_allowed};
@@ -75,17 +82,27 @@ pub async fn replay(
         let Some(v) = parsed else {
             return error(StatusCode::BAD_REQUEST, "JSON invalide");
         };
-        if v.get("action").and_then(Value::as_str) != Some("check") {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "action invalide (attendu : 'check')",
-            );
-        }
-        let (status, body) = match st
-            .replays
-            .request_replay_check(&st.db, found_hook(&st), m)
-            .await
-        {
+        let r = match v.get("action").and_then(Value::as_str) {
+            Some("check") => {
+                st.replays
+                    .request_replay_check(&st.db, found_hook(&st), m)
+                    .await
+            }
+            Some("dissociate") => {
+                // Mauvais replay : réservé aux administrateurs.
+                if let Err(r) = require_admin(&st, &headers).await {
+                    return r;
+                }
+                st.replays.dissociate(&st.db, found_hook(&st), m).await
+            }
+            _ => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "action invalide (attendu : 'check' ou 'dissociate')",
+                )
+            }
+        };
+        let (status, body) = match r {
             Ok(r) => r,
             Err(e) => return db_error(e),
         };

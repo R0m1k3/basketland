@@ -369,7 +369,11 @@ fn handle(
             db.with(|conn| adb::delete_anchor(conn, id, p, c))?;
         }
         _ => {
+            // Tout est validé avant d'écrire ; réglages et ancres partent
+            // ensuite dans une seule transaction (une ancre invalide : 400 et
+            // rien d'écrit, réglages compris).
             let defined = |k: &str| body.get(k).is_some();
+            let mut new_settings: Option<(f64, Map<String, Value>)> = None;
             if defined("global_offset") || defined("quarter_offsets") {
                 let g = crate::jsval::or_else(body.get("global_offset"), None);
                 let g = match g {
@@ -397,14 +401,21 @@ fn handle(
                         }
                     }
                 }
-                db.with(|c| adb::save_sync_settings(c, id, g, &q))?;
+                new_settings = Some((g, q));
             }
+            // Offsets en vigueur APRÈS cette requête : ceux de la conversion des ancres.
+            let (eff_g, eff_q) = match &new_settings {
+                Some((g, q)) => (*g, Value::Object(q.clone())),
+                None => (current.global_offset, cur_q.clone()),
+            };
             let anchors: Vec<Value> = match body.get("anchors") {
                 None | Some(Value::Null) => Vec::new(),
                 Some(Value::Array(a)) => a.clone(),
                 Some(Value::String(s)) => s.chars().map(|c| Value::from(c.to_string())).collect(),
                 Some(_) => return Err("body.anchors is not iterable".into()),
             };
+            let duration = ingest_db::video_duration(m).filter(|d| *d != 0.0 && !d.is_nan());
+            let mut rows: Vec<AnchorInput> = Vec::with_capacity(anchors.len());
             for a in &anchors {
                 if a.is_null() {
                     return Err("Cannot read properties of null (reading 'period')".into());
@@ -416,26 +427,48 @@ fn handle(
                 ) else {
                     return Ok(error(StatusCode::BAD_REQUEST, "ancre invalide"));
                 };
-                if v < 0.0 {
+                if v < 0.0 || duration.is_some_and(|d| v > d) {
                     return Ok(error(StatusCode::BAD_REQUEST, "ancre invalide"));
                 }
+                let (p, c) = (p.trunc(), c.trunc());
+                if !(1.0..=10.0).contains(&p) {
+                    return Ok(error(
+                        StatusCode::BAD_REQUEST,
+                        "ancre invalide : période (entier de 1 à 10)",
+                    ));
+                }
+                if !(0.0..=720.0).contains(&c) || (p > 4.0 && c > 300.0) {
+                    return Ok(error(
+                        StatusCode::BAD_REQUEST,
+                        "ancre invalide : chrono (0 à 720 s, 300 en prolongation)",
+                    ));
+                }
                 // Positions BRUTES : les offsets globaux et par quart sont ré-appliqués ensuite.
-                let raw_offset = current.global_offset + offset_of(&cur_q, p.trunc());
+                let raw_offset = eff_g + offset_of(&eff_q, p);
                 let wallclock = match a.get("wallclock") {
                     None | Some(Value::Null) => None,
                     Some(Value::String(s)) => Some(s.clone()),
                     Some(other) => Some(crate::jsval::js_string(other)),
                 };
-                let row = AnchorInput {
+                rows.push(AnchorInput {
                     match_id: id,
-                    period: p.trunc(),
-                    clock_sec: c.trunc(),
+                    period: p,
+                    clock_sec: c,
                     video_ts: round2(v - raw_offset),
                     method: "manual".into(),
                     wallclock,
-                };
-                db.with(|conn| adb::upsert_anchor(conn, &row))?;
+                });
             }
+            db.with(|conn| {
+                let t = conn.unchecked_transaction()?;
+                if let Some((g, q)) = &new_settings {
+                    adb::save_sync_settings(conn, id, *g, q)?;
+                }
+                for row in &rows {
+                    adb::upsert_anchor(conn, row)?;
+                }
+                t.commit()
+            })?;
         }
     }
 

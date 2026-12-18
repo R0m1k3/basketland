@@ -1095,6 +1095,29 @@ impl Video {
         self.0.resolve_ok_stream(ok_id, force).await
     }
 
+    /// [`Self::resolve_ok_stream`] pour la lecture d'un replay : une vidéo
+    /// supprimée d'ok.ru est notée ; au bout de quelques échecs espacés, la
+    /// recherche du replay est rouverte ([`crate::replay::note_deleted_video`]).
+    async fn resolve_noting(&self, db: &Db, ok_id: &str, force: bool) -> VResult<Arc<OkStream>> {
+        let r = self.0.resolve_ok_stream(ok_id, force).await;
+        if let Err(e) = &r {
+            if e.msg.contains(okru::DELETED_MSG) {
+                let (id, now) = (ok_id.to_string(), self.now_ms());
+                match db
+                    .run(move |c| crate::replay::note_deleted_video(c, &id, now))
+                    .await
+                {
+                    Ok(ids) if !ids.is_empty() => eprintln!(
+                        "[video] ok.ru/{ok_id} supprimée : recherche du replay rouverte (matchs {ids:?})"
+                    ),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("[video] échec non noté pour ok.ru/{ok_id} : {e}"),
+                }
+            }
+        }
+        r
+    }
+
     /// Vérifie qu'un `okId` est bien formé et correspond à un replay connu de
     /// la base (sinon le proxy relaierait N'IMPORTE QUEL flux ok.ru).
     pub async fn assert_known(&self, db: &Db, ok_id: &str) -> VResult<()> {
@@ -1119,10 +1142,10 @@ impl Video {
         self.assert_known(db, ok_id).await?;
         let i = &self.0;
         i.note_request(ok_id);
-        let mut stream = i.resolve_ok_stream(ok_id, false).await?;
+        let mut stream = self.resolve_noting(db, ok_id, false).await?;
         // Flux en cache sans HLS alors que la base en annonce : ok.ru a fini le traitement.
         if stream.master_text.is_empty() {
-            stream = i.resolve_ok_stream(ok_id, true).await?;
+            stream = self.resolve_noting(db, ok_id, true).await?;
         }
         if stream.master_text.is_empty() {
             return Err(VErr::proxy(404, "pas de flux HLS (MP4 seul)"));
@@ -1455,7 +1478,7 @@ impl Video {
         // Par blocs, avec cache et lecture anticipée sur plusieurs connexions
         // (`MP4_PROXY_CACHE=0` : ancien relais direct sur une connexion).
         if i.env_var("MP4_PROXY_CACHE").as_deref() != Some("0") {
-            let stream = i.resolve_ok_stream(ok_id, false).await?;
+            let stream = self.resolve_noting(db, ok_id, false).await?;
             let Some(src) = i.choose_mp4(ok_id, &stream, want) else {
                 return Err(VErr::proxy(404, "pas de MP4 pour ce replay"));
             };
@@ -1473,7 +1496,7 @@ impl Video {
                 .map_err(|e| VErr::proxy(502, format!("MP4 indisponible : {e}")));
         }
         for attempt in 0..2 {
-            let stream = i.resolve_ok_stream(ok_id, attempt > 0).await?;
+            let stream = self.resolve_noting(db, ok_id, attempt > 0).await?;
             let Some(src) = i.choose_mp4(ok_id, &stream, want) else {
                 return Err(VErr::proxy(404, "pas de MP4 pour ce replay"));
             };

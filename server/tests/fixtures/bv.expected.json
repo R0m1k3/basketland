@@ -821,13 +821,7 @@
    }
   },
   "output": {
-   "ok": {
-    "url": "u3",
-    "slug": "s3",
-    "awaySlug": "los-angeles-lakers",
-    "homeSlug": "portland-trail-blazers",
-    "date": null
-   }
+   "ok": null
   }
  },
  {
