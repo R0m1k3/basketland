@@ -929,6 +929,27 @@ pub struct TranslateContext {
     pub timeout: Option<Duration>,
     /// Attente avant le nouvel essai après une erreur réseau ou 5xx (3 s).
     pub retry_delay: Option<Duration>,
+    /// Places de traduction partagées par tous les tronçons (`lot_slots`) :
+    /// les reprises de lignes et les phrases du moteur `Mt` en prennent une
+    /// chacune. `None` : pas de limite (banc d'essai).
+    pub slots: Option<Arc<tokio::sync::Semaphore>>,
+    /// Place tenue par le lot en cours : rendue avant ces requêtes à part
+    /// (sinon un lot qui attend ses reprises bloquerait les places).
+    pub held: Option<Arc<Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>>,
+}
+
+impl TranslateContext {
+    /// Rend la place tenue par le lot, s'il en tient une.
+    fn release_held(&self) {
+        if let Some(h) = &self.held {
+            h.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+    }
+
+    /// Attend une place pour une requête (sans effet sans `slots`).
+    async fn slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.slots.clone()?.acquire_owned().await.ok()
+    }
 }
 
 /// `buildUserMessage` : contexte à ne pas traduire, puis lignes, en JSON.
@@ -2110,6 +2131,8 @@ async fn repair_lines(
         rcfg.translate_model = m.to_string();
     }
     let rcfg = &rcfg;
+    // Le lot rend sa place : chaque reprise en prend une (R18).
+    o.release_held();
     let tries: Vec<_> = todo
         .iter()
         .copied()
@@ -2117,6 +2140,7 @@ async fn repair_lines(
             let line = lines.iter().find(|l| l.i == out[k].i).cloned();
             async move {
                 let line = line?;
+                let _slot = o.slot().await;
                 plain_attempt_note(&line, context, rcfg, o, 0.0, Some(REPAIR_NOTE))
                     .await
                     .ok()
@@ -2129,7 +2153,7 @@ async fn repair_lines(
     // ensemble, elles attendaient chez Ollama et cette attente comptait dans
     // le délai de chaque requête (faux « serveur injoignable »). Une API en
     // ligne les prend toutes en même temps.
-    let at_once = if cfg.translate_provider == TranslateProvider::Ollama {
+    let at_once = if cfg.translate_provider == TranslateProvider::Ollama && o.slots.is_none() {
         1
     } else {
         todo.len()
@@ -2397,6 +2421,7 @@ pub async fn mt_complete(
     cfg: &CommentaryConfig,
     o: &TranslateContext,
 ) -> Result<String, ServiceError> {
+    let _slot = o.slot().await;
     let url = format!("{}/api/generate", ollama_base(&cfg.translate_url));
     let timeout = translate_timeout(o);
     let names = if is_hy_mt3(&cfg.translate_model) {
@@ -2582,6 +2607,7 @@ pub async fn translate_batch_mt(
     cfg: &CommentaryConfig,
     o: &TranslateContext,
 ) -> Result<Vec<TranslatedLine>, ServiceError> {
+    o.release_held();
     let groups = group_sentences(lines);
     let next = AtomicUsize::new(0);
     let done: Mutex<std::collections::HashMap<i64, String>> = Mutex::new(Default::default());

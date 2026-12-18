@@ -2057,3 +2057,82 @@ async fn retraduction_d_une_ligne_signalee() {
     assert!(a[0].0.starts_with("Un spectateur a signalé"), "{}", a[0].0);
     assert!(a[0].0.contains("« Il déclenche de loin. »"));
 }
+
+// ---------------------------------------------------------------- R18 : places de traduction
+
+/// Les reprises de lignes douteuses attendent une place (`lot_slots`), au lieu
+/// de partir toutes ensemble hors du sémaphore.
+#[tokio::test]
+async fn reprises_passent_par_les_places() {
+    let _g = clean_env().await;
+    let strict: Arc<Mutex<usize>> = Arc::default();
+    let s2 = strict.clone();
+    let (base, _) = serve(Arc::new(move |_, b| {
+        if is_plain(b) {
+            let user = b["messages"][1]["content"].as_str().unwrap_or_default();
+            if user.starts_with("Attention : la traduction précédente") {
+                *s2.lock().unwrap() += 1;
+                return chat_res("Ne pas en faire trop.");
+            }
+            return chat_res("Toujours江区 faux.");
+        }
+        let t: Vec<Value> = requested_lines(b)
+            .iter()
+            .map(|(i, _)| json!({ "i": i, "fr": if *i == 1 { "Panier de Booker." } else { "Et ne pas trying to overdo it." } }))
+            .collect();
+        chat_res(&json!({ "t": t }).to_string())
+    }))
+    .await;
+    let mut cfg = remote_cfg(&base);
+    cfg.repair_model = Some("gros-modele".into());
+    let slots = Arc::new(tokio::sync::Semaphore::new(0));
+    let o = TranslateContext {
+        slots: Some(slots.clone()),
+        ..ctx()
+    };
+    let src = lines(&[
+        (1, "Booker scores."),
+        (2, "And not trying to overdo it."),
+        (3, "He certainly drew a lot of fouls."),
+    ]);
+    let job = tokio::spawn({
+        let cfg = cfg.clone();
+        async move { ai::translate_batch(&src, &[], &cfg, &o).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(*strict.lock().unwrap(), 0, "reprise partie sans place");
+    assert!(!job.is_finished());
+    slots.add_permits(1);
+    let out = job.await.unwrap().unwrap();
+    assert_eq!(out[1], ok_line(2, "Ne pas en faire trop."));
+    assert_eq!(*strict.lock().unwrap(), 2);
+}
+
+/// Moteur `Mt` : chaque phrase attend aussi une place.
+#[tokio::test]
+async fn phrases_mt_passent_par_les_places() {
+    let _g = clean_env().await;
+    let (base, log) = serve(Arc::new(|_, _| {
+        (
+            200,
+            json!({ "response": " Dedans !", "done": true }).to_string(),
+        )
+    }))
+    .await;
+    let mut cfg = remote_cfg(&base);
+    cfg.translate_engine = TranslateEngine::Mt;
+    let slots = Arc::new(tokio::sync::Semaphore::new(0));
+    let o = TranslateContext {
+        slots: Some(slots.clone()),
+        ..ctx()
+    };
+    let job =
+        tokio::spawn(
+            async move { ai::translate_batch(&lines(&[(1, "Bang!")]), &[], &cfg, &o).await },
+        );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(log.lock().unwrap().len(), 0, "requête partie sans place");
+    slots.add_permits(1);
+    let out = job.await.unwrap().unwrap();
+    assert_eq!(out[0].fr, "Dedans !");
+}
