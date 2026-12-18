@@ -47,6 +47,10 @@ async fn main() {
     if args.get(1).map(String::as_str) == Some("reset-password") {
         std::process::exit(basketland_server::reset_password::run(&args[2..]));
     }
+    // Banc de traduction : `basketland-server bench translate [--models a,b]`.
+    if args.get(1).map(String::as_str) == Some("bench") {
+        std::process::exit(basketland_server::bench::run(&args[2..]).await);
+    }
     // Contrôle de santé de l'image (HEALTHCHECK) : `basketland-server health`.
     if args.get(1).map(String::as_str) == Some("health") {
         std::process::exit(health_check());
