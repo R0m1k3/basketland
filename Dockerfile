@@ -40,6 +40,10 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs && echo '' > src/lib.rs \
 COPY server/src ./src
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked --features ocr \
  && install -m 755 target/release/basketland-server /basketland-server
+# Interface précompressée (.br, .gz à côté des fichiers texte), servie selon
+# `Accept-Encoding` par le serveur : par le binaire lui-même, sans outil de plus.
+COPY --from=builder /app/out /out
+RUN /basketland-server precompress /out
 
 # ---------------------------------------------------------------- runtime
 FROM ${BASE_IMAGE} AS runner
@@ -76,8 +80,8 @@ ENV OMP_THREAD_LIMIT=1
 # premier usage dans /data/models (volume persistant), jamais dans l'image.
 COPY --from=rust /basketland-server /usr/local/bin/basketland-server
 
-# Interface : export statique de Next, servi par le serveur Rust.
-COPY --from=builder --chown=node:node /app/out ./out
+# Interface : export statique de Next (précompressé), servi par le serveur Rust.
+COPY --from=rust --chown=node:node /out ./out
 ENV BL_STATIC_DIR=/app/out
 COPY --chown=node:node scripts/whisper_worker.py ./scripts/
 # Récupération d'accès : docker exec -it basketland basketland-server reset-password <identifiant> <mot-de-passe>

@@ -225,7 +225,7 @@ describe("règles d'accès par chemin", () => {
     decideAccess({ pathname, search, authenticated, hasUsers });
 
   it('chemins publics', () => {
-    for (const p of ['/api/health', '/api/ingest', '/api/auth/login', '/api/auth/setup', '/api/auth/logout', '/_next/static/x.js', '/favicon.ico', '/robots.txt', '/icon.svg'])
+    for (const p of ['/api/health', '/api/ingest', '/api/auth/login', '/api/auth/setup', '/api/auth/logout', '/_next/static/x.js', '/favicon.ico', '/robots.txt', '/icon.svg', '/logos/nba/96/lal.webp'])
       expect(isPublicPath(p), p).toBe(true);
     for (const p of ['/', '/matchs', '/api/matches', '/api/video/123/master.m3u8', '/api/healthz', '/api/health/x', '/api/matches/1/subtitles.vtt', '/parametres', '/api/admin/users'])
       expect(isPublicPath(p), p).toBe(false);

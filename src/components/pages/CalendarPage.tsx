@@ -102,7 +102,7 @@ function DayView({ selected, today, day }: { selected: string; today: string; da
 
         {games.length === 0 ? (
           <div className="panel-soft flex flex-col items-center gap-4 px-6 py-14 text-center">
-            <span className="font-display text-6xl font-extrabold uppercase text-ink-600">Relâche</span>
+            <span className="font-display text-6xl font-bold uppercase text-ink-600">Relâche</span>
             <p className="max-w-md text-paper-mute">Aucun match NBA ce jour-là.</p>
             {next && (
               <Link href={dayHref(next)} className="btn-primary">

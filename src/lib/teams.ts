@@ -79,6 +79,14 @@ export function isNbaTeam(abbr: string): boolean {
   return BY_ABBR.has(abbr.toUpperCase());
 }
 
-export function teamLogoUrl(abbr: string): string {
-  return `https://a.espncdn.com/i/teamlogos/nba/500/${abbr.toLowerCase()}.png`;
+/**
+ * Logo d'une équipe NBA, servi en local (public/logos/nba/) : 96 px pour un
+ * affichage jusqu'à 48 px CSS (écran 2x), 256 px au-delà (en-têtes, filigranes).
+ * Équipe hors référentiel (All-Star…) : image ESPN réduite par son redimensionneur.
+ */
+export function teamLogoUrl(abbr: string, cssPx = 48): string {
+  const px = cssPx <= 48 ? 96 : 256;
+  const id = abbr.toLowerCase();
+  if (isNbaTeam(abbr)) return `/logos/nba/${px}/${id}.webp`;
+  return `https://a.espncdn.com/combiner/i?img=/i/teamlogos/nba/500/${id}.png&w=${px}&h=${px}`;
 }

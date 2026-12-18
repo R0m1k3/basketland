@@ -17,7 +17,7 @@ export default function Logo() {
   return (
     <span className="flex items-center gap-2.5">
       <LogoMark />
-      <span className="font-display text-[22px] font-extrabold uppercase leading-none tracking-tight">
+      <span className="font-display text-[22px] font-bold uppercase leading-none tracking-tight">
         Basket<span className="text-flame">Land</span>
       </span>
     </span>

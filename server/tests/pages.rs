@@ -42,6 +42,9 @@ fn setup() -> Env {
     for s in fx["schema"].as_array().unwrap() {
         c.execute_batch(s.as_str().unwrap()).unwrap();
     }
+    // Colonne ajoutée depuis Node par `schema::migrate` (nom de l'appareil, S9).
+    c.execute_batch("ALTER TABLE sessions ADD COLUMN label TEXT")
+        .unwrap();
     for s in fx["inserts"].as_array().unwrap() {
         c.execute(s.as_str().unwrap(), []).unwrap();
     }

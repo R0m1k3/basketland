@@ -47,9 +47,12 @@ where
     let mut res = handler(session.clone()).await;
     if let Some(s) = session.filter(|s| s.renewed) {
         if let Some(token) = auth::cookie(headers, auth::SESSION_COOKIE) {
-            if let Some(v) =
-                auth::session_cookie(&token, &s.expires_at, auth::is_https(headers), Utc::now())
-            {
+            if let Some(v) = auth::session_cookie(
+                &token,
+                &s.expires_at,
+                auth::secure_cookie(headers),
+                Utc::now(),
+            ) {
                 res.headers_mut().append(header::SET_COOKIE, v);
             }
         }
@@ -57,14 +60,18 @@ where
     res
 }
 
+/// Message renvoyé au client pour toute erreur SQLite (le détail reste au journal).
+pub const DB_ERROR_MSG: &str = "erreur interne de la base de données";
+
 pub(crate) fn db_error(e: String) -> Response {
     eprintln!("[serveur] erreur SQLite : {e}");
-    error(StatusCode::INTERNAL_SERVER_ERROR, &e)
+    error(StatusCode::INTERNAL_SERVER_ERROR, DB_ERROR_MSG)
 }
 
 // ---------------------------------------------------------------- /api/health
 
-pub async fn health(State(st): State<AppState>) -> Response {
+/// État détaillé : base, dernières synchronisations, outils (route admin).
+async fn health_detail(st: &AppState) -> (bool, Value) {
     // Connexion à part : un travail long sur la connexion partagée ne doit
     // pas faire dépasser le délai du contrôle Docker (conteneur « unhealthy »).
     let r = st
@@ -76,11 +83,14 @@ pub async fn health(State(st): State<AppState>) -> Response {
         .await;
     let (h, last, recent) = match r {
         Ok((n, last, recent)) => (json!({ "ok": true, "matches": n }), last, recent),
-        Err(e) => (
-            json!({ "ok": false, "matches": 0, "error": e }),
-            None,
-            Vec::new(),
-        ),
+        Err(e) => {
+            eprintln!("[serveur] santé : base illisible : {e}");
+            (
+                json!({ "ok": false, "matches": 0, "error": DB_ERROR_MSG }),
+                None,
+                Vec::new(),
+            )
+        }
     };
     let up = h["ok"] == true;
     let body = json!({
@@ -93,14 +103,43 @@ pub async fn health(State(st): State<AppState>) -> Response {
         "server": concat!("rust ", env!("CARGO_PKG_VERSION")),
         "time": time::iso_utc(Utc::now()),
     });
-    json_response(
-        if up {
-            StatusCode::OK
-        } else {
-            StatusCode::SERVICE_UNAVAILABLE
-        },
-        &body,
-    )
+    (up, body)
+}
+
+fn health_status(up: bool) -> StatusCode {
+    if up {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+/// `GET /api/health` (public, contrôle Docker) : `{ ok }` seulement, 200 ou 503.
+pub async fn health(State(st): State<AppState>) -> Response {
+    let r = st
+        .db
+        .run_own(|c| db::count_all_matches(c).map(|_| ()))
+        .await;
+    if let Err(e) = &r {
+        eprintln!("[serveur] santé : base illisible : {e}");
+    }
+    json_response(health_status(r.is_ok()), &json!({ "ok": r.is_ok() }))
+}
+
+/// `GET /api/admin/health` : état détaillé, administrateurs seulement.
+pub async fn admin_health(
+    State(st): State<AppState>,
+    uri: OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    let fut = async {
+        if let Err(r) = crate::routes_auth::require_admin(&st, &headers).await {
+            return r;
+        }
+        let (up, body) = health_detail(&st).await;
+        json_response(health_status(up), &body)
+    };
+    guarded(&st, &uri, &headers, fut).await
 }
 
 // ---------------------------------------------------------------- /api/schedule
