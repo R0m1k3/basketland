@@ -1383,7 +1383,7 @@ async fn pas_de_lecture_sous_le_verrou_de_la_file() {
         deps_unused(),
         AnalysisOptions {
             viewers,
-            clock: Arc::new(|| basketland_server::media::viewers::now_ms()),
+            clock: Arc::new(basketland_server::media::viewers::now_ms),
             ffmpeg_available: Arc::new(move || {
                 // Les lectures de la sonde elle-même ne la relancent pas.
                 let svc = s2.lock().unwrap().clone();
