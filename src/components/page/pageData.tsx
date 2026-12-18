@@ -6,52 +6,34 @@
  * docs/migration-rust.md, « Données des pages »).
  *
  * - 401 (session expirée depuis le chargement) : retour à la connexion, avec
- *   la page actuelle en `next`, comme le faisait le middleware ;
+ *   la page actuelle en `next`, comme le faisait le middleware (`apiFetch`) ;
  * - 404 : interface « introuvable » de Next (`notFound()` d'avant) ;
  * - `reload()` remplace `router.refresh()`, sans effet sur une page
  *   statique : les données sont relues, l'affichage reste en place pendant
- *   ce temps et les composants client gardent leur état.
+ *   ce temps et les composants client gardent leur état ;
+ * - V4 : une page déjà vue s'affiche tout de suite avec ses dernières données
+ *   connues (stockage local, voir `@/lib/pageCache`), remplacées dès la
+ *   réponse du serveur ; au tout premier passage, un squelette.
  */
-import { createContext, Fragment, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import NotFound from '@/app/not-found';
+import { apiFetch, ApiError } from '@/lib/apiFetch';
+import { dropPage, readPageRaw, writePage } from '@/lib/pageCache';
+
+export { goToLogin } from '@/lib/apiFetch';
 
 type Loaded<T> = { url: string; data: T };
 
 type State<T> =
   | { kind: 'loading' }
-  | { kind: 'ready'; loaded: Loaded<T> }
+  /** `cached` : dernières données connues, la réponse du serveur est attendue. */
+  | { kind: 'ready'; loaded: Loaded<T>; cached: boolean }
   | { kind: 'not-found' }
   | { kind: 'error'; message: string };
 
-/** Erreur réseau ou serveur (502 : application Node injoignable…). */
-class LoadError extends Error {}
-
-/** Connexion requise : même cible que `decideAccess` (le paramètre `_rsc` en moins). */
-export function goToLogin(): void {
-  const { pathname, search } = window.location;
-  const params = new URLSearchParams(search);
-  params.delete('_rsc');
-  const qs = params.toString();
-  const target = pathname + (qs ? `?${qs}` : '');
-  window.location.replace(target === '/' ? '/login' : `/login?next=${encodeURIComponent(target)}`);
-}
-
-type Outcome<T> = { kind: 'ok'; data: T } | { kind: 'not-found' } | { kind: 'login' };
-
-async function fetchPage<T>(url: string): Promise<Outcome<T>> {
-  let res: Response;
-  try {
-    res = await fetch(url, { cache: 'no-store', credentials: 'same-origin', headers: { accept: 'application/json' } });
-  } catch {
-    throw new LoadError('Serveur injoignable. Vérifiez votre connexion.');
-  }
-  // Corps toujours lu, même en erreur : la requête est alors bien terminée.
-  const body = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
-  if (res.status === 401) return { kind: 'login' };
-  if (res.status === 404) return { kind: 'not-found' };
-  if (!res.ok || body === null) throw new LoadError(body?.error ?? `Erreur ${res.status}`);
-  return { kind: 'ok', data: body };
-}
+// Lecture du cache avant le premier affichage (pas de squelette entrevu),
+// sans avertissement lors du rendu de l'export statique.
+const useBeforePaint = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 const ReloadContext = createContext<() => void>(() => {});
 
@@ -63,29 +45,59 @@ export function useReloadPage(): () => void {
 /**
  * Données de `url`. Quand `url` change (autre jour, autre match), l'ancien
  * affichage reste jusqu'à l'arrivée des nouvelles données, comme une
- * navigation de Next vers une page serveur.
+ * navigation de Next vers une page serveur, sauf si la nouvelle page a des
+ * données connues : elles s'affichent tout de suite. En cas d'erreur, ce qui
+ * est affiché pour cette page reste.
  */
 export function usePageData<T>(url: string): { state: State<T>; reload: () => void; retry: () => void } {
   const [state, setState] = useState<State<T>>({ kind: 'loading' });
   const seq = useRef(0);
   const current = useRef(url);
   current.current = url;
+  /** Données connues affichées (texte JSON), en attente de la réponse. */
+  const cachedRaw = useRef<{ url: string; raw: string } | null>(null);
 
   const load = useCallback(async (target: string, quiet: boolean) => {
     const n = ++seq.current;
     try {
-      const r = await fetchPage<T>(target);
+      const data = await apiFetch<T>(target);
       if (n !== seq.current) return;
-      if (r.kind === 'login') goToLogin();
-      else if (r.kind === 'not-found') setState({ kind: 'not-found' });
-      else setState({ kind: 'ready', loaded: { url: target, data: r.data } });
+      // Réponse identique aux données connues déjà affichées : pas de second
+      // rendu (coûteux sur TV), rien à réécrire.
+      const shown = cachedRaw.current;
+      cachedRaw.current = null;
+      if (shown !== null && shown.url === target && shown.raw === JSON.stringify(data)) return;
+      setState({ kind: 'ready', loaded: { url: target, data }, cached: false });
+      // Écriture après l'affichage : rien de plus sur le chemin critique.
+      setTimeout(() => writePage(target, data), 0);
     } catch (e) {
       if (n !== seq.current) return;
+      // Session expirée : `apiFetch` renvoie déjà à la connexion.
+      if (e instanceof ApiError && e.status === 401) return;
+      if (e instanceof ApiError && e.status === 404) {
+        dropPage(target);
+        setState({ kind: 'not-found' });
+        return;
+      }
       // Rechargement en arrière-plan : on garde ce qui est affiché.
       if (quiet) return;
-      setState({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
+      const message = e instanceof Error ? e.message : String(e);
+      // Données connues de cette page à l'écran : elles restent.
+      setState((prev) => (prev.kind === 'ready' && prev.loaded.url === target ? prev : { kind: 'error', message }));
     }
   }, []);
+
+  useBeforePaint(() => {
+    const raw = readPageRaw(url);
+    let cached: T | null = null;
+    try {
+      cached = raw === null ? null : (JSON.parse(raw) as T);
+    } catch {
+      /* illisible : comme absent */
+    }
+    cachedRaw.current = cached === null || raw === null ? null : { url, raw };
+    if (cached !== null) setState({ kind: 'ready', loaded: { url, data: cached }, cached: true });
+  }, [url]);
 
   useEffect(() => {
     void load(url, false);
@@ -101,9 +113,25 @@ export function usePageData<T>(url: string): { state: State<T>; reload: () => vo
   return { state, reload, retry };
 }
 
-/** Pendant le premier chargement : rien, sinon la place de la page. */
-function Pending() {
-  return <div aria-busy="true" className="min-h-[60vh]" />;
+/**
+ * Tout premier chargement (aucune donnée connue) : squelette de la page,
+ * blocs gris sans contenu, à la place du cadre vide.
+ */
+export function PageSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Chargement de la page" className="min-h-[60vh] space-y-6 sm:space-y-8">
+      <div className="space-y-3">
+        <div className="h-3 w-28 animate-pulse rounded-full bg-ink-800" />
+        <div className="h-8 w-64 max-w-full animate-pulse rounded-lg bg-ink-800" />
+      </div>
+      <div className="panel h-48 animate-pulse bg-ink-850/80 sm:h-64" />
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="panel h-28 animate-pulse bg-ink-850/80" />
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function LoadFailed({ message, retry }: { message: string; retry: () => void }) {
@@ -120,11 +148,12 @@ function LoadFailed({ message, retry }: { message: string; retry: () => void }) 
 /**
  * Charge `url` et rend `children(data)`. Le contenu est remonté à chaque
  * nouvelle URL (autre match, autre jour…), comme le segment d'une page
- * serveur de Next ; il reste monté lors d'un `reload()`.
+ * serveur de Next ; il reste monté lors d'un `reload()` et quand la réponse
+ * du serveur remplace les données connues.
  */
 export function PageData<T>({ url, children }: { url: string; children: (data: T) => ReactNode }) {
   const { state, reload, retry } = usePageData<T>(url);
-  if (state.kind === 'loading') return <Pending />;
+  if (state.kind === 'loading') return <PageSkeleton />;
   if (state.kind === 'not-found') {
     // `noindex` : posé par Next lui-même avec un vrai 404 (fichier 404.html).
     return (

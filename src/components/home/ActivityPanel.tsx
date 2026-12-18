@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import type { Activity, ActivityMatch, ActivityTask } from '@/lib/activity';
 import { isNbaTeam, teamInfo, teamLogoUrl } from '@/lib/teams';
 import TeamLogo from '@/components/ui/TeamLogo';
+import { apiFetch } from '@/lib/apiFetch';
 
 /** Rafraîchissement du panneau (onglet visible seulement). */
 const POLL_MS = 10_000;
@@ -133,8 +134,7 @@ export default function ActivityPanel({ initial, idleText }: { initial: Activity
     const load = () => {
       ctrl?.abort();
       const c = (ctrl = new AbortController());
-      fetch('/api/activity', { cache: 'no-store', signal: c.signal })
-        .then((r) => (r.ok ? (r.json() as Promise<Activity>) : null))
+      apiFetch<Activity>('/api/activity', { signal: c.signal })
         .then((d) => {
           if (d && !c.signal.aborted && Array.isArray(d.tasks) && Array.isArray(d.queued)) setData(d);
         })

@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { useReloadPage } from '@/components/page/pageData';
 import { WATCH_POLL_MS, statusWatchStep } from './watch';
+import { apiFetch } from '@/lib/apiFetch';
 
 /**
  * Match en direct ou à venir : quand son statut change (coup d'envoi, puis
@@ -29,9 +30,7 @@ export default function StatusWatcher({ matchId, status, dateUtc }: { matchId: n
       if (step !== 'poll') return;
       busy = true;
       try {
-        const r = await fetch(`/api/matches/${matchId}`, { cache: 'no-store' });
-        if (!r.ok) return;
-        const d = (await r.json()) as { status?: string };
+        const d = await apiFetch<{ status?: string }>(`/api/matches/${matchId}`);
         if (d.status && statusWatchStep({ renderedStatus: status, status: d.status, dateUtc, now: Date.now() }) === 'refresh') {
           stopped = true;
           clearInterval(id);
