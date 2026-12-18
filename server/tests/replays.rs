@@ -1791,7 +1791,7 @@ async fn b1b_dissocier_et_relancer_la_recherche() {
         [],
     );
     r.b.exec(
-        "INSERT INTO sessions VALUES (?1, 2, 'x', ?2)",
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, 2, 'x', ?2)",
         [
             auth::hash_token("jeton-user"),
             iso(Utc::now() + Days::days(30)),
