@@ -8,9 +8,14 @@ type Msg = { ok: boolean; text: string } | null;
 
 const OPTIONS: { value: TranscribeEngine; title: string; text: string }[] = [
   {
+    value: 'parakeet',
+    title: 'Parakeet v3',
+    text: 'NVIDIA Parakeet TDT 0.6B v3 : plusieurs fois plus rapide que Whisper, aussi précis sur l’anglais. Ne reçoit pas la liste des joueurs (les noms sont corrigés ensuite). Whisper turbo prend le relais s’il ne se charge pas.',
+  },
+  {
     value: 'whisper',
     title: 'Whisper turbo',
-    text: 'OpenAI Whisper large-v3-turbo. Reçoit la liste des joueurs du match : les noms propres sont bien reconnus.',
+    text: 'OpenAI Whisper large-v3-turbo, plus lent. Reçoit la liste des joueurs du match : les noms propres sont bien reconnus.',
   },
   {
     value: 'whisper-large',
@@ -58,7 +63,9 @@ export default function TranscribeEngineSettings({
       text:
         r.data.transcribeEngine === 'whisper-large'
           ? 'Whisper large-v3 choisi pour les prochaines traductions. Le modèle (~3 Go) est téléchargé au début de la première transcription.'
-          : 'Whisper turbo choisi pour les prochaines traductions.',
+          : r.data.transcribeEngine === 'parakeet'
+            ? 'Parakeet choisi pour les prochaines traductions. Le modèle (~2,5 Go) est téléchargé au début de la première transcription.'
+            : 'Whisper turbo choisi pour les prochaines traductions.',
     });
   }
 
@@ -94,7 +101,7 @@ export default function TranscribeEngineSettings({
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-2">
                       <span className={`font-semibold ${checked ? 'text-flame-hot' : 'text-paper'}`}>{o.title}</span>
-                      {o.value === 'whisper' && <span className="text-xs text-paper-faint">(par défaut)</span>}
+                      {o.value === 'parakeet' && <span className="text-xs text-paper-faint">(par défaut)</span>}
                     </span>
                     <span className="mt-1 block text-sm leading-relaxed text-paper-dim">{o.text}</span>
                   </span>

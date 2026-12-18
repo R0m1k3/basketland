@@ -10,6 +10,7 @@ pub mod activity;
 pub mod analysis_db;
 pub mod api;
 pub mod auth;
+pub mod bench;
 pub mod bv;
 pub mod client;
 pub mod commentary_db;

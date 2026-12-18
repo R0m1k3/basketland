@@ -1675,7 +1675,15 @@ impl Commentary {
 
     fn current_models(&self) -> (String, String) {
         let cfg = self.config();
-        (cfg.transcribe_model, cfg.translate_model)
+        // Parakeet indisponible au dernier chargement : Whisper turbo transcrit.
+        let asr = if crate::media::commentary_ai::is_parakeet_model(&cfg.transcribe_model)
+            && crate::media::local_ai::asr_fallback().is_some()
+        {
+            crate::media::commentary_ai::DEFAULT_TRANSCRIBE_MODEL.to_string()
+        } else {
+            cfg.transcribe_model
+        };
+        (asr, cfg.translate_model)
     }
 
     fn ready_status(&self, id: i64) -> CommentaryStatus {

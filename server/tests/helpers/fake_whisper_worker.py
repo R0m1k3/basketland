@@ -24,6 +24,10 @@ def send(o):
 
 
 print("[whisper] chargement du faux modèle", file=sys.stderr, flush=True)
+engine = args[args.index("--engine") + 1] if "--engine" in args else "whisper"
+if engine == "parakeet" and os.environ.get("FAKE_PARAKEET_FAIL"):
+    send({"event": "error", "error": f"chargement de Parakeet ({model}) impossible : No module named 'onnx_asr'"})
+    sys.exit(1)
 if model == "casse":
     send({"event": "error", "error": "modèle introuvable"})
     sys.exit(1)

@@ -19,7 +19,7 @@ use basketland_server::media::commentary::{
     TranscribeFn, MAX_AUTO_FAILURES,
 };
 use basketland_server::media::commentary_ai::{
-    Service, ServiceError, TranslatedLine, DEFAULT_TRANSLATE_MODEL,
+    Service, ServiceError, TranslatedLine, TRANSLATEGEMMA_MODEL,
 };
 use basketland_server::media::commentary_cues::{AsrSegment, AsrWord, Transcript};
 use kit::*;
@@ -189,7 +189,7 @@ async fn un_seul_travail_a_la_fois_dans_l_ordre() {
     assert_eq!(
         t.svc.status(A).to_json(),
         json!({ "status": "running", "phase": "transcription", "progress": { "done": 2, "total": 3 },
-                "models": { "transcribe": WHISPER, "translate": DEFAULT_TRANSLATE_MODEL } })
+                "models": { "transcribe": WHISPER, "translate": TRANSLATEGEMMA_MODEL } })
     );
     let s = t.svc.status(B);
     assert_eq!((s.status, s.position), ("queued", Some(1)));
@@ -427,7 +427,7 @@ async fn job_periodique_matchs_recents_sans_piste_a_jour() {
     let _g = LOCK.lock().await;
     let t = setup(&[A, B, C]);
     t.svc.set_runner(Some(pending_runner()));
-    full_track(&t.db, A, DEFAULT_TRANSLATE_MODEL);
+    full_track(&t.db, A, TRANSLATEGEMMA_MODEL);
     no_video(&t.db, C);
     assert_eq!(t.svc.enqueue_recent(None, None), 1); // B seulement (A prête, C sans replay)
     assert_eq!(t.svc.status(B).status, "running");
@@ -459,7 +459,7 @@ async fn job_periodique_piste_d_un_ancien_modele_refaite() {
     let t = setup(&[A, B, C]);
     t.svc.set_runner(Some(pending_runner()));
     no_video(&t.db, C);
-    full_track(&t.db, B, DEFAULT_TRANSLATE_MODEL);
+    full_track(&t.db, B, TRANSLATEGEMMA_MODEL);
     full_track(&t.db, A, "ancien-modele");
     assert_eq!(t.svc.enqueue_recent(None, None), 1); // A seulement (B à jour)
     assert_eq!(t.svc.status(A).status, "running");
@@ -481,7 +481,7 @@ async fn ouverture_de_la_fiche_et_backoff() {
     // Match sans replay, ou prêt : rien.
     no_video(&t.db, B);
     t.svc.prioritize_on_view(B);
-    full_track(&t.db, C, DEFAULT_TRANSLATE_MODEL);
+    full_track(&t.db, C, TRANSLATEGEMMA_MODEL);
     t.svc.prioritize_on_view(C);
     assert_eq!(t.svc.activity().queued, Vec::<i64>::new());
     assert_eq!(t.svc.running_match_id(), None);
@@ -747,7 +747,7 @@ async fn extrait_transcrit_traduit_et_stocke() {
     assert!(kept.contains(&"translation.json".to_string()));
     assert_eq!(
         t.svc.status(A).to_json(),
-        json!({ "status": "ready", "models": { "transcribe": WHISPER, "translate": DEFAULT_TRANSLATE_MODEL } })
+        json!({ "status": "ready", "models": { "transcribe": WHISPER, "translate": TRANSLATEGEMMA_MODEL } })
     );
     let ready =
         t.db.with(|c| cdb::commentary_ready_ids(c, &[A, B, 12345]))

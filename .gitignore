@@ -18,3 +18,4 @@ server/target/
 
 # Copies de travail locales des agents Claude Code
 .claude/worktrees/
+scripts/__pycache__/

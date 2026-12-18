@@ -25,7 +25,7 @@ use std::time::Duration;
 
 static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-const ENV_KEYS: [&str; 32] = [
+const ENV_KEYS: [&str; 33] = [
     "OLLAMA_CUDA_DEVICE",
     "WHISPER_CUDA_DEVICE",
     "OLLAMA_CONTEXT_LENGTH",
@@ -56,6 +56,7 @@ const ENV_KEYS: [&str; 32] = [
     "OLLAMA_PORT",
     "MODELS_DIR",
     "FAKE_LOG",
+    "FAKE_PARAKEET_FAIL",
     "TRANSCRIBE_API_KEY",
     "BACKGROUND_NICE",
 ];
@@ -261,9 +262,27 @@ async fn configuration_des_services() {
         ai::commentary_config(&large).transcribe_model,
         ai::WHISPER_LARGE_MODEL
     );
+    // Parakeet par défaut ; Whisper turbo au choix ; TRANSCRIBE_MODEL l'emporte.
     assert_eq!(
         ai::commentary_config(&s).transcribe_model,
+        ai::PARAKEET_MODEL
+    );
+    let turbo = Settings::from_pairs(Some(("transcribe_engine", "whisper")));
+    assert_eq!(
+        ai::commentary_config(&turbo).transcribe_model,
         ai::DEFAULT_TRANSCRIBE_MODEL
+    );
+    set("TRANSCRIBE_MODEL", "distil-large-v3");
+    assert_eq!(
+        ai::commentary_config(&s).transcribe_model,
+        "distil-large-v3"
+    );
+    std::env::remove_var("TRANSCRIBE_MODEL");
+    // Modèle de traduction par défaut : Hy-MT3 7B, moteur `mt`.
+    let c = ai::commentary_config(&s);
+    assert_eq!(
+        (c.translate_model.as_str(), c.translate_engine),
+        (ai::DEFAULT_TRANSLATE_MODEL, TranslateEngine::Mt)
     );
     let c = ai::commentary_config(&s);
     assert_eq!(
@@ -337,18 +356,28 @@ async fn configuration_des_services() {
         (keys::MINIMAX_TRANSLATE, "1"),
         (keys::MINIMAX_API_KEY, "mm-key"),
         ("translate_engine", "local"),
+        ("translate_local_model", ai::HY_MT3_LIGHT_MODEL),
+    ]);
+    let c = ai::commentary_config(&s);
+    assert_eq!(c.translate_provider, TranslateProvider::Ollama);
+    assert_eq!(c.translate_model, ai::HY_MT3_LIGHT_MODEL);
+    assert_eq!(c.translate_engine, ai::TranslateEngine::Mt);
+    // Hunyuan-MT 7B (2025), retiré du menu : le réglage enregistré est ignoré
+    // (ici TRANSLATE_MODEL, sinon le défaut).
+    let s = Settings::from_pairs([
+        ("translate_engine", "local"),
         (
             "translate_local_model",
             "hf.co/mradermacher/Hunyuan-MT-7B-GGUF:Q8_0",
         ),
     ]);
-    let c = ai::commentary_config(&s);
-    assert_eq!(c.translate_provider, TranslateProvider::Ollama);
+    assert_eq!(ai::commentary_config(&s).translate_model, "gemma4:e4b");
+    std::env::remove_var("TRANSLATE_MODEL");
     assert_eq!(
-        c.translate_model,
-        "hf.co/mradermacher/Hunyuan-MT-7B-GGUF:Q8_0"
+        ai::commentary_config(&s).translate_model,
+        ai::DEFAULT_TRANSLATE_MODEL
     );
-    assert_eq!(c.translate_engine, ai::TranslateEngine::Mt);
+    set("TRANSLATE_MODEL", "gemma4:e4b");
     let s = Settings::from_pairs([
         (keys::MINIMAX_API_KEY, "mm-key"),
         ("translate_engine", "minimax"),
@@ -1032,7 +1061,7 @@ async fn modele_de_traduction_pur() {
     .await;
     let mut cfg = remote_cfg(&base);
     cfg.translate_engine = TranslateEngine::Mt;
-    cfg.translate_model = ai::DEFAULT_TRANSLATE_MODEL.into();
+    cfg.translate_model = ai::TRANSLATEGEMMA_MODEL.into();
     let out = ai::translate_batch(
         &lines(&[
             (1, "Curry brings it up,"),
@@ -1076,6 +1105,73 @@ async fn modele_de_traduction_pur() {
             untranslated: true
         }]
     );
+}
+
+/// Hy-MT3 : gabarit officiel avec les joueurs cités (« Terminology »),
+/// réglages conseillés ; une traduction qui perd un joueur est redemandée ;
+/// « Retraduire ce passage » écarte la traduction signalée.
+#[tokio::test]
+async fn hy_mt3_noms_et_reprises() {
+    let _g = clean_env().await;
+    let calls: Arc<Mutex<usize>> = Arc::default();
+    let c2 = calls.clone();
+    let (base, log) = serve(Arc::new(move |_, b| {
+        let prompt = b["prompt"].as_str().unwrap();
+        assert!(
+            prompt.starts_with(
+                "<|startoftext|>Reference the following translations:\nWhite translates to White\n"
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.ends_with("\n\nAnd White hits the three!<|extra_0|>"),
+            "{prompt}"
+        );
+        let mut n = c2.lock().unwrap();
+        *n += 1;
+        // Premier essai : le nom est traduit (« Blanc ») ; ensuite, gardé.
+        let fr = match *n {
+            1 => "Et Blanc marque à trois points !",
+            2 | 3 => "Et White marque à trois points !",
+            _ => "Et White plante le tir à trois points !",
+        };
+        (
+            200,
+            json!({ "response": fr, "done": true, "eval_count": 9, "eval_duration": 300_000_000 })
+                .to_string(),
+        )
+    }))
+    .await;
+    let mut cfg = remote_cfg(&base);
+    cfg.translate_model = ai::DEFAULT_TRANSLATE_MODEL.into();
+    cfg.translate_engine = TranslateEngine::Mt;
+    let stats = Arc::new(ai::TranslateStats::default());
+    let o = TranslateContext {
+        roster: Some(basketland_server::media::roster_names::roster_index(&[
+            "Derrick White",
+        ])),
+        stats: Some(stats.clone()),
+        ..ctx()
+    };
+    let out = ai::translate_batch(&lines(&[(1, "And White hits the three!")]), &[], &cfg, &o)
+        .await
+        .unwrap();
+    assert_eq!(out[0].fr, "Et White marque à trois points !");
+    assert_eq!(*calls.lock().unwrap(), 2);
+    let body: Value = serde_json::from_str(&log.lock().unwrap()[0].body).unwrap();
+    assert_eq!(body["options"]["top_k"], 20);
+    assert_eq!(body["options"]["repeat_penalty"], 1.05);
+    // Débit relevé pour le bilan (et le banc d'essai).
+    assert_eq!(stats.tokens_per_sec().map(|t| t.round()), Some(30.0));
+    // Retraduire : la même traduction que celle signalée ne compte pas.
+    let o = TranslateContext {
+        previous: Some("Et White marque à trois points !".into()),
+        ..o
+    };
+    let out = ai::translate_batch(&lines(&[(1, "And White hits the three!")]), &[], &cfg, &o)
+        .await
+        .unwrap();
+    assert_eq!(out[0].fr, "Et White plante le tir à trois points !");
 }
 
 #[tokio::test]
@@ -1248,6 +1344,97 @@ async fn whisper_embarque_protocole() {
             .await
             .unwrap_err(),
         "session Whisper fermée"
+    );
+}
+
+/// Parakeet : même processus (`--engine parakeet`) ; s'il ne se charge pas,
+/// repli sur Whisper turbo, raison gardée pour les Paramètres ; un Whisper
+/// qui ne se charge pas n'a pas de repli.
+#[tokio::test]
+async fn parakeet_et_repli_sur_whisper() {
+    let Some(py) = python() else { return };
+    let _g = clean_env().await;
+    let dir = tempfile::tempdir().unwrap();
+    set("WHISPER_PYTHON", &py);
+    set("WHISPER_WORKER", helper("fake_whisper_worker.py"));
+    set("MODELS_DIR", dir.path().join("models"));
+    let log = dir.path().join("req.log");
+    set("FAKE_LOG", &log);
+    let argv = || -> Vec<Value> {
+        let env: Value = serde_json::from_str(
+            &std::fs::read_to_string(format!("{}.env", log.display())).unwrap(),
+        )
+        .unwrap();
+        env["argv"].as_array().unwrap().clone()
+    };
+    let parakeet_on = Settings::from_pairs([(keys::TRANSCRIBE_ENGINE, "parakeet")]);
+
+    // Parakeet se charge : moteur demandé au script, pas de repli.
+    let s = WhisperSession::open_with_fallback(ai::PARAKEET_MODEL, None, None)
+        .await
+        .unwrap();
+    assert_eq!(s.model(), ai::PARAKEET_MODEL);
+    assert_eq!(
+        argv()[argv().len() - 2..],
+        [json!("--engine"), json!("parakeet")]
+    );
+    assert_eq!(basketland_server::media::local_ai::asr_fallback(), None);
+    assert_eq!(
+        s.transcribe("/tmp/ok.ogg", None, None, Some("Zach Edey"))
+            .await
+            .unwrap()
+            .words
+            .len(),
+        4
+    );
+    s.close().await;
+
+    // Parakeet ne se charge pas : Whisper turbo à sa place, sans erreur.
+    set("FAKE_PARAKEET_FAIL", "1");
+    let s = WhisperSession::open_with_fallback(ai::PARAKEET_MODEL, None, None)
+        .await
+        .unwrap();
+    assert_eq!(s.model(), ai::DEFAULT_TRANSCRIBE_MODEL);
+    assert!(!argv().contains(&json!("--engine")));
+    let why = basketland_server::media::local_ai::asr_fallback().unwrap();
+    assert!(why.contains("No module named 'onnx_asr'"), "{why}");
+    assert!(ai::transcribe_engine_override(&parakeet_on)
+        .unwrap()
+        .contains("Whisper turbo l'a remplacé"));
+    // Whisper choisi : le repli de Parakeet ne le concerne pas.
+    assert_eq!(
+        ai::transcribe_engine_override(&Settings::from_pairs([(
+            keys::TRANSCRIBE_ENGINE,
+            "whisper"
+        )])),
+        None
+    );
+    assert_eq!(
+        s.transcribe("/tmp/ok.ogg", None, None, None)
+            .await
+            .unwrap()
+            .segments
+            .len(),
+        1
+    );
+    s.close().await;
+
+    // Parakeet de nouveau chargé : la raison du repli s'efface.
+    std::env::remove_var("FAKE_PARAKEET_FAIL");
+    let s = WhisperSession::open_with_fallback(ai::PARAKEET_MODEL, None, None)
+        .await
+        .unwrap();
+    assert_eq!(basketland_server::media::local_ai::asr_fallback(), None);
+    assert_eq!(ai::transcribe_engine_override(&parakeet_on), None);
+    s.close().await;
+
+    // Whisper qui ne se charge pas : l'erreur remonte, pas de repli.
+    assert_eq!(
+        WhisperSession::open_with_fallback("casse", None, None)
+            .await
+            .err()
+            .unwrap(),
+        "modèle introuvable"
     );
 }
 

@@ -113,6 +113,10 @@ pub struct Transcriber {
     /// (Whisper embarqué seulement ; ignoré par un serveur externe).
     pub transcribe: SessionTranscribeFn,
     pub close: CloseFn,
+    /// Modèle réellement chargé, s'il diffère de celui de la configuration
+    /// (Parakeet indisponible : repli sur Whisper turbo) ; `None` : celui de
+    /// la configuration.
+    pub model: Option<String>,
 }
 
 /// `transcribe(fichier, prompt, signal, hotwords)` d'une session.
@@ -177,6 +181,7 @@ fn remote_transcriber(cfg: CommentaryConfig, transcribe: TranscribeFn) -> Transc
             )
         }),
         close: noop_close(),
+        model: None,
     }
 }
 
@@ -336,9 +341,15 @@ impl CommentaryDeps {
                     if cfg.transcribe_mode != ServiceMode::Embedded {
                         return Ok(remote_transcriber(cfg, default_transcribe()));
                     }
-                    let s = WhisperSession::open_with(&cfg.transcribe_model, None, Some(&signal))
-                        .await
-                        .map_err(|e| CommentaryError::service(e, Service::Transcription))?;
+                    // Parakeet qui ne se charge pas : Whisper turbo à la place.
+                    let s = WhisperSession::open_with_fallback(
+                        &cfg.transcribe_model,
+                        None,
+                        Some(&signal),
+                    )
+                    .await
+                    .map_err(|e| CommentaryError::service(e, Service::Transcription))?;
+                    let model = (s.model() != cfg.transcribe_model).then(|| s.model().to_string());
                     let s2 = s.clone();
                     let limit =
                         crate::media::local_ai::whisper_request_timeout(f64::from(cfg.chunk_sec));
@@ -370,6 +381,7 @@ impl CommentaryDeps {
                             let s = s2.clone();
                             Box::pin(async move { s.close().await })
                         }),
+                        model,
                     })
                 })
             })),
@@ -479,15 +491,25 @@ fn chunk_audio(dir: &Path, p: &ChunkPlan) -> PathBuf {
 
 /// Réglages de la transcription qui changent son résultat : une transcription
 /// gardée n'est reprise que s'ils n'ont pas changé (sinon elle est refaite).
-/// `v2` : recherche en faisceau, pleine précision, détection de la parole
-/// réglée pour le commentaire sportif. `|voix` : avec les empreintes de voix
-/// des commentateurs (une transcription plus ancienne, sans elles, est refaite).
-fn asr_settings() -> String {
+/// Le moteur d'abord (`parakeet` ou `whisper`, d'après le modèle qui a
+/// réellement transcrit). Whisper `v2` : recherche en faisceau, pleine
+/// précision ; Parakeet `v1` : précision (`PARAKEET_QUANTIZATION`) ; tous deux,
+/// détection de la parole réglée pour le commentaire sportif. `|voix` : avec
+/// les empreintes de voix des commentateurs (une transcription plus
+/// ancienne, sans elles, est refaite).
+pub fn asr_settings(model: &str) -> String {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let engine = if crate::media::commentary_ai::is_parakeet_model(model) {
+        format!("parakeet|v1|quant={}", env("PARAKEET_QUANTIZATION"))
+    } else {
+        format!(
+            "whisper|v2|beam={}|compute={}",
+            crate::media::local_ai::whisper_beam_size(),
+            env("WHISPER_COMPUTE_TYPE")
+        )
+    };
     format!(
-        "v2|beam={}|compute={}|vad={},{},{}{}",
-        crate::media::local_ai::whisper_beam_size(),
-        env("WHISPER_COMPUTE_TYPE"),
+        "{engine}|vad={},{},{}{}",
         env("WHISPER_VAD_THRESHOLD"),
         env("WHISPER_VAD_MIN_SILENCE_MS"),
         env("WHISPER_VAD_PAD_MS"),
@@ -837,8 +859,12 @@ impl RunCtx {
     ) -> Result<Transcript, RunFail> {
         let cache_json = chunk_json(&self.dir, plan);
         if let Some(v) = read_json(&cache_json) {
-            if v.get("model").and_then(Value::as_str) == Some(self.cfg.transcribe_model.as_str())
-                && v.get("asr").and_then(Value::as_str) == Some(asr_settings().as_str())
+            // Transcription gardée : faite par le modèle voulu, ou par celui
+            // de la session en cours (Whisper turbo après un repli de Parakeet).
+            let opened = locked(&self.asr).as_ref().and_then(|a| a.model.clone());
+            let model = v.get("model").and_then(Value::as_str).unwrap_or_default();
+            if (model == self.cfg.transcribe_model || Some(model) == opened.as_deref())
+                && v.get("asr").and_then(Value::as_str) == Some(asr_settings(model).as_str())
                 && js::truthy(v.get("transcript"))
             {
                 return Ok(parse_verbose_json(&v["transcript"]));
@@ -900,9 +926,11 @@ impl RunCtx {
         if let Some(env) = env {
             transcript = with_energy(&transcript, &env);
         }
+        // Modèle qui a réellement transcrit (repli éventuel sur Whisper turbo).
+        let model = asr.model.as_deref().unwrap_or(&self.cfg.transcribe_model);
         write_json(
             &cache_json,
-            &json!({ "model": self.cfg.transcribe_model, "asr": asr_settings(), "transcript": transcript.to_json() }),
+            &json!({ "model": model, "asr": asr_settings(model), "transcript": transcript.to_json() }),
         )
         .map_err(io_err)?;
         let _ = std::fs::remove_file(&audio); // transcrit : l'audio du tronçon ne sert plus
@@ -1715,5 +1743,39 @@ impl Commentary {
             cfg.translate_model,
             crate::jsval::js_number_string(minutes)
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::commentary_ai::{
+        DEFAULT_TRANSCRIBE_MODEL, PARAKEET_MODEL, WHISPER_LARGE_MODEL,
+    };
+
+    /// L'empreinte d'une transcription gardée porte le moteur : passer de
+    /// Whisper à Parakeet (ou l'inverse) refait la transcription, et la
+    /// précision de Parakeet compte comme le faisceau de Whisper.
+    #[test]
+    fn empreinte_de_transcription_avec_le_moteur() {
+        let _g = crate::media::ENV_LOCK.blocking_lock();
+        let saved = crate::media::set_env(&[
+            ("PARAKEET_QUANTIZATION", None),
+            ("WHISPER_BEAM_SIZE", None),
+            ("WHISPER_COMPUTE_TYPE", None),
+            ("WHISPER_VAD_THRESHOLD", None),
+            ("WHISPER_VAD_MIN_SILENCE_MS", None),
+            ("WHISPER_VAD_PAD_MS", None),
+            ("COMMENTARY_VOICES", None),
+        ]);
+        let p = asr_settings(PARAKEET_MODEL);
+        let w = asr_settings(DEFAULT_TRANSCRIBE_MODEL);
+        assert_eq!(p, "parakeet|v1|quant=|vad=,,|voix");
+        assert_eq!(w, "whisper|v2|beam=5|compute=|vad=,,|voix");
+        assert_eq!(asr_settings(WHISPER_LARGE_MODEL), w);
+        std::env::set_var("PARAKEET_QUANTIZATION", "fp16");
+        assert_ne!(asr_settings(PARAKEET_MODEL), p);
+        assert_eq!(asr_settings(DEFAULT_TRANSCRIBE_MODEL), w);
+        crate::media::restore_env(saved);
     }
 }

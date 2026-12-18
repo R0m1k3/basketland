@@ -82,6 +82,9 @@ pub fn env_setup() -> tempfile::TempDir {
     }
     std::env::set_var("TRANSCRIBE_URL", "http://gpu.local:8000/v1");
     std::env::set_var("TRANSLATE_URL", "http://gpu.local:11434/v1");
+    // Fixtures produites par Node avec TranslateGemma, l'ancien modèle par
+    // défaut (moteur `chat`, lots JSON) : Hy-MT3 passe par le moteur `mt`.
+    std::env::set_var("TRANSLATE_MODEL", "translategemma:12b");
     // Ordre des appels de Node (transcription puis traduction de chaque
     // tronçon, l'une après l'autre) : les tests portés de Node et les
     // comparaisons aux fixtures le supposent. Le recouvrement (par défaut en
@@ -431,6 +434,7 @@ pub fn fake_deps(o: Fake) -> (CommentaryDeps, CallsRef) {
                         calls2.lock().unwrap().events.push("whisper fermé".into());
                         Box::pin(async {})
                     }),
+                    model: None,
                 })
             })
         })),

@@ -46,8 +46,22 @@ pub const DEFAULT_TRANSCRIBE_MODEL: &str = "deepdml/faster-whisper-large-v3-turb
 /// pour turbo) : plus précis sur l'audio bruité (public, musique) et les
 /// noms, environ 2 à 3 fois plus lent ; ~1,6 Go de carte graphique en int8.
 pub const WHISPER_LARGE_MODEL: &str = "Systran/faster-whisper-large-v3";
-/// TranslateGemma 12B (Ollama `translategemma:12b`).
-pub const DEFAULT_TRANSLATE_MODEL: &str = "translategemma:12b";
+/// NVIDIA Parakeet TDT 0.6B v3, export ONNX `istupakov/parakeet-tdt-0.6b-v3-onnx`
+/// (nom onnx-asr) : moteur de transcription embarqué par défaut (Paramètres).
+pub const PARAKEET_MODEL: &str = "nemo-parakeet-tdt-0.6b-v3";
+/// Modèle de transcription exécuté par Parakeet (onnx-asr) plutôt que par
+/// faster-whisper.
+pub fn is_parakeet_model(model: &str) -> bool {
+    model.to_lowercase().contains("parakeet")
+}
+/// Hy-MT3 7B (Tencent, novembre 2026), GGUF officiel en Q8_0 (≈ 8,7 Go) :
+/// avec le contexte (8192, cache q8_0, 2 places ≈ 1,1 Go) il tient à l'aise
+/// sur une carte de 16 Go.
+pub const DEFAULT_TRANSLATE_MODEL: &str = "hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0";
+/// Hy-MT3 7B en Q4_K_M (≈ 5,1 Go) : version légère.
+pub const HY_MT3_LIGHT_MODEL: &str = "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M";
+/// TranslateGemma 12B (Ollama `translategemma:12b`), l'ancien défaut.
+pub const TRANSLATEGEMMA_MODEL: &str = "translategemma:12b";
 /// Lignes précédentes données au modèle pour le sens (non traduites).
 pub const CONTEXT_LINES: usize = 5;
 /// Modèle OpenAI par défaut.
@@ -161,6 +175,8 @@ impl CommentaryConfig {
                 "serveur externe {} ({})",
                 self.transcribe_url, self.transcribe_model
             )
+        } else if is_parakeet_model(&self.transcribe_model) {
+            format!("Parakeet embarqué ({})", self.transcribe_model)
         } else {
             format!("Whisper embarqué ({})", self.transcribe_model)
         };
@@ -182,7 +198,7 @@ impl CommentaryConfig {
 /// Pourquoi le moteur choisi dans les Paramètres (`transcribe_engine`) n'est
 /// PAS celui qui servira, ou `None` s'il est bien appliqué : serveur externe
 /// (`TRANSCRIBE_URL`) ou modèle imposé (`TRANSCRIBE_MODEL`).
-pub fn transcribe_engine_override(_s: &Settings) -> Option<String> {
+pub fn transcribe_engine_override(s: &Settings) -> Option<String> {
     if let Some(url) = env_trim("TRANSCRIBE_URL") {
         return Some(format!(
             "La transcription passe par un serveur externe (TRANSCRIBE_URL = {url}) : ce choix est sans effet."
@@ -192,6 +208,13 @@ pub fn transcribe_engine_override(_s: &Settings) -> Option<String> {
         return Some(format!(
             "La variable TRANSCRIBE_MODEL = {model} est définie dans le conteneur : elle l'emporte sur ce choix. Retirez-la pour utiliser le moteur choisi ici."
         ));
+    }
+    if settings::transcribe_engine(s) == "parakeet" {
+        if let Some(why) = super::local_ai::asr_fallback() {
+            return Some(format!(
+                "Parakeet n'a pas pu être chargé au dernier travail ({why}) : Whisper turbo l'a remplacé. Nouvel essai de Parakeet au prochain match."
+            ));
+        }
     }
     None
 }
@@ -335,12 +358,11 @@ pub fn commentary_config(s: &Settings) -> CommentaryConfig {
         Some(o) => o.url.clone(),
         None => trim_url(env("TRANSLATE_URL")),
     };
-    // Moteur embarqué choisi dans les Paramètres : Whisper turbo (défaut) ou
-    // Whisper large-v3 ; `TRANSCRIBE_MODEL` l'emporte, et un serveur externe
-    // (`TRANSCRIBE_URL`) garde son propre modèle.
+    // Moteur embarqué choisi dans les Paramètres : Parakeet (défaut), Whisper
+    // turbo ou Whisper large-v3 ; `TRANSCRIBE_MODEL` l'emporte, et un serveur
+    // externe (`TRANSCRIBE_URL`) garde son propre modèle.
     let chosen = (remote_asr.is_empty() && env_trim("TRANSCRIBE_MODEL").is_none())
         .then(|| crate::settings::transcribe_engine(s));
-    let whisper_large = chosen == Some("whisper-large");
     let asr_ok = !remote_asr.is_empty() || embedded_whisper_available();
     let mt_ok = !remote_mt.is_empty() || embedded_ollama_available();
     let disabled_reason = if env("COMMENTARY_DISABLED").as_deref() == Some("1") {
@@ -365,10 +387,10 @@ pub fn commentary_config(s: &Settings) -> CommentaryConfig {
         transcribe_mode: mode(&remote_asr),
         translate_mode: mode(&remote_mt),
         transcribe_url: remote_asr.clone(),
-        transcribe_model: if whisper_large {
-            WHISPER_LARGE_MODEL.into()
-        } else {
-            env_trim("TRANSCRIBE_MODEL").unwrap_or_else(|| DEFAULT_TRANSCRIBE_MODEL.into())
+        transcribe_model: match chosen {
+            Some("whisper-large") => WHISPER_LARGE_MODEL.into(),
+            Some("parakeet") => PARAKEET_MODEL.into(),
+            _ => env_trim("TRANSCRIBE_MODEL").unwrap_or_else(|| DEFAULT_TRANSCRIBE_MODEL.into()),
         },
         translate_url: if remote_mt.is_empty() {
             format!("{}/v1", embedded_ollama_url())
@@ -2287,15 +2309,67 @@ pub fn hunyuan_mt_prompt(en: &str) -> String {
     )
 }
 
+/// Hy-MT3 (Tencent, novembre 2026), successeur de Hunyuan-MT : même gabarit
+/// de conversation (`<|startoftext|>` … `<|extra_0|>`, vérifié sur le
+/// `chat_template.jinja` du modèle et le gabarit qu'Ollama tire du GGUF),
+/// mais consigne et réglages d'inférence propres (fiche du modèle).
+pub fn is_hy_mt3(model: &str) -> bool {
+    jsre!(r"hy-?mt3", "i").is_match(model)
+}
+
+/// Gabarit officiel de Hy-MT3 (« Default Translation », version anglaise),
+/// ou « Terminology » quand la phrase cite des joueurs de l'effectif : chaque
+/// nom « se traduit » par lui-même, pour qu'un nom qui est aussi un mot
+/// anglais (Green, White, Smart…) ne soit pas traduit. Le modèle n'a pas de
+/// prompt système par défaut ; complétion brute avec ses jetons.
+pub fn hy_mt3_prompt(en: &str, names: &[String]) -> String {
+    let body = if names.is_empty() {
+        format!("Translate the following text into French. Note that you should only output the translated result without any additional explanation:\n\n{en}")
+    } else {
+        let refs: String = names
+            .iter()
+            .map(|n| format!("{n} translates to {n}\n"))
+            .collect();
+        format!("Reference the following translations:\n{refs}\nTranslate the following text into French. Note that you must ONLY output the translated result without any additional explanation:\n\n{en}")
+    };
+    format!("<|startoftext|>{body}<|extra_0|>")
+}
+
+/// Joueurs cités dans une phrase (orthographe de l'effectif), huit au plus.
+fn names_for(en: &str, roster: Option<&RosterIndex>) -> Vec<String> {
+    let Some(r) = roster else { return Vec::new() };
+    let mut out = super::roster_names::roster_names_in(en, r);
+    out.truncate(8);
+    out
+}
+
 /// Racine Ollama (`…/v1` retiré).
 pub fn ollama_base(url: &str) -> String {
     url.strip_suffix("/v1").unwrap_or(url).to_string()
 }
 
-/// Corps exact (JSON) de la requête de [`mt_complete`].
-pub fn mt_body(en: &str, cfg: &CommentaryConfig) -> String {
+/// Corps exact (JSON) de la requête de [`mt_complete`]. `names` : joueurs
+/// cités dans la phrase (Hy-MT3 seulement, gabarit « Terminology »).
+pub fn mt_body(en: &str, cfg: &CommentaryConfig, names: &[String]) -> String {
     let predict = (40 + js::utf16_len(en) * 2).min(512);
-    let hunyuan = is_hunyuan_mt(&cfg.translate_model);
+    let model = &cfg.translate_model;
+    if is_hy_mt3(model) {
+        // Réglages conseillés par Tencent pour les modèles 1.8B et 7B
+        // (température 0,7, top_p 0,6, top_k 20, pénalité de répétition 1,05).
+        return json!({
+            "model": model,
+            "prompt": hy_mt3_prompt(en, names),
+            "raw": true,
+            "stream": false,
+            "keep_alive": "10m",
+            "options": {
+                "temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05,
+                "num_predict": predict, "stop": ["\n", "<|eos|>"],
+            },
+        })
+        .to_string();
+    }
+    let hunyuan = is_hunyuan_mt(model);
     let prompt = if hunyuan {
         hunyuan_mt_prompt(en)
     } else {
@@ -2307,7 +2381,7 @@ pub fn mt_body(en: &str, cfg: &CommentaryConfig) -> String {
         json!(["\n"])
     };
     json!({
-        "model": cfg.translate_model,
+        "model": model,
         "prompt": prompt,
         "raw": true,
         "stream": false,
@@ -2325,7 +2399,12 @@ pub async fn mt_complete(
 ) -> Result<String, ServiceError> {
     let url = format!("{}/api/generate", ollama_base(&cfg.translate_url));
     let timeout = translate_timeout(o);
-    let body = mt_body(en, cfg);
+    let names = if is_hy_mt3(&cfg.translate_model) {
+        names_for(en, o.roster.as_ref())
+    } else {
+        Vec::new()
+    };
+    let body = mt_body(en, cfg, &names);
     let signal = o.signal.as_ref();
     let mut last = String::new();
     for _attempt in 0..2 {
@@ -2364,6 +2443,11 @@ pub async fn mt_complete(
         let status = res.status().as_u16();
         if res.status().is_success() {
             let data = body_text(res, signal).await.and_then(|t| js_parse(&t));
+            // Bilan du travail (et banc d'essai) : débit du modèle, comme en mode chat.
+            if let Some(s) = &o.stats {
+                s.record_ollama(data.as_ref());
+                TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+            }
             return Ok(match js::prop(data.as_ref(), "response") {
                 Some(Value::String(s)) => squash(s),
                 _ => String::new(),
@@ -2463,18 +2547,31 @@ pub fn split_proportional(fr: &str, weights: &[f64]) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Une phrase par le modèle de traduction pur : deux essais. Une traduction
+/// valide qui perd un joueur de l'effectif (nom traduit ou oublié) est
+/// redemandée ; à défaut de mieux, elle est gardée. `previous` (« Retraduire
+/// ce passage ») : une traduction identique à celle signalée ne compte pas
+/// (Hy-MT3 échantillonne : un nouvel essai donne une autre phrase).
 async fn mt_translate_one(
     en: &str,
     cfg: &CommentaryConfig,
     o: &TranslateContext,
 ) -> Result<Option<String>, ServiceError> {
-    for _ in 0..2 {
+    let roster = o.roster.as_ref();
+    let same = |fr: &str| o.previous.as_deref().is_some_and(|p| fold(p) == fold(fr));
+    let attempts = if o.previous.is_some() { 3 } else { 2 };
+    let mut fallback = None;
+    for _ in 0..attempts {
         let fr = mt_complete(en, cfg, o).await?;
-        if valid_translation(en, Some(&fr)) {
+        if !valid_translation(en, Some(&fr)) || same(&fr) {
+            continue;
+        }
+        if names_kept(en, &fr, roster) {
             return Ok(Some(fr));
         }
+        fallback.get_or_insert(fr);
     }
-    Ok(None)
+    Ok(fallback)
 }
 
 /// `translateBatchMt` : phrase par phrase (`cfg.parallel` à la fois), puis
@@ -2580,13 +2677,67 @@ mod tests {
             translate_model: m.into(),
             ..commentary_config(&Settings::default())
         };
-        let b: Value = serde_json::from_str(&mt_body("And he scores!", &cfg)).unwrap();
+        let b: Value = serde_json::from_str(&mt_body("And he scores!", &cfg, &[])).unwrap();
         assert_eq!(
             b["prompt"],
             "<|startoftext|>Translate the following segment into French, without additional explanation.\n\nAnd he scores!<|extra_0|>"
         );
         assert_eq!(b["raw"], true);
         assert_eq!(b["options"]["stop"], json!(["\n", "<|eos|>"]));
+        assert!(!is_hy_mt3(m));
+    }
+
+    /// Hy-MT3 : moteur `mt`, gabarit officiel (consigne « Default
+    /// Translation », ou « Terminology » avec les joueurs cités), jetons de
+    /// conversation du modèle, réglages conseillés par Tencent.
+    #[test]
+    fn hy_mt3_gabarit_et_reglages() {
+        for m in [DEFAULT_TRANSLATE_MODEL, HY_MT3_LIGHT_MODEL, "hy-mt3:7b"] {
+            assert!(is_hy_mt3(m), "{m}");
+            assert!(is_hunyuan_mt(m), "{m}");
+            assert_eq!(engine_for(m, None), TranslateEngine::Mt, "{m}");
+        }
+        assert!(!is_hy_mt3(TRANSLATEGEMMA_MODEL));
+        let cfg = CommentaryConfig {
+            translate_model: DEFAULT_TRANSLATE_MODEL.into(),
+            ..commentary_config(&Settings::default())
+        };
+        let b: Value = serde_json::from_str(&mt_body("And he scores!", &cfg, &[])).unwrap();
+        assert_eq!(
+            b["prompt"],
+            "<|startoftext|>Translate the following text into French. Note that you should only output the translated result without any additional explanation:\n\nAnd he scores!<|extra_0|>"
+        );
+        assert_eq!(b["raw"], true);
+        assert_eq!(
+            (
+                &b["options"]["temperature"],
+                &b["options"]["top_p"],
+                &b["options"]["top_k"],
+                &b["options"]["repeat_penalty"]
+            ),
+            (&json!(0.7), &json!(0.6), &json!(20), &json!(1.05))
+        );
+        assert_eq!(b["options"]["stop"], json!(["\n", "<|eos|>"]));
+        // Joueurs cités : gabarit « Terminology ».
+        let roster = super::super::roster_names::roster_index(&["Draymond Green", "Derrick White"]);
+        // Noms de famille cités, orthographe de l'effectif (un mot courant
+        // en tête de phrase n'est pas pris pour un nom).
+        assert_eq!(
+            names_for("Green finds White in the corner", Some(&roster)),
+            ["White"]
+        );
+        let names = names_for("And Green finds White in the corner", Some(&roster));
+        assert_eq!(names, ["Green", "White"]);
+        let b: Value = serde_json::from_str(&mt_body(
+            "And Green finds White in the corner",
+            &cfg,
+            &names,
+        ))
+        .unwrap();
+        assert_eq!(
+            b["prompt"],
+            "<|startoftext|>Reference the following translations:\nGreen translates to Green\nWhite translates to White\n\nTranslate the following text into French. Note that you must ONLY output the translated result without any additional explanation:\n\nAnd Green finds White in the corner<|extra_0|>"
+        );
     }
 
     #[test]

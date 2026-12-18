@@ -23,7 +23,7 @@ const USAGE: &str = "Usage : basketland-server reset-password <identifiant> <nou
 /// `docker exec` tourne en root par défaut, le serveur en `node` : des
 /// fichiers -wal/-shm créés par root le bloqueraient. On prend donc
 /// l'identité du propriétaire de la base (ou de son dossier) avant de l'ouvrir.
-fn drop_root(db_file: &Path) {
+pub(crate) fn drop_root(db_file: &Path) {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: getuid ne fait que lire l'identité du processus.
     if unsafe { libc::getuid() } != 0 {
