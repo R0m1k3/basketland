@@ -25,7 +25,7 @@ const PUBLIC_EXACT: [&str; 7] = [
 ];
 /// `/logos/` : logos d'équipes de `public/logos/` (images, aucune donnée).
 const PUBLIC_PREFIXES: [&str; 3] = ["/_next/", "/__nextjs", "/logos/"];
-const ROOT_STATIC_EXT: [&str; 13] = [
+const ROOT_STATIC_EXT: [&str; 12] = [
     "ico",
     "png",
     "jpg",
@@ -34,7 +34,6 @@ const ROOT_STATIC_EXT: [&str; 13] = [
     "svg",
     "webp",
     "avif",
-    "txt",
     "xml",
     "webmanifest",
     "woff",
@@ -71,6 +70,13 @@ fn root_static(p: &str) -> bool {
 }
 
 pub fn is_public_path(pathname: &str) -> bool {
+    // `/_next/../x` : un préfixe public ne couvre jamais une remontée de dossier.
+    if pathname
+        .split('/')
+        .any(|s| s == ".." || s == "." || s.contains('\\'))
+    {
+        return false;
+    }
     let p = normalize(pathname);
     PUBLIC_EXACT.contains(&p) || PUBLIC_PREFIXES.iter().any(|x| p.starts_with(x)) || root_static(p)
 }
@@ -346,6 +352,11 @@ mod tests {
             "/a/b.png",
             "/.png",
             "/api/healthz",
+            "/robots.txt",
+            "/index.txt",
+            "/_next/../matchs",
+            "/_next/static/../../api/matches",
+            "/logos/..\\x",
         ] {
             assert!(!is_public_path(p), "{p}");
         }

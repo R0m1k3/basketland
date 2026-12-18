@@ -352,7 +352,8 @@ pub async fn serve(st: &AppState, root: &Path, req: Request) -> Response {
             }
         }
     };
-    let decision = decide_access(&raw_path, &search, session.is_some(), has_users);
+    // S3 : la décision porte sur le chemin décodé, celui que `resolve` servira.
+    let decision = decide_access(&path, &search, session.is_some(), has_users);
     let mut res = match decision {
         Access::Unauthorized => error(StatusCode::UNAUTHORIZED, "non connecté"),
         Access::Redirect(loc) => {

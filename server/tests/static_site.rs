@@ -487,3 +487,42 @@ fn precompression_d_un_dossier() {
     );
     assert!(!root.join("_next/static/a.js.br.br").exists());
 }
+
+/// S3 : la décision d'accès porte sur le chemin décodé. `/matchs%2Fx.png` se lisait
+/// comme un fichier statique de la racine (public) alors que le serveur servait
+/// `matchs/x.png` ; les fichiers `.txt` (charges RSC des pages) ne sont plus publics.
+#[tokio::test]
+async fn acces_decide_sur_le_chemin_decode() {
+    let t = setup(true);
+    for uri in [
+        "/matchs%2Fx.png",
+        "/matchs%2fx.png",
+        "/%6datchs.txt",
+        "/matchs.txt",
+        "/matchs.txt?_rsc=1",
+        "/index.txt",
+        "/robots.txt",
+        "/matchs%2F401909880.txt",
+        "/api%2Fmatches",
+        "/%5Fnext%2Fstatic%2Fchunks%2Fapp.js/../../../matchs",
+    ] {
+        let r = get(&t, uri, None).await;
+        assert!(
+            r.status == StatusCode::UNAUTHORIZED
+                || (r.status == StatusCode::TEMPORARY_REDIRECT
+                    && location(&r).starts_with("/login")),
+            "{uri} : {} {:?}",
+            r.status,
+            r.headers.get(header::LOCATION)
+        );
+    }
+    // Les vrais fichiers publics restent publics, encodés ou non.
+    for uri in [
+        "/favicon.ico",
+        "/%66avicon.ico",
+        "/_next/static/chunks/app.js",
+        "/login",
+    ] {
+        assert_eq!(get(&t, uri, None).await.status, StatusCode::OK, "{uri}");
+    }
+}
