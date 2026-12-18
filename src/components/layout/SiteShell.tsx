@@ -46,7 +46,7 @@ export default function SiteShell({ children }: { children: React.ReactNode }) {
       <header className="sticky top-0 z-50 border-b border-ink-700/70 bg-ink-950/85 backdrop-blur-xl">
         <div className="mx-auto flex h-16 max-w-7xl items-center gap-4 px-4 sm:gap-8">
           {session ? (
-            <Link href="/" className="shrink-0" aria-label="BasketLand, accueil">
+            <Link prefetch={false} href="/" className="shrink-0" aria-label="BasketLand, accueil">
               <Logo />
             </Link>
           ) : (

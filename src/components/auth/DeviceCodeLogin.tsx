@@ -77,7 +77,7 @@ export default function DeviceCodeLogin({ next }: { next: string }) {
         <li>2. Saisissez ce code, puis validez :</li>
       </ol>
       <p
-        className="rounded-2xl bg-ink-800 py-5 text-center font-display text-5xl font-extrabold tracking-[0.12em] text-flame-hot"
+        className="rounded-2xl bg-ink-800 py-5 text-center font-display text-5xl font-bold tracking-[0.12em] text-flame-hot"
         data-testid="device-code"
       >
         {started ? started.user_code : '····-····'}

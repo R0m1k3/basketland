@@ -54,6 +54,9 @@ async fn pages_comme_node() {
     for s in fx["schema"].as_array().unwrap() {
         c.execute_batch(s.as_str().unwrap()).unwrap();
     }
+    // Colonne ajoutée depuis Node par `schema::migrate` (nom de l'appareil, S9).
+    c.execute_batch("ALTER TABLE sessions ADD COLUMN label TEXT")
+        .unwrap();
     for s in fx["inserts"].as_array().unwrap() {
         c.execute(s.as_str().unwrap(), []).unwrap();
     }
@@ -100,6 +103,8 @@ async fn pages_comme_node() {
             "home" => ok(pages::home(&c, &ctx).unwrap()),
             "matchs" => ok(pages::matchs(&c, &ctx, param("team"), param("d")).unwrap()),
             "match" => paged(pages::match_page(&c, &ctx, param("id").unwrap()).unwrap()),
+            // Actions de jeu à part (V6) : `plays` d'avant, à l'ouverture de l'onglet.
+            "match_actions" => paged(pages::match_actions(&c, param("id").unwrap()).unwrap()),
             "equipes" => ok(pages::equipes(&c, &ctx).unwrap()),
             "equipe" => paged(pages::equipe(&c, &ctx, param("abbr").unwrap()).unwrap()),
             "classement" => {

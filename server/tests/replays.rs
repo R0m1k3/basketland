@@ -305,6 +305,7 @@ fn analyseurs_comme_node() {
                     away_name: m["away_name"].as_str().unwrap().into(),
                     date_utc: m["date_utc"].as_str().unwrap().into(),
                     season: 2026.0,
+                    ..Default::default()
                 };
                 result(bv::match_listing_entry(&entries, &rm), |e| {
                     e.map_or(Value::Null, |e| e.to_json())
@@ -353,7 +354,14 @@ fn the_match() -> ReplayMatch {
         away_name: "Los Angeles Lakers".into(),
         date_utc: "2026-10-29T02:30:00Z".into(),
         season: 2026.0,
+        ..Default::default()
     }
+}
+
+/// Liste de la saison sans le replay cherché (un autre match seulement) :
+/// une liste vide serait une erreur (garde-fou du scraping).
+fn other_listing() -> String {
+    listing_page(&[link("boston-celtics", "miami-heat", "2026-10-01")], 1)
 }
 
 async fn replay_harness() -> H {
@@ -446,6 +454,8 @@ async fn iframes_secondaires_en_dernier_recours() {
         (r.ok_id.as_deref(), r.kind, r.available),
         (Some("444444"), Some("hls"), true)
     );
+    // Iframe secondaire : peut-être un autre match, retenu en repli seulement.
+    assert!(r.provisional);
 }
 
 #[tokio::test]
@@ -515,7 +525,11 @@ async fn page_sans_bloc_server_avec_iframe_direct() {
 #[tokio::test]
 async fn replay_non_liste() {
     let h = harness().await;
-    h.f.page(LISTING_URL, "<p>vide</p>");
+    // La liste a des replays, mais pas celui de ce match.
+    h.f.page(
+        LISTING_URL,
+        listing_page(&[link("boston-celtics", "miami-heat", "2026-10-28")], 1),
+    );
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
     assert_eq!(
         r.to_json(),
@@ -760,7 +774,16 @@ CREATE TABLE matches (
   away_abbr TEXT NOT NULL, away_name TEXT NOT NULL, home_score INTEGER, away_score INTEGER, status TEXT NOT NULL,
   status_detail TEXT DEFAULT '', period INTEGER DEFAULT 0, clock_display TEXT DEFAULT '', venue TEXT DEFAULT '',
   broadcast TEXT DEFAULT '', slug TEXT, video_ok_id TEXT, video_duration INTEGER, video_available INTEGER DEFAULT 0,
-  video_checked_at TEXT, stats_synced_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, video_kind TEXT);
+  video_checked_at TEXT, stats_synced_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, video_kind TEXT,
+  video_provisional INTEGER NOT NULL DEFAULT 0, stats_attempts INTEGER NOT NULL DEFAULT 0, stats_next_at TEXT);
+CREATE UNIQUE INDEX idx_matches_video_ok_id ON matches(video_ok_id) WHERE video_ok_id IS NOT NULL AND video_ok_id <> '';
+CREATE TABLE kv_cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE commentary_cues (match_id INTEGER NOT NULL, seq INTEGER NOT NULL, start_ts REAL NOT NULL, end_ts REAL NOT NULL,
+  text_en TEXT NOT NULL, text_fr TEXT NOT NULL, untranslated INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (match_id, seq));
+CREATE TABLE commentary_tracks (match_id INTEGER PRIMARY KEY, ok_id TEXT NOT NULL, transcribe_model TEXT NOT NULL,
+  translate_model TEXT NOT NULL, cues INTEGER NOT NULL DEFAULT 0, untranslated INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE TABLE commentary_chunks (match_id INTEGER NOT NULL, idx INTEGER NOT NULL, keep_from REAL NOT NULL, keep_to REAL NOT NULL,
+  PRIMARY KEY (match_id, idx));
 CREATE TABLE plays (match_id INTEGER NOT NULL, seq INTEGER NOT NULL, period INTEGER NOT NULL,
   clock_display TEXT NOT NULL, clock_sec INTEGER NOT NULL, wallclock TEXT NOT NULL, event_type TEXT NOT NULL, text_en TEXT NOT NULL,
   actor TEXT DEFAULT '', team_abbr TEXT DEFAULT '', home_score INTEGER, away_score INTEGER, scoring INTEGER DEFAULT 0,
@@ -775,7 +798,7 @@ CREATE TABLE audio_profiles (match_id INTEGER PRIMARY KEY, ok_id TEXT NOT NULL, 
   rms_db_json TEXT NOT NULL, cuts_json TEXT NOT NULL DEFAULT '[]', analyzed_at TEXT NOT NULL);
 CREATE TABLE ingest_log (id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, ok INTEGER DEFAULT 0, detail TEXT DEFAULT '');
 CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL DEFAULT 'x', last_login_at TEXT);
-CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, label TEXT);
 ";
 
 struct Base {
@@ -826,7 +849,7 @@ fn base() -> Base {
     )
     .unwrap();
     c.execute(
-        "INSERT INTO sessions VALUES (?1, 1, 'x', ?2)",
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, 1, 'x', ?2)",
         [
             auth::hash_token("jeton-valide"),
             iso(Utc::now() + Days::days(30)),
@@ -1165,7 +1188,7 @@ async fn replay_garde_fous() {
         (s, v),
         (
             StatusCode::BAD_REQUEST,
-            json!({ "error": "action invalide (attendu : 'check')" })
+            json!({ "error": "action invalide (attendu : 'check' ou 'dissociate')" })
         )
     );
     for body in ["null", "[1]", "\"check\""] {
@@ -1247,7 +1270,7 @@ async fn replay_trouve_enregistre_et_traduction_en_file() {
     publish(&r, hls(8033));
     // Cache des listes chaud, 1re page lue il y a plus d'une minute : la
     // recherche à la demande la relit (`fresh`).
-    r.h.f.page(LISTING_URL, "<p>pas encore</p>");
+    r.h.f.page(LISTING_URL, other_listing());
     r.h.bv
         .fetch_season_listing(2026.0, "2000-01-01", 15.0, false)
         .await
@@ -1294,7 +1317,7 @@ async fn replay_trouve_en_mp4_version_provisoire() {
 #[tokio::test]
 async fn replay_pas_encore_publie() {
     let r = route_harness(20_000).await;
-    r.h.f.page(LISTING_URL, "<p>vide</p>");
+    r.h.f.page(LISTING_URL, other_listing());
     let (s, _, d) = r.check().await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(d["checked"], true);
@@ -1332,7 +1355,7 @@ async fn replay_mp4_revérifie_passe_en_hls() {
 async fn replay_echec_ne_retrograde_pas_un_mp4() {
     let r = route_harness(20_000).await;
     set_mp4(&r.b, ID, "777777", 8033);
-    r.h.f.page(LISTING_URL, "<p>vide</p>");
+    r.h.f.page(LISTING_URL, other_listing());
     let (_, _, d) = r.check().await;
     assert_eq!(d["video"]["available"], true);
     assert_eq!(d["video"]["kind"], "mp4");
@@ -1346,7 +1369,7 @@ async fn replay_echec_ne_retrograde_pas_un_mp4() {
 #[tokio::test]
 async fn replay_deuxieme_demande_429() {
     let r = route_harness(20_000).await;
-    r.h.f.page(LISTING_URL, "<p>vide</p>");
+    r.h.f.page(LISTING_URL, other_listing());
     assert_eq!(r.check().await.0, StatusCode::OK);
     let (s, h, d) = r.check().await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
@@ -1383,7 +1406,7 @@ async fn replay_derniere_recherche_il_y_a_plus_de_2_min() {
         "UPDATE matches SET video_checked_at = ?2 WHERE id = ?1",
         rusqlite::params![ID, iso(Utc::now() - Days::minutes(3))],
     );
-    r.h.f.page(LISTING_URL, "<p>vide</p>");
+    r.h.f.page(LISTING_URL, other_listing());
     assert_eq!(r.check().await.0, StatusCode::OK);
     assert_eq!(r.h.f.count(LISTING_URL), 1);
 }
@@ -1392,7 +1415,7 @@ async fn replay_derniere_recherche_il_y_a_plus_de_2_min() {
 async fn replay_delai_propre_a_chaque_match() {
     let r = route_harness(20_000).await;
     insert_match(&r.b, ID + 1, Utc::now() - Days::days(1));
-    r.h.f.page(LISTING_URL, "<p>vide</p>");
+    r.h.f.page(LISTING_URL, other_listing());
     assert_eq!(r.check().await.0, StatusCode::OK);
     let (s, _, _) = r
         .post_with(&(ID + 1).to_string(), r#"{"action":"check"}"#, &[])
@@ -1481,4 +1504,385 @@ async fn chemins_internes_de_node_jamais_relayes() {
         let (s, _, _) = r.send(req).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{p}");
     }
+}
+
+// ------------------------------------------------------------------ lot E : données justes
+
+/// Lien de liste sans date lisible (mois inconnu) : `date` absente.
+fn undated_link() -> String {
+    r#"<a href="https://basketball-video.com/los-angeles-lakers-vs-la-clippers-nba-full-game-replay-sometime-1-2026">Watch</a>"#.into()
+}
+
+/// B1 : même affiche à J et J+1, liste avec l'entrée de J et une entrée sans
+/// date. Attendu : J reçoit sa vidéo, J+1 aucune (ni celle de J, ni celle de
+/// l'entrée sans date) ; une vidéo ne peut pas être associée à deux matchs.
+#[tokio::test]
+async fn b1_meme_affiche_j_et_j1_jamais_la_meme_video() {
+    let _job = job_lock().await;
+    let h = harness().await;
+    let b = base();
+    let d = Utc::now() - Days::days(3);
+    insert_match(&b, 401, d);
+    insert_match(&b, 402, d + Days::days(1));
+    let us = bv::us_date_key(&iso(d)).unwrap();
+    let j = link("los-angeles-lakers", "la-clippers", &us);
+    h.f.page(LISTING_URL, listing_page(&[j.clone(), undated_link()], 1));
+    let entry = j.split('"').nth(1).unwrap().to_string();
+    h.f.page(&entry, target_page(&["111111"]));
+    h.f.embed("111111", hls(8033));
+    let undated = undated_link().split('"').nth(1).unwrap().to_string();
+    h.f.page(&undated, target_page(&["999999"]));
+    h.f.embed("999999", hls(8033));
+
+    let (r, _) = Replays::new(h.bv.clone()).sync_videos(&b.db, 20).await;
+    assert!(r.ok, "{}", r.detail);
+    assert_eq!(b.video(401)["ok_id"], "111111");
+    assert_eq!(b.video(402)["ok_id"], Value::Null);
+    assert_eq!(b.video(402)["available"], 0);
+    assert!(!h.f.fetched().iter().any(|u| u.contains("999999")));
+
+    // L'index unique refuse un doublon.
+    let e = b
+        .conn()
+        .execute(
+            "UPDATE matches SET video_ok_id = '111111' WHERE id = 402",
+            [],
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("UNIQUE"), "{e}");
+
+    // Le replay de J+1 publié : il a le sien.
+    let j1 = link(
+        "los-angeles-lakers",
+        "la-clippers",
+        &bv::us_date_key(&iso(d + Days::days(1))).unwrap(),
+    );
+    h.f.page(
+        LISTING_URL,
+        listing_page(&[j1.clone(), j, undated_link()], 1),
+    );
+    h.f.page(j1.split('"').nth(1).unwrap(), target_page(&["222222"]));
+    h.f.embed("222222", hls(8033));
+    h.bv.clear_listing_cache();
+    b.exec(
+        "UPDATE matches SET video_checked_at = NULL WHERE id = 402",
+        [],
+    );
+    Replays::new(h.bv.clone()).sync_videos(&b.db, 20).await;
+    assert_eq!(b.video(402)["ok_id"], "222222");
+    assert_eq!(b.video(401)["ok_id"], "111111");
+}
+
+/// B1 : sans autre match de la même affiche à ±3 jours, J±1 reste accepté
+/// (replay publié sous la date du lendemain).
+#[test]
+fn b1_tolerance_j1_seulement_sans_voisin() {
+    let e = |d: &str| ListingEntry {
+        url: format!("u-{d}"),
+        slug: format!("s-{d}"),
+        away_slug: "los-angeles-lakers".into(),
+        home_slug: "la-clippers".into(),
+        date: Some(d.into()),
+    };
+    let mut m = ReplayMatch {
+        home_name: "LA Clippers".into(),
+        away_name: "Los Angeles Lakers".into(),
+        date_utc: "2026-10-29T02:30:00Z".into(), // 28 octobre, heure de New York
+        season: 2026.0,
+        ..Default::default()
+    };
+    let entries = [e("2026-10-29")];
+    assert_eq!(
+        bv::match_listing_entry(&entries, &m)
+            .unwrap()
+            .map(|x| x.url),
+        Some("u-2026-10-29".into())
+    );
+    m.other_dates_utc = vec!["2026-10-30T02:30:00Z".into()];
+    assert_eq!(bv::match_listing_entry(&entries, &m).unwrap(), None);
+    // Même jour : toujours accepté.
+    let same = [e("2026-10-28"), e("2026-10-29")];
+    assert_eq!(
+        bv::match_listing_entry(&same, &m).unwrap().map(|x| x.url),
+        Some("u-2026-10-28".into())
+    );
+}
+
+/// B2 : Server #1 en panne, la page du match embarque l'iframe d'un autre
+/// match. Le replay retenu est provisoire et réexaminé : dès que le
+/// Server #1 répond, sa vidéo le remplace.
+#[tokio::test]
+async fn b2_repli_provisoire_jamais_fige() {
+    let _job = job_lock().await;
+    let h = harness().await;
+    let b = base();
+    let d = Utc::now() - Days::days(1);
+    insert_match(&b, 401, d);
+    let entry = list_match(&h, d);
+    // Server #1 : page absente (panne) ; iframe d'un autre match sur la page.
+    h.f.page(
+        &entry,
+        format!(
+            "{}\n{}",
+            match_page(&["https://s1.example/a"]),
+            target_page(&["999999"])
+        ),
+    );
+    h.f.embed("999999", hls(8033));
+    let replays = Replays::new(h.bv.clone());
+    replays.sync_videos(&b.db, 20).await;
+    assert_eq!(b.video(401)["ok_id"], "999999");
+    let provisional: i64 = b
+        .conn()
+        .query_row(
+            "SELECT video_provisional FROM matches WHERE id = 401",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(provisional, 1);
+
+    // Le Server #1 revient ; vérification suivante du job (2 h plus tard).
+    h.f.page("https://s1.example/a", target_page(&["111111"]));
+    h.f.embed("111111", hls(8033));
+    b.exec(
+        "UPDATE matches SET video_checked_at = '2000-01-01T00:00:00.000Z' WHERE id = 401",
+        [],
+    );
+    let (r, changed) = replays.sync_videos(&b.db, 20).await;
+    assert_eq!(r.detail, "LAL@LAC: ok.ru/111111 hls (8033s)");
+    assert_eq!(changed, 1);
+    assert_eq!(b.video(401)["ok_id"], "111111");
+    let provisional: i64 = b
+        .conn()
+        .query_row(
+            "SELECT video_provisional FROM matches WHERE id = 401",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(provisional, 0);
+    // Replay sûr : plus réexaminé.
+    b.exec(
+        "UPDATE matches SET video_checked_at = '2000-01-01T00:00:00.000Z' WHERE id = 401",
+        [],
+    );
+    let (r, _) = replays.sync_videos(&b.db, 20).await;
+    assert_eq!(r.detail, "rien à faire");
+}
+
+/// Garde-fou du scraping : une page de liste sans aucune entrée (HTML du
+/// site modifié) est une erreur journalisée, pas « pas de replay ».
+#[tokio::test]
+async fn liste_vide_erreur_journalisee() {
+    let _job = job_lock().await;
+    let h = harness().await;
+    let b = base();
+    insert_match(&b, 401, Utc::now() - Days::days(1));
+    h.f.page(LISTING_URL, "<div class=\"nouveau-site\">bientôt</div>");
+    let (r, _) = Replays::new(h.bv.clone()).sync_videos(&b.db, 20).await;
+    assert_eq!(
+        r.detail,
+        "401: page de liste sans aucun replay (https://basketball-video.com/2026-27) : HTML du site modifié ?"
+    );
+    let detail: String = b
+        .conn()
+        .query_row(
+            "SELECT detail FROM ingest_log ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(detail.contains("page de liste sans aucun replay"));
+    assert_eq!(b.video(401)["available"], 0);
+}
+
+fn count(b: &Base, sql: &str) -> i64 {
+    b.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+/// Données liées à la vidéo d'un match (B3) : ancres de chaque méthode,
+/// réglages, profil audio, piste de traduction.
+fn link_data(b: &Base, id: i64, ok_id: &str) {
+    for (p, m) in [(1, "manual"), (2, "ocr"), (3, "audio")] {
+        b.exec(
+            "INSERT INTO sync_anchors (match_id, period, clock_sec, video_ts, method) VALUES (?1, ?2, 600, 100, ?3)",
+            rusqlite::params![id, p, m],
+        );
+    }
+    b.exec(
+        "INSERT INTO sync_settings (match_id, global_offset, quarter_offsets_json, updated_at) VALUES (?1, 3, '{}', 'x')",
+        [id],
+    );
+    b.exec(
+        "INSERT INTO audio_profiles (match_id, ok_id, rms_db_json, analyzed_at) VALUES (?1, ?2, '[]', 'x')",
+        rusqlite::params![id, ok_id],
+    );
+    b.exec(
+        "INSERT INTO commentary_tracks (match_id, ok_id, transcribe_model, translate_model, created_at) VALUES (?1, ?2, 'w', 't', 'x')",
+        rusqlite::params![id, ok_id],
+    );
+    b.exec(
+        "INSERT INTO commentary_cues (match_id, seq, start_ts, end_ts, text_en, text_fr) VALUES (?1, 1, 0, 1, 'a', 'b')",
+        [id],
+    );
+    b.exec(
+        "INSERT INTO commentary_chunks (match_id, idx, keep_from, keep_to) VALUES (?1, 0, 0, 1)",
+        [id],
+    );
+}
+
+fn linked_rows(b: &Base, id: i64) -> i64 {
+    [
+        "sync_anchors",
+        "sync_settings",
+        "audio_profiles",
+        "commentary_tracks",
+        "commentary_cues",
+        "commentary_chunks",
+    ]
+    .iter()
+    .map(|t| {
+        count(
+            b,
+            &format!("SELECT COUNT(*) FROM {t} WHERE match_id = {id}"),
+        )
+    })
+    .sum()
+}
+
+/// B3 : le replay change d'`ok_id` : plus aucune ancre ni piste liée à l'ancien.
+#[tokio::test]
+async fn b3_changement_de_video_purge_les_donnees_liees() {
+    let _job = job_lock().await;
+    let h = harness().await;
+    let b = base();
+    let d = Utc::now() - Days::days(1);
+    insert_match(&b, 401, d);
+    set_mp4(&b, 401, "111111", 6016);
+    link_data(&b, 401, "111111");
+    // Passage MP4 → HLS sur la même vidéo : rien n'est effacé.
+    let entry = list_match(&h, d);
+    h.f.page(&entry, target_page(&["111111"]));
+    h.f.embed("111111", hls(6016));
+    let replays = Replays::new(h.bv.clone());
+    replays.sync_videos(&b.db, 20).await;
+    assert_eq!(b.video(401)["kind"], "hls");
+    assert_eq!(linked_rows(&b, 401), 8);
+
+    // Autre vidéo : tout ce qui dépendait de l'ancienne disparaît.
+    set_mp4(&b, 401, "111111", 6016);
+    h.f.page(&entry, target_page(&["222222"]));
+    h.f.embed("222222", hls(8033));
+    replays.sync_videos(&b.db, 20).await;
+    assert_eq!(b.video(401)["ok_id"], "222222");
+    assert_eq!(linked_rows(&b, 401), 0);
+}
+
+/// B1b : « dissocier » est réservé aux administrateurs, retire le replay,
+/// efface les données liées, ne repropose plus cette vidéo et relance la
+/// recherche.
+#[tokio::test]
+async fn b1b_dissocier_et_relancer_la_recherche() {
+    let r = route_harness(20_000).await;
+    publish(&r, hls(8033));
+    r.b.exec(
+        "INSERT INTO users (id, username, role, password_hash) VALUES (2, 'lea', 'user', 'x')",
+        [],
+    );
+    r.b.exec(
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, 2, 'x', ?2)",
+        [
+            auth::hash_token("jeton-user"),
+            iso(Utc::now() + Days::days(30)),
+        ],
+    );
+    let (s, _, _) = r.check().await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r.b.video(ID)["ok_id"], "777777");
+    link_data(&r.b, ID, "777777");
+    let body = r#"{"action":"dissociate"}"#;
+
+    let (s, _, v) = r
+        .post_with(
+            &ID.to_string(),
+            body,
+            &[("cookie", "bl_session=jeton-user")],
+        )
+        .await;
+    assert_eq!(
+        (s, v),
+        (
+            StatusCode::FORBIDDEN,
+            json!({ "error": "réservé aux administrateurs" })
+        )
+    );
+    assert_eq!(r.b.video(ID)["ok_id"], "777777");
+
+    let (s, _, v) = r.post_with(&ID.to_string(), body, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["dissociated"], "777777");
+    assert_eq!(v["checked"], true);
+    assert_eq!(v["video"]["available"], false);
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Replay ok.ru/777777 dissocié. "),
+        "{v}"
+    );
+    // Seule vidéo de la page : refusée, le match reste en recherche.
+    let video = r.b.video(ID);
+    assert_eq!(
+        (video["ok_id"].clone(), video["available"].clone()),
+        (Value::Null, json!(0))
+    );
+    assert_eq!(linked_rows(&r.b, ID), 0);
+
+    // Plus rien à dissocier.
+    let (s, _, v) = r.post_with(&ID.to_string(), body, &[]).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(v["message"], "Aucun replay associé à ce match.");
+}
+
+/// B1b : une vidéo ok.ru supprimée (échecs de résolution répétés et
+/// espacés) repasse en recherche, et n'est plus proposée pour ce match.
+#[tokio::test]
+async fn b1b_video_supprimee_repasse_en_recherche() {
+    let _job = job_lock().await;
+    let h = harness().await;
+    let b = base();
+    let d = Utc::now() - Days::days(1);
+    insert_match(&b, 401, d);
+    b.exec(
+        "UPDATE matches SET slug = 's', video_ok_id = '777777', video_duration = 8033, video_available = 1, video_kind = 'hls', video_checked_at = ?1 WHERE id = 401",
+        [iso(Utc::now())],
+    );
+    let note = |t: f64| {
+        b.db.with(|c| replay::note_deleted_video(c, "777777", t))
+            .unwrap()
+    };
+    let t0 = 1_800_000_000_000.0;
+    assert!(note(t0).is_empty());
+    // Rafale du lecteur : ne compte pas.
+    assert!(note(t0 + 60_000.0).is_empty());
+    assert!(note(t0 + 6.0 * 60_000.0).is_empty());
+    assert_eq!(b.video(401)["available"], 1);
+    assert_eq!(note(t0 + 12.0 * 60_000.0), vec![401]);
+    let v = b.video(401);
+    assert_eq!(
+        (
+            v["available"].clone(),
+            v["ok_id"].clone(),
+            v["checked"].clone()
+        ),
+        (json!(0), Value::Null, json!(false))
+    );
+    // Le job vidéo le reprend, sans reproposer la vidéo supprimée.
+    let entry = list_match(&h, d);
+    h.f.page(&entry, target_page(&["777777"]));
+    h.f.embed("777777", hls(8033));
+    let (r, _) = Replays::new(h.bv.clone()).sync_videos(&b.db, 20).await;
+    assert_eq!(r.detail, "LAL@LAC: iframe ok.ru introuvable");
+    assert_eq!(b.video(401)["ok_id"], Value::Null);
 }

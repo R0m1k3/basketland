@@ -116,6 +116,8 @@ pub fn fresh_db(dir: &Path) -> Db {
     for sql in fixture()["schema"].as_array().unwrap() {
         c.execute_batch(sql.as_str().unwrap()).unwrap();
     }
+    // Colonnes ajoutées depuis Node (replay de repli, essais des stats…).
+    basketland_server::schema::migrate(&c).unwrap();
     Db::new(path)
 }
 
@@ -157,6 +159,7 @@ pub fn insert_match(db: &Db, id: i64, duration: Option<f64>) {
                 duration,
                 available: true,
                 kind: None,
+                provisional: false,
             },
         )
     })
@@ -458,7 +461,7 @@ pub fn rows(db: &Db, sql: &str) -> Vec<Value> {
     let sql = sql.to_string();
     db.with(move |c| {
         let mut st = c.prepare(&sql)?;
-        let names: Vec<String> = st.column_names().into_iter().map(str::to_string).collect();
+        let names: Vec<String> = st.column_names().map(str::to_string).collect();
         let out = st
             .query_map([], |r| {
                 let mut m = serde_json::Map::new();

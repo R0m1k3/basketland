@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import type { Activity, ActivityMatch, ActivityTask } from '@/lib/activity';
 import { isNbaTeam, teamInfo, teamLogoUrl } from '@/lib/teams';
 import TeamLogo from '@/components/ui/TeamLogo';
+import { apiFetch } from '@/lib/apiFetch';
 
 /** Rafraîchissement du panneau (onglet visible seulement). */
 const POLL_MS = 10_000;
@@ -61,6 +62,7 @@ function TaskRow({ task, watching }: { task: ActivityTask; watching: boolean }) 
   const pct = task.pct === null ? null : Math.max(0, Math.min(100, task.pct));
   return (
     <Link
+      prefetch={false}
       href={`/matchs/${task.match.id}`}
       className="group grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 px-4 py-3 transition-colors hover:bg-ink-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-flame"
     >
@@ -132,8 +134,7 @@ export default function ActivityPanel({ initial, idleText }: { initial: Activity
     const load = () => {
       ctrl?.abort();
       const c = (ctrl = new AbortController());
-      fetch('/api/activity', { cache: 'no-store', signal: c.signal })
-        .then((r) => (r.ok ? (r.json() as Promise<Activity>) : null))
+      apiFetch<Activity>('/api/activity', { signal: c.signal })
         .then((d) => {
           if (d && !c.signal.aborted && Array.isArray(d.tasks) && Array.isArray(d.queued)) setData(d);
         })
@@ -213,6 +214,7 @@ export default function ActivityPanel({ initial, idleText }: { initial: Activity
           <span className="mr-1 text-xs text-paper-faint">En attente</span>
           {shown.map(({ match, kinds }) => (
             <Link
+              prefetch={false}
               key={match.id}
               href={`/matchs/${match.id}`}
               title={`${matchTitle(match)} : ${kinds.map((k) => KIND_LABEL[k].toLowerCase()).join(' puis ')}`}

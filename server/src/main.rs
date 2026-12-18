@@ -51,6 +51,10 @@ async fn main() {
     if args.get(1).map(String::as_str) == Some("bench") {
         std::process::exit(basketland_server::bench::run(&args[2..]).await);
     }
+    // Variantes .br/.gz de l'interface (build de l'image) : `basketland-server precompress <dossier>`.
+    if args.get(1).map(String::as_str) == Some("precompress") {
+        std::process::exit(basketland_server::precompress::run(&args[2..]));
+    }
     // Contrôle de santé de l'image (HEALTHCHECK) : `basketland-server health`.
     if args.get(1).map(String::as_str) == Some("health") {
         std::process::exit(health_check());
@@ -167,7 +171,11 @@ async fn main() {
             basketland_server::settings::apply_settings(&s);
         }
     });
-    let server = axum::serve(listener, app(st));
+    // Adresse de la socket : base de l'adresse du client (`client.rs`).
+    let server = axum::serve(
+        listener,
+        app(st).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    );
 
     let code = tokio::select! {
         r = server => {

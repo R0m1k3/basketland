@@ -81,6 +81,7 @@ export default function GameRow({
     >
       <div className="team-stripe absolute inset-x-0 top-0 h-[2px] opacity-50 transition-opacity group-hover:opacity-100" />
       <Link
+        prefetch={false}
         href={`/matchs/${game.id}`}
         aria-label={gameLabel(game)}
         className="absolute inset-0 z-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-flame"

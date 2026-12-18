@@ -214,17 +214,34 @@ impl Replays {
     async fn run_replay_search(&self, db: &Db, m: &MatchRow, fresh: bool) -> ReplaySearchResult {
         let was_available = m.video_available && nonempty(&m.video_ok_id);
         let id = m.id;
+        let was_provisional = m.video_provisional;
         let res: Result<ReplaySearchResult, String> = async {
+            let row = m.clone();
+            let (other_dates_utc, (mut excluded_ok_ids, provisional_ok_ids), rejected) = db
+                .run(move |c| {
+                    Ok((
+                        idb::same_pair_dates(c, &row)?,
+                        idb::taken_ok_ids(c, row.id)?,
+                        idb::rejected_ok_ids(c, row.id)?,
+                    ))
+                })
+                .await?;
+            excluded_ok_ids.extend(rejected);
             let rm = ReplayMatch {
                 home_name: m.home_name.clone(),
                 away_name: m.away_name.clone(),
                 date_utc: m.date_utc.clone(),
                 season: sql_num(&m.season),
+                other_dates_utc,
+                excluded_ok_ids,
+                provisional_ok_ids,
             };
             let r = self.0.bv.find_replay(&rm, fresh).await?;
             // Un replay déjà trouvé n'est jamais rétrogradé par une recherche
-            // qui échoue (page ou embed momentanément illisible).
-            let keeps_found = !was_available || r.available;
+            // qui échoue (page ou embed momentanément illisible), ni remplacé
+            // par un candidat de repli s'il était sûr.
+            let keeps_found = !was_available
+                || (r.available && (!r.provisional || was_provisional || r.ok_id == m.video_ok_id));
             let upd =
                 (keeps_found && (nonempty(&r.ok_id) || nonempty(&r.slug))).then(|| VideoUpdate {
                     slug: r.slug.clone(),
@@ -232,6 +249,7 @@ impl Replays {
                     duration: r.duration,
                     available: r.available,
                     kind: r.kind,
+                    provisional: r.provisional,
                 });
             db.run(move |c| match &upd {
                 Some(u) => idb::set_video(c, id, u),
@@ -257,7 +275,8 @@ impl Replays {
             let same_video = was_available
                 && r.ok_id == m.video_ok_id
                 && same_duration(r.duration, &m.video_duration);
-            if r.available && !same_video {
+            let applied = keeps_found && r.available;
+            if applied && !same_video {
                 db.run(move |c| ingest::regenerate_subtitles(c, id, None))
                     .await??;
             }
@@ -266,7 +285,7 @@ impl Replays {
             } else {
                 "hls"
             };
-            let changed = r.available && (!same_video || r.kind.unwrap_or("hls") != prev_kind);
+            let changed = applied && (!same_video || r.kind.unwrap_or("hls") != prev_kind);
             Ok(ReplaySearchResult {
                 available: was_available || r.available,
                 lookup: Some(r),
@@ -411,6 +430,104 @@ impl Replays {
             200,
             json!({ "video": video, "checked": true, "message": message }),
         ))
+    }
+}
+
+/// Échecs « vidéo supprimée » (ok.ru) avant de rouvrir la recherche d'un replay.
+pub const DELETED_FAILS_TO_REOPEN: i64 = 3;
+/// Deux échecs comptés sont espacés d'au moins 5 min (un lecteur qui
+/// réessaie en rafale ne compte qu'une fois).
+pub const DELETED_FAIL_SPACING_MS: f64 = 5.0 * MIN;
+
+/// Note un échec de résolution d'une vidéo supprimée d'ok.ru (`now` : ms
+/// epoch). Au [`DELETED_FAILS_TO_REOPEN`]e échec compté, les matchs qui
+/// l'utilisent repassent en recherche, cette vidéo refusée pour eux. Rend
+/// les matchs rouverts.
+pub fn note_deleted_video(
+    c: &rusqlite::Connection,
+    ok_id: &str,
+    now: f64,
+) -> rusqlite::Result<Vec<i64>> {
+    let key = format!("okru-deleted:{ok_id}");
+    let prev: Option<String> = c
+        .query_row("SELECT value FROM kv_cache WHERE key = ?1", [&key], |r| {
+            r.get(0)
+        })
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })?;
+    let prev: Value = prev
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    let (n, at) = (
+        prev["n"].as_i64().unwrap_or(0),
+        prev["at"].as_f64().unwrap_or(f64::NEG_INFINITY),
+    );
+    if now - at < DELETED_FAIL_SPACING_MS {
+        return Ok(Vec::new());
+    }
+    let n = n + 1;
+    if n < DELETED_FAILS_TO_REOPEN {
+        c.execute(
+            "INSERT OR REPLACE INTO kv_cache (key, value, updated_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![key, json!({ "n": n, "at": now }).to_string(), iso_ms(now)],
+        )?;
+        return Ok(Vec::new());
+    }
+    crate::ingest_db::tx(c, || {
+        let ids: Vec<i64> = {
+            let mut st = c.prepare("SELECT id FROM matches WHERE video_ok_id = ?1")?;
+            let rows = st.query_map([ok_id], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for id in &ids {
+            idb::dissociate_video(c, *id, true)?;
+        }
+        c.execute("DELETE FROM kv_cache WHERE key = ?1", [&key])?;
+        Ok(ids)
+    })
+}
+
+impl Replays {
+    /// Action admin « dissocier » : retire le replay du match (cette vidéo
+    /// refusée pour lui ensuite), efface les données liées et relance tout
+    /// de suite la recherche (contrat de [`Self::request_replay_check`],
+    /// sans le délai de 2 min). 409 : aucun replay, ou recherche en cours.
+    pub async fn dissociate(
+        &self,
+        db: &Db,
+        on_found: impl FnOnce(i64) + Send + 'static,
+        m: MatchRow,
+    ) -> Result<(u16, Value), String> {
+        let id = m.id;
+        let current = to_dto(&m)["video"].clone();
+        if self.in_progress(id) {
+            return Ok((
+                409,
+                json!({ "video": current, "checked": false, "message": "Recherche du replay en cours : réessayez dans un instant." }),
+            ));
+        }
+        if !nonempty(&m.video_ok_id) {
+            return Ok((
+                409,
+                json!({ "video": current, "checked": false, "message": "Aucun replay associé à ce match." }),
+            ));
+        }
+        let old = db.run(move |c| idb::dissociate_video(c, id, true)).await?;
+        self.last_request().remove(&id);
+        let m = db
+            .run(move |c| db::get_match(c, id))
+            .await?
+            .ok_or("match introuvable")?;
+        let (status, mut body) = self.request_replay_check(db, on_found, m).await?;
+        let msg = body["message"].as_str().unwrap_or("").to_string();
+        body["dissociated"] = Value::from(old.clone());
+        body["message"] = Value::from(format!(
+            "Replay ok.ru/{} dissocié. {msg}",
+            old.as_deref().unwrap_or("?")
+        ));
+        Ok((status, body))
     }
 }
 

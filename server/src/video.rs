@@ -15,7 +15,12 @@
 //!    SEGMENT_STALL_MS (ou nettement trop lent), il est coupé et repris là où
 //!    il en était (requête Range) sur une connexion neuve, sans que le
 //!    lecteur voie la coupure ;
-//!  - téléchargements en vol partagés, connexions persistantes vers ok.ru.
+//!  - téléchargements en vol partagés, connexions persistantes vers ok.ru ;
+//!  - démarrage : à la demande du master, le premier segment de la variante
+//!    la plus probable est préchargé (une fois) ; un segment attendu par le
+//!    lecteur et absent du cache est tiré en plages d'octets parallèles
+//!    (ok.ru bride chaque connexion à ≈ 2 Mb/s), avec repli sur une seule
+//!    connexion si l'amont ignore `Range`.
 //!
 //! Toute la logique synchrone (caches, curseurs, préchargement) vit sous un
 //! seul verrou, jamais tenu pendant une attente : c'est l'équivalent de la
@@ -125,6 +130,15 @@ const PER_GROUP_MAX: usize = 256;
 const SLOW_SEGMENT_MS: f64 = 4_000.0;
 /// Qualité MP4 épinglée tant qu'elle est utilisée.
 const MP4_PIN_IDLE_MS: f64 = 15.0 * 60_000.0;
+/// Préchargement du premier segment à la demande du master : au plus une
+/// fois par replay dans ce délai.
+const WARM_TTL_MS: f64 = 10.0 * 60_000.0;
+/// Lecture « nouvelle » (journal de démarrage) après ce délai sans requête vidéo.
+const START_IDLE_MS: f64 = 10.0 * 60_000.0;
+/// Plages parallèles refusées par l'amont : plus d'essai pendant ce délai.
+const SPLIT_REFUSED_MS: f64 = 10.0 * 60_000.0;
+/// Hauteur visée au démarrage par le lecteur web (`levelForHeight(…, 720)`).
+const START_HEIGHT: u32 = 720;
 
 // ------------------------------------------------------------------ outils JavaScript
 
@@ -480,6 +494,8 @@ pub struct CachedPlaylist {
     /// Durée moyenne d'un segment (s).
     pub seg_sec: f64,
     pub expires_at: f64,
+    /// Premier segment de la playlist (préchargé à la demande du master).
+    pub first: Option<String>,
 }
 
 /// Position d'un lecteur dans une variante : le dernier segment demandé.
@@ -502,6 +518,29 @@ struct Prefetch {
     failed: HashMap<String, f64>,
     ends: IndexMap<String, i64>,
     sizes: IndexMap<String, f64>,
+    /// Replays dont le premier segment a été préchargé (okId → instant).
+    warmed: IndexMap<String, f64>,
+}
+
+/// Début d'une lecture, pour le journal « première requête → premier segment ».
+struct StartTrack {
+    first: f64,
+    last: f64,
+    logged: bool,
+}
+
+/// Fin d'un segment tirée en plages parallèles pendant que la connexion
+/// principale lit le début (`0..at`). Abandonnée avec la structure.
+struct SplitRest {
+    at: u64,
+    parts: u64,
+    task: tokio::task::JoinHandle<Result<(Bytes, u64), String>>,
+}
+
+impl Drop for SplitRest {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 struct Mp4Pin {
@@ -520,6 +559,11 @@ struct State {
     seg_inflight: HashMap<String, (u64, SegmentFlight)>,
     prefetch: Prefetch,
     mp4_pins: HashMap<String, Mp4Pin>,
+    starts: HashMap<String, StartTrack>,
+    /// Connexions supplémentaires (plages parallèles) par okId.
+    split_slots: HashMap<String, Arc<tokio::sync::Semaphore>>,
+    /// Dernier refus des plages parallèles par l'amont (`perf_now`).
+    split_refused_at: Option<f64>,
 }
 
 #[derive(Default)]
@@ -528,6 +572,7 @@ struct Logs {
     last_resume: f64,
     last_fail: f64,
     last_catch_up: f64,
+    last_split: f64,
     captured: Option<Vec<String>>,
 }
 
@@ -631,16 +676,21 @@ const DEFAULT_OPTS: Opts = Opts {
     streaming: false,
 };
 
+#[derive(Clone)]
 struct SegTarget {
     ok_id: String,
     key: String,
     s: String,
     ck: String,
     group: String,
+    /// Attendu par le lecteur (ou premier segment) : plages parallèles permises.
+    urgent: bool,
 }
 
 enum ReadOutcome {
     End,
+    /// Octets demandés atteints (le reste arrive par les plages parallèles).
+    Limit,
     Stall,
     Slow(f64),
     Error(String),
@@ -705,7 +755,7 @@ fn describe_outcome(out: &ReadOutcome, stall_ms: f64) -> String {
     match out {
         ReadOutcome::Stall => format!("aucun octet depuis {} s", to_fixed1(stall_ms / 1000.0)),
         ReadOutcome::Slow(kbps) => format!("trop lent ({kbps} kb/s)"),
-        ReadOutcome::End => "coupé avant la fin".into(),
+        ReadOutcome::End | ReadOutcome::Limit => "coupé avant la fin".into(),
         ReadOutcome::Error(m) => {
             format!("erreur réseau ({})", m.chars().take(80).collect::<String>())
         }
@@ -730,7 +780,7 @@ fn segment_headers(res: &mut Response, len: Option<u64>) {
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
     h.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=3600"),
+        HeaderValue::from_static("private, max-age=3600"),
     );
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(
@@ -889,6 +939,9 @@ impl Video {
                 seg_inflight: HashMap::new(),
                 prefetch: Prefetch::default(),
                 mp4_pins: HashMap::new(),
+                starts: HashMap::new(),
+                split_slots: HashMap::new(),
+                split_refused_at: None,
             }),
             mp4_blocks,
             logs: Mutex::new(Logs {
@@ -953,6 +1006,7 @@ impl Video {
         l.last_resume = 0.0;
         l.last_fail = 0.0;
         l.last_catch_up = 0.0;
+        l.last_split = 0.0;
     }
 
     /// Attend la fin des préchargements en cours (`prefetchIdle`).
@@ -1041,6 +1095,29 @@ impl Video {
         self.0.resolve_ok_stream(ok_id, force).await
     }
 
+    /// [`Self::resolve_ok_stream`] pour la lecture d'un replay : une vidéo
+    /// supprimée d'ok.ru est notée ; au bout de quelques échecs espacés, la
+    /// recherche du replay est rouverte ([`crate::replay::note_deleted_video`]).
+    async fn resolve_noting(&self, db: &Db, ok_id: &str, force: bool) -> VResult<Arc<OkStream>> {
+        let r = self.0.resolve_ok_stream(ok_id, force).await;
+        if let Err(e) = &r {
+            if e.msg.contains(okru::DELETED_MSG) {
+                let (id, now) = (ok_id.to_string(), self.now_ms());
+                match db
+                    .run(move |c| crate::replay::note_deleted_video(c, &id, now))
+                    .await
+                {
+                    Ok(ids) if !ids.is_empty() => eprintln!(
+                        "[video] ok.ru/{ok_id} supprimée : recherche du replay rouverte (matchs {ids:?})"
+                    ),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("[video] échec non noté pour ok.ru/{ok_id} : {e}"),
+                }
+            }
+        }
+        r
+    }
+
     /// Vérifie qu'un `okId` est bien formé et correspond à un replay connu de
     /// la base (sinon le proxy relaierait N'IMPORTE QUEL flux ok.ru).
     pub async fn assert_known(&self, db: &Db, ok_id: &str) -> VResult<()> {
@@ -1064,10 +1141,11 @@ impl Video {
     pub async fn master(&self, db: &Db, ok_id: &str) -> VResult<String> {
         self.assert_known(db, ok_id).await?;
         let i = &self.0;
-        let mut stream = i.resolve_ok_stream(ok_id, false).await?;
+        i.note_request(ok_id);
+        let mut stream = self.resolve_noting(db, ok_id, false).await?;
         // Flux en cache sans HLS alors que la base en annonce : ok.ru a fini le traitement.
         if stream.master_text.is_empty() {
-            stream = i.resolve_ok_stream(ok_id, true).await?;
+            stream = self.resolve_noting(db, ok_id, true).await?;
         }
         if stream.master_text.is_empty() {
             return Err(VErr::proxy(404, "pas de flux HLS (MP4 seul)"));
@@ -1075,13 +1153,17 @@ impl Video {
         if !hls::is_valid_playlist(&stream.master_text) {
             return Err(VErr::proxy(502, "playlist maître invalide"));
         }
-        hls::rewrite_master_playlist(&stream.master_text, &stream.master_url, ok_id)
-            .map_err(VErr::plain)
+        let text = hls::rewrite_master_playlist(&stream.master_text, &stream.master_url, ok_id)
+            .map_err(VErr::plain)?;
+        // Page ouverte, avant le clic : le premier segment part déjà.
+        i.warm_start(ok_id, &stream);
+        Ok(text)
     }
 
     /// Playlist média : segments réécrits vers /segment.ts (cache + dédoublonnage).
     pub async fn media(&self, db: &Db, ok_id: &str, key: Option<&str>) -> VResult<String> {
         self.assert_known(db, ok_id).await?;
+        self.0.note_request(ok_id);
         let f = {
             let mut st = self.0.state();
             self.0.load_playlist(&mut st, ok_id, key)
@@ -1139,7 +1221,7 @@ impl Video {
         );
         h.insert(
             header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=3600"),
+            HeaderValue::from_static("private, max-age=3600"),
         );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -1181,23 +1263,34 @@ impl Video {
         };
         let i = &self.0;
         let ck = seg_key(ok_id, key, s);
-        let (cached, pending) = {
+        let asked = i.perf_now();
+        let (cached, pending, start) = {
             let mut st = i.state();
+            let start = i.first_segment_of_start(&mut st, ok_id);
             let (born, continued) = i.touch_cursor(&mut st, ok_id, key, s);
             let cached = st.seg_cache.get(&ck);
             let mut pending = None;
+            let mut source = "cache";
             if cached.is_none() {
                 let inflight = st.seg_inflight.contains_key(&ck);
+                source = if inflight {
+                    "déjà en téléchargement"
+                } else {
+                    "ok.ru"
+                };
                 // Ouvert AVANT les préchargements : le segment attendu passe en premier.
-                pending = Some(i.segment_download(&mut st, ok_id, key, s));
+                pending = Some(i.segment_download(&mut st, ok_id, key, s, true));
                 if continued && born.is_some_and(|b| i.perf_now() - b > 30_000.0) {
                     let (bytes, max) = (st.seg_cache.bytes(), st.seg_cache.max_bytes());
                     i.log_catch_up(&ck, inflight, bytes, max);
                 }
             }
             i.schedule_prefetch(&mut st, ok_id, key);
-            (cached, pending)
+            (cached, pending, start.map(|first| (first, source)))
         };
+        if let Some((first, source)) = start {
+            i.log_first_segment(&ck, first, asked, source, cached.clone(), pending.clone());
+        }
         if let Some(c) = cached {
             let len = c.len() as u64;
             let mut r = with_status(200, Body::from(c));
@@ -1380,11 +1473,12 @@ impl Video {
         self.assert_known(db, ok_id).await?;
         self.touch();
         let i = &self.0;
+        i.note_request(ok_id);
         let range = sanitize_range(range_in);
         // Par blocs, avec cache et lecture anticipée sur plusieurs connexions
         // (`MP4_PROXY_CACHE=0` : ancien relais direct sur une connexion).
         if i.env_var("MP4_PROXY_CACHE").as_deref() != Some("0") {
-            let stream = i.resolve_ok_stream(ok_id, false).await?;
+            let stream = self.resolve_noting(db, ok_id, false).await?;
             let Some(src) = i.choose_mp4(ok_id, &stream, want) else {
                 return Err(VErr::proxy(404, "pas de MP4 pour ce replay"));
             };
@@ -1402,7 +1496,7 @@ impl Video {
                 .map_err(|e| VErr::proxy(502, format!("MP4 indisponible : {e}")));
         }
         for attempt in 0..2 {
-            let stream = i.resolve_ok_stream(ok_id, attempt > 0).await?;
+            let stream = self.resolve_noting(db, ok_id, attempt > 0).await?;
             let Some(src) = i.choose_mp4(ok_id, &stream, want) else {
                 return Err(VErr::proxy(404, "pas de MP4 pour ce replay"));
             };
@@ -1976,9 +2070,11 @@ impl Inner {
                 if !hls::is_valid_playlist(&text) {
                     return Err(VErr::proxy(502, "playlist média invalide"));
                 }
+                let names = hls::segment_names(&text);
                 return Ok(CachedPlaylist {
                     text: hls::rewrite_media_playlist(&text, ok_id, &variant.key),
-                    names: hls::segment_names(&text).into_iter().collect(),
+                    first: names.first().cloned(),
+                    names: names.into_iter().collect(),
                     seg_sec: hls::average_segment_sec(&text),
                     expires_at: stream.expires_at - STREAM_EXPIRY_MARGIN_MS,
                 });
@@ -2114,6 +2210,7 @@ impl Inner {
         self: &Arc<Self>,
         t: &SegTarget,
         from: u64,
+        end: Option<u64>,
         budget: &mut u32,
     ) -> VResult<Up> {
         let (_, headers_ms, _) = self.download_settings();
@@ -2126,8 +2223,10 @@ impl Inner {
                 return Err(VErr::proxy(400, "hôte non autorisé"));
             }
             let mut headers = okru::ok_headers();
-            if from > 0 {
-                headers.push(("Range", format!("bytes={from}-")));
+            match end {
+                Some(e) => headers.push(("Range", format!("bytes={from}-{e}"))),
+                None if from > 0 => headers.push(("Range", format!("bytes={from}-"))),
+                None => {}
             }
             let opts = Opts {
                 timeout_ms: headers_ms,
@@ -2176,15 +2275,17 @@ impl Inner {
     /// Lit un corps amont dans le téléchargement partagé, sous surveillance
     /// (blocage, lenteur, coupure). Les `skip` premiers octets sont ignorés
     /// (amont qui ignore Range). Le flux est abandonné par l'appelant : une
-    /// connexion bloquée n'est ni gardée ni réutilisée.
+    /// connexion bloquée n'est ni gardée ni réutilisée. `slow_seg_sec` :
+    /// durée d'un segment, contrôle de lenteur actif ; `limit` : arrêt dès
+    /// que le téléchargement atteint cet octet.
     async fn read_body(
         &self,
         dl: &SharedDownload,
         body: &mut (impl Stream<Item = reqwest::Result<Bytes>> + Unpin),
         skip: u64,
         t0: f64,
-        seg_sec: f64,
-        slow_check: bool,
+        slow_seg_sec: Option<f64>,
+        limit: Option<u64>,
     ) -> ReadOutcome {
         let (stall_ms, _, _) = self.download_settings();
         let start = self.perf_now();
@@ -2195,6 +2296,9 @@ impl Inner {
         let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            if limit.is_some_and(|l| dl.received() >= l) {
+                return ReadOutcome::Limit;
+            }
             tokio::select! {
                 _ = ticker.tick() => {
                     let now = self.perf_now();
@@ -2202,7 +2306,8 @@ impl Inner {
                         return ReadOutcome::Stall;
                     }
                     let Some(cl) = dl.content_length else { continue };
-                    if !slow_check || now - start < stall_ms {
+                    let Some(seg_sec) = slow_seg_sec else { continue };
+                    if now - start < stall_ms {
                         continue;
                     }
                     let rate = raw as f64 / (now - start); // octets par ms
@@ -2228,6 +2333,12 @@ impl Inner {
                                 continue;
                             }
                         }
+                        if let Some(l) = limit {
+                            let room = l.saturating_sub(dl.received()) as usize;
+                            if chunk.len() > room {
+                                chunk = chunk.slice(..room);
+                            }
+                        }
                         dl.push(chunk);
                     }
                 }
@@ -2237,16 +2348,21 @@ impl Inner {
 
     /// Lit le segment amont jusqu'au bout, puis le range au cache. Sur
     /// blocage, lenteur, coupure ou erreur réseau, reprend à l'octet atteint
-    /// (`Range: bytes=N-`) sur une connexion neuve.
+    /// (`Range: bytes=N-`) sur une connexion neuve. Avec `split`, la
+    /// connexion principale ne lit que le début (`0..at`) : la fin arrive en
+    /// plages parallèles ; si elles échouent, la lecture continue sur une
+    /// connexion depuis l'octet atteint.
     async fn pump(
         self: &Arc<Self>,
         dl: &Arc<SharedDownload>,
         first: Up,
         t: &SegTarget,
         mut budget: u32,
+        mut split: Option<SplitRest>,
     ) {
         let t0 = self.perf_now();
         let mut resumes = 0u32;
+        let mut parts_used = 1u64;
         let r: VResult<()> = async {
             let mut resp = first;
             let mut skip = 0u64;
@@ -2257,12 +2373,53 @@ impl Inner {
                     .playlists
                     .get(&t.group)
                     .map_or(DEFAULT_SEGMENT_SEC, |p| p.seg_sec);
+                let limit = split.as_ref().map(|s| s.at);
                 let mut body = Box::pin(resp.resp.bytes_stream());
                 let out = self
-                    .read_body(dl, &mut body, skip, t0, seg_sec, slow_restarts == 0)
+                    .read_body(
+                        dl,
+                        &mut body,
+                        skip,
+                        t0,
+                        (slow_restarts == 0 && limit.is_none()).then_some(seg_sec),
+                        limit,
+                    )
                     .await;
                 drop(body);
                 let received = dl.received();
+                if matches!(out, ReadOutcome::Limit) {
+                    let mut rest = split.take().expect("plages parallèles");
+                    let got = match (&mut rest.task).await {
+                        Ok(r) => r,
+                        Err(e) => Err(e.to_string()),
+                    };
+                    match got {
+                        Ok((bytes, total))
+                            if Some(total) == dl.content_length
+                                && received + bytes.len() as u64 == total =>
+                        {
+                            dl.push(bytes);
+                            parts_used = rest.parts;
+                            break;
+                        }
+                        other => {
+                            let why = match other {
+                                Err(e) => e,
+                                Ok(_) => "taille différente".into(),
+                            };
+                            self.split_refused(t, &why);
+                            // Suite sur une connexion depuis l'octet atteint (hors budget).
+                            match self.reopen(t, dl, received, &mut budget).await? {
+                                None => break,
+                                Some((r, sk)) => {
+                                    resp = r;
+                                    skip = sk;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
                 if matches!(out, ReadOutcome::End) {
                     match dl.content_length {
                         None => break,
@@ -2289,39 +2446,18 @@ impl Inner {
                 budget -= 1;
                 resumes += 1;
                 self.log_resume(t, &out, dl, resumes, stall_ms);
-                resp = self.open_upstream(t, received, &mut budget).await?;
-                let status = resp.status();
-                if status == 416 {
-                    // Taille inconnue et tout est déjà là : le corps précédent était complet.
-                    if dl.content_length.is_none() {
-                        break;
+                match self.reopen(t, dl, received, &mut budget).await? {
+                    None => break,
+                    Some((r, sk)) => {
+                        resp = r;
+                        skip = sk;
                     }
-                    return Err(VErr::plain("reprise refusée (HTTP 416)"));
-                }
-                if status == 206
-                    && content_range_start(resp.header("content-range").as_deref())
-                        == Some(received as f64)
-                {
-                    skip = 0;
-                } else if status == 200 {
-                    // Range ignoré : le corps repart de zéro, on saute ce qui est déjà reçu.
-                    let len = num_header(resp.header("content-length").as_deref());
-                    if let Some(cl) = dl.content_length {
-                        if len > 0.0 && len != cl as f64 {
-                            return Err(VErr::plain(format!(
-                                "segment modifié en amont ({} ≠ {cl} octets)",
-                                crate::jsval::js_number_string(len)
-                            )));
-                        }
-                    }
-                    skip = received;
-                } else {
-                    return Err(VErr::plain(format!("reprise refusée (HTTP {status})")));
                 }
             }
             Ok(())
         }
         .await;
+        drop(split);
         match r {
             Ok(()) => {
                 let received = dl.received();
@@ -2341,7 +2477,13 @@ impl Inner {
                     seg_cache.set_ranked(&t.ck, dl.bytes(), received, Some(&rank));
                 }
                 dl.finish(None);
-                self.log_slow_segment(&t.ck, received as f64, self.perf_now() - t0, resumes);
+                self.log_slow_segment(
+                    &t.ck,
+                    received as f64,
+                    self.perf_now() - t0,
+                    resumes,
+                    parts_used,
+                );
             }
             Err(e) => {
                 dl.finish(Some(e.clone()));
@@ -2350,24 +2492,207 @@ impl Inner {
         }
     }
 
+    /// Nouvelle connexion depuis l'octet `received` : (réponse, octets à
+    /// sauter si l'amont ignore Range) ; `None` : tout est déjà là.
+    async fn reopen(
+        self: &Arc<Self>,
+        t: &SegTarget,
+        dl: &SharedDownload,
+        received: u64,
+        budget: &mut u32,
+    ) -> VResult<Option<(Up, u64)>> {
+        let resp = self.open_upstream(t, received, None, budget).await?;
+        let status = resp.status();
+        if status == 416 {
+            // Taille inconnue et tout est déjà là : le corps précédent était complet.
+            if dl.content_length.is_none() {
+                return Ok(None);
+            }
+            return Err(VErr::plain("reprise refusée (HTTP 416)"));
+        }
+        if status == 206
+            && content_range_start(resp.header("content-range").as_deref()) == Some(received as f64)
+        {
+            return Ok(Some((resp, 0)));
+        }
+        if status == 200 {
+            // Range ignoré : le corps repart de zéro, on saute ce qui est déjà reçu.
+            let len = num_header(resp.header("content-length").as_deref());
+            if let Some(cl) = dl.content_length {
+                if len > 0.0 && len != cl as f64 {
+                    return Err(VErr::plain(format!(
+                        "segment modifié en amont ({} ≠ {cl} octets)",
+                        crate::jsval::js_number_string(len)
+                    )));
+                }
+            }
+            return Ok(Some((resp, received)));
+        }
+        Err(VErr::plain(format!("reprise refusée (HTTP {status})")))
+    }
+
+    /// Réglages des plages parallèles : (morceaux, taille minimale en
+    /// octets, connexions supplémentaires par replay).
+    fn split_settings(&self) -> (u64, u64, usize) {
+        (
+            self.env_number("SEGMENT_SPLIT_PARTS", 4.0, 1.0, 8.0)
+                .floor() as u64,
+            (self.env_number("SEGMENT_SPLIT_MIN_KB", 256.0, 1.0, 1e6) * 1024.0) as u64,
+            self.env_number("SEGMENT_SPLIT_MAX_CONN", 8.0, 1.0, 32.0)
+                .floor() as usize,
+        )
+    }
+
+    /// Segment urgent de `cl` octets : la fin (`at..cl`) part tout de suite
+    /// en plages parallèles (`parts - 1` connexions), la connexion déjà
+    /// ouverte lira le début. Rien si le segment est petit, si les
+    /// connexions de ce replay sont toutes prises, ou si l'amont a refusé
+    /// les plages il y a peu.
+    fn plan_split(self: &Arc<Self>, t: &SegTarget, cl: Option<u64>) -> Option<SplitRest> {
+        if !t.urgent {
+            return None;
+        }
+        let (parts, min, max_conn) = self.split_settings();
+        let cl = cl?;
+        if parts < 2 || cl < min.max(parts) {
+            return None;
+        }
+        let now = self.perf_now();
+        let permit = {
+            let mut st = self.state();
+            if st
+                .split_refused_at
+                .is_some_and(|at| now - at < SPLIT_REFUSED_MS)
+            {
+                return None;
+            }
+            if st.split_slots.len() > 64 {
+                // Un permis en cours garde une référence au sémaphore.
+                st.split_slots.retain(|_, s| Arc::strong_count(s) > 1);
+            }
+            let sem = st
+                .split_slots
+                .entry(t.ok_id.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(max_conn)))
+                .clone();
+            sem.try_acquire_many_owned((parts - 1) as u32).ok()?
+        };
+        let at = cl.div_ceil(parts);
+        let (me, t2) = (self.clone(), t.clone());
+        let fetch: crate::mp4_proxy::RangeFetch = Arc::new(move |a, b| {
+            let (me, t) = (me.clone(), t2.clone());
+            Box::pin(async move { me.fetch_segment_range(&t, a, b).await })
+        });
+        let task = tokio::spawn(async move {
+            let _permit = permit;
+            crate::mp4_proxy::fetch_parts(&fetch, at, cl - 1, parts - 1).await
+        });
+        Some(SplitRest { at, parts, task })
+    }
+
+    /// Octets `a..=b` d'un segment (requête Range) et taille du segment.
+    /// Erreur si l'amont ignore la plage (200, ou plage différente) ; une
+    /// reprise depuis l'octet atteint si le flux cale ou se coupe.
+    async fn fetch_segment_range(
+        self: &Arc<Self>,
+        t: &SegTarget,
+        a: u64,
+        b: u64,
+    ) -> Result<(Bytes, u64), String> {
+        let (stall_ms, _, _) = self.download_settings();
+        let stall = Duration::from_millis(stall_ms as u64);
+        let want = (b - a + 1) as usize;
+        let mut buf: Vec<u8> = Vec::with_capacity(want);
+        let mut budget = 1u32;
+        let mut last = String::from("plage indisponible");
+        for _ in 0..2 {
+            let from = a + buf.len() as u64;
+            let resp = self
+                .open_upstream(t, from, Some(b), &mut budget)
+                .await
+                .map_err(|e| e.msg)?;
+            let status = resp.status();
+            let cr = resp.header("content-range");
+            if status != 206 || content_range_start(cr.as_deref()) != Some(from as f64) {
+                return Err(format!("plage ignorée par l'amont (HTTP {status})"));
+            }
+            let Some(total) = cr
+                .as_deref()
+                .and_then(|c| c.rsplit('/').next())
+                .and_then(|t| t.trim().parse::<u64>().ok())
+            else {
+                return Err("taille du segment inconnue".into());
+            };
+            let mut body = resp.resp.bytes_stream();
+            while buf.len() < want {
+                match tokio::time::timeout(stall, body.next()).await {
+                    Err(_) => {
+                        last = format!("aucun octet depuis {} ms", stall.as_millis());
+                        break;
+                    }
+                    Ok(None) => {
+                        last = format!("plage tronquée ({}/{want} octets)", buf.len());
+                        break;
+                    }
+                    Ok(Some(Err(e))) => {
+                        last = body_error(e).msg;
+                        break;
+                    }
+                    Ok(Some(Ok(c))) => {
+                        let room = want - buf.len();
+                        buf.extend_from_slice(&c[..c.len().min(room)]);
+                    }
+                }
+            }
+            if buf.len() >= want {
+                return Ok((Bytes::from(buf), total));
+            }
+        }
+        Err(last)
+    }
+
+    /// Plages parallèles en échec : plus d'essai pendant `SPLIT_REFUSED_MS`
+    /// (au plus une ligne de journal par minute).
+    fn split_refused(&self, t: &SegTarget, why: &str) {
+        let now = self.perf_now();
+        self.state().split_refused_at = Some(now);
+        let wall = self.now_ms();
+        {
+            let mut l = self.logs();
+            if wall - l.last_split < 60_000.0 {
+                return;
+            }
+            l.last_split = wall;
+        }
+        self.log(format!(
+            "[vidéo] plages parallèles impossibles ({why}) : segment fini sur une connexion — {} {}",
+            t.key, t.s
+        ));
+    }
+
     /// Ouvre le segment chez ok.ru, rend le téléchargement dès les en-têtes
-    /// valides, puis le mène à son terme.
+    /// valides, puis le mène à son terme (en plages parallèles s'il est
+    /// urgent et assez gros).
     async fn open_segment(
         self: &Arc<Self>,
         t: SegTarget,
         tx: watch::Sender<Option<VResult<Arc<SharedDownload>>>>,
     ) {
         let mut budget = self.download_settings().2;
-        match self.open_upstream(&t, 0, &mut budget).await {
+        match self.open_upstream(&t, 0, None, &mut budget).await {
             Err(e) => {
                 tx.send_replace(Some(Err(e)));
             }
             Ok(resp) => {
-                let dl = Arc::new(SharedDownload::new(positive_len(
-                    resp.header("content-length").as_deref(),
-                )));
+                let cl = positive_len(resp.header("content-length").as_deref());
+                let dl = Arc::new(SharedDownload::new(cl));
+                let split = if resp.status() == 200 {
+                    self.plan_split(&t, cl)
+                } else {
+                    None
+                };
                 tx.send_replace(Some(Ok(dl.clone())));
-                self.pump(&dl, resp, &t, budget).await;
+                self.pump(&dl, resp, &t, budget, split).await;
             }
         }
     }
@@ -2379,6 +2704,7 @@ impl Inner {
         ok_id: &str,
         key: &str,
         s: &str,
+        urgent: bool,
     ) -> SegmentFlight {
         let ck = seg_key(ok_id, key, s);
         if let Some((_, f)) = st.seg_inflight.get(&ck) {
@@ -2394,6 +2720,7 @@ impl Inner {
             s: s.to_string(),
             ck: ck.clone(),
             group: format!("{ok_id}|{key}"),
+            urgent,
         };
         tokio::spawn(async move {
             me.open_segment(t, tx).await;
@@ -2536,7 +2863,8 @@ impl Inner {
         let gen = st.prefetch.gen;
         let ck = seg_key(&c.ok_id, &c.key, name);
         st.prefetch.active += 1;
-        let f = self.segment_download(st, &c.ok_id, &c.key, name);
+        // Préchargement de fond : une connexion par segment (ok.ru ménagé).
+        let f = self.segment_download(st, &c.ok_id, &c.key, name, false);
         let me = self.clone();
         let (group, name) = (c.group.clone(), name.to_string());
         tokio::spawn(async move {
@@ -2643,10 +2971,149 @@ impl Inner {
         best
     }
 
+    // -------------------------------------------------------------- démarrage
+
+    /// Requête vidéo d'un replay (master, playlist, segment, MP4) : ouvre
+    /// une nouvelle « lecture » après `START_IDLE_MS` sans requête.
+    fn note_request(&self, ok_id: &str) {
+        let mut st = self.state();
+        self.touch_start(&mut st, ok_id);
+    }
+
+    fn touch_start<'a>(&self, st: &'a mut State, ok_id: &str) -> &'a mut StartTrack {
+        let now = self.perf_now();
+        if st.starts.len() > 64 {
+            st.starts.retain(|_, s| now - s.last < START_IDLE_MS);
+        }
+        let s = st.starts.entry(ok_id.to_string()).or_insert(StartTrack {
+            first: now,
+            last: now,
+            logged: false,
+        });
+        if now - s.last >= START_IDLE_MS {
+            *s = StartTrack {
+                first: now,
+                last: now,
+                logged: false,
+            };
+        }
+        s.last = now;
+        s
+    }
+
+    /// Premier segment demandé par le lecteur depuis le début de la
+    /// lecture : instant de la première requête vidéo (une seule fois).
+    fn first_segment_of_start(&self, st: &mut State, ok_id: &str) -> Option<f64> {
+        let s = self.touch_start(st, ok_id);
+        if s.logged {
+            return None;
+        }
+        s.logged = true;
+        Some(s.first)
+    }
+
+    /// Une ligne par lecture : délai entre la demande du premier segment et
+    /// le segment entier disponible, et depuis la première requête vidéo
+    /// (page ouverte, master).
+    fn log_first_segment(
+        self: &Arc<Self>,
+        ck: &str,
+        first: f64,
+        asked: f64,
+        source: &'static str,
+        cached: Option<Bytes>,
+        pending: Option<SegmentFlight>,
+    ) {
+        let me = self.clone();
+        let ck = ck.to_string();
+        let ok_id = ck.split('|').next().unwrap_or("").to_string();
+        let line = move |me: &Inner, r: Result<u64, String>| {
+            let now = me.perf_now();
+            let what = match r {
+                Ok(bytes) => format!(
+                    "premier segment servi en {} ms ({source}, {} Ko)",
+                    js_round(now - asked),
+                    js_round(bytes as f64 / 1024.0)
+                ),
+                Err(e) => format!(
+                    "premier segment en échec après {} ms ({e})",
+                    js_round(now - asked)
+                ),
+            };
+            me.log(format!(
+                "[vidéo] démarrage {ok_id} : {what} — {} · {} ms depuis la première requête vidéo",
+                seg_label(&ck),
+                js_round(now - first)
+            ));
+        };
+        if let Some(c) = cached {
+            line(&me, Ok(c.len() as u64));
+            return;
+        }
+        let Some(f) = pending else { return };
+        tokio::spawn(async move {
+            let r = match wait_result(f).await {
+                Ok(dl) => {
+                    dl.settled().await;
+                    match dl.error() {
+                        None => Ok(dl.received()),
+                        Some(e) => Err(e.msg),
+                    }
+                }
+                Err(e) => Err(e.msg),
+            };
+            line(&me, r);
+        });
+    }
+
+    /// À la demande du master (page du replay ouverte) : précharge, une
+    /// seule fois, le premier segment de la variante que le lecteur prendra
+    /// probablement (≤ 720p, comme le lecteur web), en plages parallèles.
+    fn warm_start(self: &Arc<Self>, ok_id: &str, stream: &OkStream) {
+        if self.env_var("HLS_WARM_START").as_deref() == Some("0") {
+            return;
+        }
+        let Some(v) = likely_variant(&stream.variants) else {
+            return;
+        };
+        let key = v.key.clone();
+        if !valid_variant_key(&key) {
+            return;
+        }
+        let now = self.perf_now();
+        let f = {
+            let mut st = self.state();
+            if st.seg_cache.max_bytes() == 0
+                || st
+                    .prefetch
+                    .warmed
+                    .get(ok_id)
+                    .is_some_and(|at| now - at < WARM_TTL_MS)
+            {
+                return;
+            }
+            set_bounded(&mut st.prefetch.warmed, ok_id, now);
+            self.load_playlist(&mut st, ok_id, Some(&key))
+        };
+        let (me, ok_id) = (self.clone(), ok_id.to_string());
+        tokio::spawn(async move {
+            let Ok(pl) = wait_result(f).await else { return };
+            let Some(first) = pl.first.clone().filter(|n| hls::is_segment_name(n)) else {
+                return;
+            };
+            let mut st = me.state();
+            let ck = seg_key(&ok_id, &key, &first);
+            if st.seg_cache.has(&ck) || st.seg_inflight.contains_key(&ck) {
+                return;
+            }
+            drop(me.segment_download(&mut st, &ok_id, &key, &first, true));
+        });
+    }
+
     // -------------------------------------------------------------- diagnostics
 
     /// Segment arrivé en plus de 4 s (au plus une ligne toutes les 20 s).
-    fn log_slow_segment(&self, ck: &str, bytes: f64, ms: f64, resumes: u32) {
+    fn log_slow_segment(&self, ck: &str, bytes: f64, ms: f64, resumes: u32, parts: u64) {
         let now = self.now_ms();
         {
             let mut l = self.logs();
@@ -2656,11 +3123,14 @@ impl Inner {
             l.last_slow = now;
         }
         let kbps = js_round(bytes * 8.0 / ms);
-        let suffix = if resumes > 0 {
+        let mut suffix = if resumes > 0 {
             format!(" · {resumes} reprise{}", if resumes > 1 { "s" } else { "" })
         } else {
             String::new()
         };
+        if parts > 1 {
+            suffix.push_str(&format!(" · {parts} connexions"));
+        }
         self.log(format!(
             "[vidéo] segment lent depuis ok.ru : {} Ko en {} s ({kbps} kb/s) — {}{suffix}",
             js_round(bytes / 1024.0),
@@ -2741,6 +3211,27 @@ impl Inner {
             mb(max as f64)
         ));
     }
+}
+
+/// Hauteur d'une variante (`RESOLUTION=1280x720` → 720).
+fn variant_height(v: &Variant) -> Option<u32> {
+    v.resolution.split_once(['x', 'X'])?.1.trim().parse().ok()
+}
+
+/// Variante que le lecteur prendra probablement au démarrage : la plus haute
+/// jusqu'à 720p, sinon la plus basse (`levelForHeight` du lecteur web).
+fn likely_variant(variants: &[Variant]) -> Option<&Variant> {
+    let known = || {
+        variants
+            .iter()
+            .filter_map(|v| Some((variant_height(v)?, v)))
+    };
+    known()
+        .filter(|(h, _)| *h <= START_HEIGHT)
+        .max_by_key(|(h, _)| *h)
+        .or_else(|| known().min_by_key(|(h, _)| *h))
+        .map(|(_, v)| v)
+        .or_else(|| variants.first())
 }
 
 /// Taille de la fenêtre (en segments) pour des segments de `seg_sec` secondes.
@@ -2914,6 +3405,27 @@ https://vd123.okcdn.ru/expires/9999999999999/type/0/sig/SIG/id/19042703182508/vi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variante_probable_au_demarrage() {
+        let v = |key: &str, res: &str| Variant {
+            key: key.into(),
+            bandwidth: 0.0,
+            resolution: res.into(),
+            url: String::new(),
+        };
+        let all = [
+            v("sd", "852x480"),
+            v("full", "1920x1080"),
+            v("hd", "1280x720"),
+            v("low", "640x360"),
+        ];
+        assert_eq!(likely_variant(&all).unwrap().key, "hd");
+        let big = [v("full", "1920x1080"), v("qhd", "2560x1440")];
+        assert_eq!(likely_variant(&big).unwrap().key, "full");
+        assert_eq!(likely_variant(&[v("x", "")]).unwrap().key, "x");
+        assert!(likely_variant(&[]).is_none());
+    }
 
     #[test]
     fn lru_par_octets() {

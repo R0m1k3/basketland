@@ -12,7 +12,6 @@ import type { DayCount, GameView, TeamRecord } from '@/lib/queries';
 import type { MinimaxSettingsView, OpenAiSettingsView } from '@/lib/settings';
 import type { TeamInfo } from '@/lib/teams';
 import type { SpoilerMode } from '@/components/ui/spoiler-keys';
-import type { PlayItem } from '@/components/match/PlayByPlay';
 import type { PlayLite, PlayPosition } from '@/components/MatchClient';
 
 export type Standings = { conference: string; rows: StandingRow[] }[];
@@ -72,7 +71,8 @@ export interface MatchPage {
   spoilers: SpoilerMode;
   match: MatchDto;
   linescore: Linescore | null;
-  plays: PlayItem[];
+  /** Nombre d'actions de jeu ; leur détail : `GET …/actions` (V6). */
+  plays_count: number;
   lite: PlayLite[];
   has_video: boolean;
   positions: PlayPosition[];

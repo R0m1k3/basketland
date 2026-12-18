@@ -263,6 +263,8 @@ pub struct MatchRow {
     pub video_available: bool,
     pub video_checked_at: Option<String>,
     pub video_kind: Option<String>,
+    /// Replay retenu en repli (iframe secondaire) : réexaminé par le job vidéo.
+    pub video_provisional: bool,
     /// Notes ESPN (NBA Cup…), vides si absentes.
     pub competition: Option<String>,
     /// Diffusion en France (JSON, voir `tv_fr`).
@@ -294,6 +296,7 @@ pub fn match_row(r: &Row) -> rusqlite::Result<MatchRow> {
         video_available: col_int(r, "video_available").unwrap_or(0) != 0,
         video_checked_at: col_text(r, "video_checked_at"),
         video_kind: col_text(r, "video_kind"),
+        video_provisional: col_int(r, "video_provisional").unwrap_or(0) != 0,
         competition: col_text(r, "competition"),
         tv_fr: col_text(r, "tv_fr"),
     })
@@ -327,6 +330,8 @@ pub fn count_matches(c: &Connection, f: &MatchFilters) -> rusqlite::Result<i64> 
 pub struct SessionWithUser {
     pub user_id: i64,
     pub username: String,
+    /// Rôle effectif : `user` pour une session d'appareil (connexion par code), quel que
+    /// soit le rôle du compte.
     pub role: String,
     pub expires_at: String,
 }
@@ -336,14 +341,21 @@ pub fn session_with_user(
     token_hash: &str,
 ) -> rusqlite::Result<Option<SessionWithUser>> {
     let mut st = c.prepare(
-        "SELECT s.user_id, s.expires_at, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
+        "SELECT s.user_id, s.expires_at, s.label, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
     )?;
     let mut rows = st.query_map([token_hash], |r| {
+        let role = col_text(r, "role").unwrap_or_default();
+        // Session d'un appareil ouverte par code (libellé) : jamais administrateur (S9).
+        let device = r.get::<_, Option<String>>("label")?.is_some();
         Ok(SessionWithUser {
             user_id: r.get("user_id")?,
             expires_at: col_text(r, "expires_at").unwrap_or_default(),
             username: col_text(r, "username").unwrap_or_default(),
-            role: col_text(r, "role").unwrap_or_default(),
+            role: if device && role == "admin" {
+                "user".into()
+            } else {
+                role
+            },
         })
     })?;
     rows.next().transpose()
@@ -433,7 +445,7 @@ pub fn player_stats(c: &Connection, id: i64) -> rusqlite::Result<Vec<PlayerStat>
 /// Lignes d'une requête, colonnes dans l'ordre du SELECT (comme `all()` de node:sqlite).
 fn rows_as_objects(c: &Connection, sql: &str, id: i64) -> rusqlite::Result<Vec<Value>> {
     let mut st = c.prepare(sql)?;
-    let names: Vec<String> = st.column_names().into_iter().map(str::to_string).collect();
+    let names: Vec<String> = st.column_names().map(str::to_string).collect();
     let rows = st.query_map([id], |r| {
         let mut m = serde_json::Map::new();
         for (i, n) in names.iter().enumerate() {

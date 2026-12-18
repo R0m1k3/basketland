@@ -197,6 +197,8 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
   const startLoadRef = useRef<() => void>(() => undefined);
   /** MP4 en cours : adresse de base, qualités possibles, défaut et choix. */
   const mp4Ref = useRef<{ src: string; list: Mp4Quality[]; def: string | null; cur: string | null } | null>(null);
+  /** Mesure « clic → lecture » : instant du clic (0 : rien en cours), déjà envoyée. */
+  const startRef = useRef({ at: 0, sent: false });
 
   const [reloadKey, setReloadKey] = useState(0);
   const [started, setStarted] = useState(false);
@@ -296,26 +298,44 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     let disposed = false;
     setError(null);
     setLevels([]);
+    startRef.current = { at: 0, sent: false };
 
     if (kind === 'mp4') {
       video.preload = 'metadata';
-      video.src = src;
       const m = { src, list: [] as Mp4Quality[], def: null as string | null, cur: null as string | null };
       mp4Ref.current = m;
       startLoadRef.current = () => undefined;
+      // Qualité choisie à la main : le fichier n'est chargé qu'une fois la
+      // qualité connue, directement avec `?q=` (sinon le début du fichier
+      // par défaut était téléchargé pour rien, puis celui de la qualité).
+      const pref = readPref('bl:quality');
+      const manual = !!pref && pref !== 'auto' && Number.isFinite(Number(pref));
+      // Clic arrivé avant les qualités : la lecture part dès que la source est posée.
+      const load = (url: string) => {
+        video.src = url;
+        if (startRef.current.at) void video.play().catch(() => undefined);
+      };
+      if (!manual) video.src = src;
+      const fallback = () => {
+        if (!disposed && manual && !video.getAttribute('src')) load(src);
+      };
       // Qualités du replay : menu « Qualité » et choix mémorisé appliqué.
       fetch(src.replace(/file\.mp4$/, 'qualities'), { credentials: 'same-origin' })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { qualities?: Mp4Quality[]; default?: string | null } | null) => {
-          if (disposed || !d) return;
+          if (disposed || !d) return fallback();
           m.list = (d.qualities ?? []).filter((q) => q.height > 0);
           m.def = d.default ?? null;
           setLevels(m.list.map((q) => ({ height: q.height, label: `${q.height}p` })));
-          const pref = readPref('bl:quality');
-          const pick = pref && pref !== 'auto' ? mp4ForHeight(m.list, Number(pref)) : null;
-          switchMp4(pick && pick.name !== m.def ? pick.name : null);
+          const pick = manual ? mp4ForHeight(m.list, Number(pref)) : null;
+          const name = pick && pick.name !== m.def ? pick.name : null;
+          if (manual && !video.getAttribute('src')) {
+            m.cur = name;
+            setActiveHeight(m.list.find((q) => q.name === (name ?? m.def))?.height ?? null);
+            load(name ? `${src}?q=${encodeURIComponent(name)}` : src);
+          } else switchMp4(name);
         })
-        .catch(() => undefined);
+        .catch(fallback);
       return () => {
         disposed = true;
         mp4Ref.current = null;
@@ -330,7 +350,10 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     let cleanupDiag = () => {};
 
     (async () => {
-      const { default: Hls } = await import('hls.js');
+      // Version « light » (≈ 40 % de script en moins) : le lecteur n'utilise ni
+      // les sous-titres ou pistes audio de hls.js (VF superposée maison), ni
+      // EME/DRM, ni CMCD ; ok.ru sert un master simple, sans EXT-X-MEDIA.
+      const { default: Hls } = await import('hls.js/light');
       if (disposed) return;
       if (!Hls.isSupported()) {
         // iOS ancien : HLS natif.
@@ -455,6 +478,27 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     };
   }, [src, kind, reloadKey, switchMp4]);
 
+  /**
+   * Diagnostic « clic → lecture » : au premier `playing` après le clic, une
+   * ligne dans les journaux du serveur (et la console), pour mesurer le
+   * démarrage sur la vraie TV / le vrai PC.
+   */
+  const reportStart = useCallback((v: HTMLVideoElement) => {
+    const s = startRef.current;
+    if (!s.at || s.sent) return;
+    s.sent = true;
+    const ms = Math.round(performance.now() - s.at);
+    s.at = 0;
+    const mode = hlsRef.current ? 'hls' : mp4Ref.current ? 'mp4' : 'natif';
+    const body = JSON.stringify({ kind: 'start', ms, mode, height: v.videoHeight || null, t: Math.round(v.currentTime) });
+    console.info(`[lecteur] clic → lecture : ${ms} ms (${mode}${v.videoHeight ? ` ${v.videoHeight}p` : ''})`);
+    try {
+      navigator.sendBeacon?.('/api/diag/stall', new Blob([body], { type: 'text/plain' }));
+    } catch {
+      /* diagnostic facultatif */
+    }
+  }, []);
+
   /** Intention de lecture (survol, focus, clic) : on commence à charger. */
   const warmUp = useCallback(() => {
     wantLoadRef.current = true;
@@ -489,6 +533,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     };
     const onPlaying = () => {
       clearStall();
+      reportStart(v);
       setWaiting(false);
       setStarted(true);
       setEnded(false);
@@ -537,7 +582,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
       v.removeEventListener('error', onError);
       v.removeEventListener('timeupdate', onTimeUpdate);
     };
-  }, [posKey]);
+  }, [posKey, reportStart]);
 
   useEffect(() => {
     const onFs = () => setFullscreen(document.fullscreenElement === shellRef.current);
@@ -615,6 +660,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
         if (ok) return;
       }
       warmUp();
+      if (!startRef.current.sent && !startRef.current.at) startRef.current.at = performance.now();
       setStarted(true);
       if (from !== undefined) playback.seek(from);
       void v.play().catch(() => undefined);

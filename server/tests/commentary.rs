@@ -135,6 +135,7 @@ fn no_video(db: &Db, id: i64) {
                 duration: None,
                 available: false,
                 kind: None,
+                provisional: false,
             },
         )
     })
@@ -441,6 +442,7 @@ async fn job_periodique_matchs_recents_sans_piste_a_jour() {
                 duration: Some(DURATION),
                 available: true,
                 kind: None,
+                provisional: false,
             },
         )
     })

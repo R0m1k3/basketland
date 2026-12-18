@@ -5,6 +5,7 @@ import VideoPlayer, { type Marker } from '@/components/VideoPlayer';
 import CommentaryStatus, { type CommandResult, type CommentaryState } from '@/components/match/CommentaryStatus';
 import { Playback, PlaybackContext, SEEK_EVENT, type Subtitle } from '@/components/match/playback';
 import { periodName } from '@/components/match/format';
+import { apiFetch, ApiError, NETWORK_ERROR } from '@/lib/apiFetch';
 
 /** Action compacte transmise par la page : [seq, période, chrono (s), chrono affiché]. */
 export type PlayLite = [number, number, number, string];
@@ -62,9 +63,9 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
     // La position de lecture accompagne chaque interrogation : le serveur
     // traduit en priorité à partir de là (et sait que quelqu'un regarde).
     const t = Math.max(0, Math.floor(playback.currentTime));
-    return fetch(`/api/matches/${matchId}/subtitles?t=${t}`, { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((d: { subtitles?: Subtitle[]; commentary?: CommentaryState }) => {
+    // Erreur (B13) : sous-titres et état affichés restent tels quels.
+    return apiFetch<{ subtitles?: Subtitle[]; commentary?: CommentaryState }>(`/api/matches/${matchId}/subtitles?t=${t}`)
+      .then((d) => {
         if (my !== reqSeq.current) return null;
         // Pendant la traduction, chaque tranche publiée s'ajoute à la liste :
         // le lecteur la reçoit par props (→ playback.setSubtitles) et l'affiche
@@ -82,20 +83,25 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
   // file même pendant le délai d'attente après un échec. `retry` : relance
   // forcée, réservée aux administrateurs.
   const command = useCallback(
-    (action: 'start' | 'retry' | 'stop', manual = false): Promise<CommandResult> =>
-      fetch(`/api/matches/${matchId}/commentary`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(manual ? { action, manual: true } : { action }),
-      })
-        .then(async (r) => {
-          const d = (await r.json().catch(() => ({}))) as { commentary?: CommentaryState; message?: string; error?: string; autoTranslate?: boolean };
-          if (d.commentary) setCommentary(d.commentary);
-          if (d.autoTranslate === false) setAuto(false);
-          const accepted = r.ok && (d.commentary?.status === 'queued' || d.commentary?.status === 'running');
-          return { ok: r.ok, accepted, message: d.message ?? d.error ?? (r.ok ? null : `Erreur ${r.status}`) };
+    (action: 'start' | 'retry' | 'stop', manual = false): Promise<CommandResult> => {
+      type Reply = { commentary?: CommentaryState; message?: string; error?: string; autoTranslate?: boolean };
+      // L'état renvoyé est appliqué même avec un refus (ex. traduction désactivée).
+      const apply = (d: Reply) => {
+        if (d.commentary) setCommentary(d.commentary);
+        if (d.autoTranslate === false) setAuto(false);
+      };
+      return apiFetch<Reply>(`/api/matches/${matchId}/commentary`, { json: manual ? { action, manual: true } : { action } })
+        .then((d) => {
+          apply(d);
+          const accepted = d.commentary?.status === 'queued' || d.commentary?.status === 'running';
+          return { ok: true, accepted, message: d.message ?? d.error ?? null };
         })
-        .catch(() => ({ ok: false, accepted: false, message: 'Serveur injoignable. Vérifiez votre connexion.' })),
+        .catch((e: unknown) => {
+          const d = (e instanceof ApiError ? e.body : null) as Reply | null;
+          if (d) apply(d);
+          return { ok: false, accepted: false, message: d?.message ?? d?.error ?? (e instanceof Error ? e.message : NETWORK_ERROR) };
+        });
+    },
     [matchId],
   );
 
@@ -132,12 +138,8 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
     const beat = () => {
       const v = playback.element;
       if (!v || v.paused) return;
-      fetch(`/api/matches/${matchId}/watching`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ t: Math.floor(v.currentTime) }),
-        keepalive: true,
-      }).catch(() => undefined);
+      // Session expirée : la lecture n'est pas interrompue pour autant.
+      apiFetch(`/api/matches/${matchId}/watching`, { json: { t: Math.floor(v.currentTime) }, keepalive: true, onUnauthorized: () => undefined }).catch(() => undefined);
     };
     const timer = setInterval(beat, 20_000);
     const onPlay = (e: Event) => {
@@ -182,22 +184,22 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
   useEffect(() => () => redoTimers.current.forEach(clearTimeout), []);
   const redoPassage = useCallback(
     (): Promise<CommandResult> =>
-      fetch(`/api/matches/${matchId}/commentary`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'redo', t: Math.max(0, playback.currentTime) }),
+      apiFetch<{ redo?: boolean; message?: string; error?: string }>(`/api/matches/${matchId}/commentary`, {
+        json: { action: 'redo', t: Math.max(0, playback.currentTime) },
       })
-        .then(async (r) => {
-          const d = (await r.json().catch(() => ({}))) as { redo?: boolean; message?: string; error?: string };
-          const accepted = r.ok && d.redo === true;
+        .then((d) => {
+          const accepted = d.redo === true;
           if (accepted) {
             void loadSubtitles();
             redoTimers.current.forEach(clearTimeout);
             redoTimers.current = [8_000, 20_000, 40_000, 75_000].map((ms) => setTimeout(() => void loadSubtitles(), ms));
           }
-          return { ok: accepted, accepted, message: d.message ?? d.error ?? (r.ok ? null : `Erreur ${r.status}`) };
+          return { ok: accepted, accepted, message: d.message ?? d.error ?? null };
         })
-        .catch(() => ({ ok: false, accepted: false, message: 'Serveur injoignable. Vérifiez votre connexion.' })),
+        .catch((e: unknown) => {
+          const d = e instanceof ApiError ? (e.body as { message?: string; error?: string } | null) : null;
+          return { ok: false, accepted: false, message: d?.message ?? d?.error ?? (e instanceof Error ? e.message : NETWORK_ERROR) };
+        }),
     [matchId, playback, loadSubtitles],
   );
 

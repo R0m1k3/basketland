@@ -389,7 +389,6 @@ pub fn match_page(c: &Connection, ctx: &PageCtx, raw: &str) -> PageResult {
         })
         .collect();
     let linescore = crate::linescore::compute_linescore(&ls).map(|l| l.to_json());
-    let items = play_items(&plays);
     let lite: Vec<Value> = plays
         .iter()
         .map(|p| {
@@ -415,13 +414,35 @@ pub fn match_page(c: &Connection, ctx: &PageCtx, raw: &str) -> PageResult {
         "spoilers": ctx.spoilers,
         "match": m,
         "linescore": linescore,
-        "plays": items,
+        // Actions de jeu détaillées : `GET …/actions` (V6), à l'ouverture de
+        // leur onglet ; ici leur nombre seulement (onglet actif ou non).
+        "plays_count": plays.len(),
         "lite": lite,
         "has_video": has_video,
         "positions": positions,
         "auto_translate": settings::auto_translate_enabled(&s),
         "is_admin": ctx.session.is_some_and(|s| s.role == "admin"),
     })))
+}
+
+/// `GET /api/pages/matchs/{id}/actions` : actions de jeu traduites de la
+/// fiche (onglet « Actions »), lues à part pour alléger la fiche (V6). Match
+/// à venir : aucune. Même 404 que la fiche.
+pub fn match_actions(c: &Connection, raw: &str) -> PageResult {
+    let not_found =
+        || NotFound(json!({ "error": "match introuvable", "title": "Match introuvable" }));
+    let Some(id) = crate::routes_match::parse_id(raw) else {
+        return Ok(Err(not_found()));
+    };
+    let Some(row) = db::get_match(c, id)? else {
+        return Ok(Err(not_found()));
+    };
+    let plays = if row.status == "final" || row.status == "live" {
+        crate::ingest_db::get_plays(c, id)?
+    } else {
+        Vec::new()
+    };
+    Ok(Ok(json!({ "plays": play_items(&plays) })))
 }
 
 // ---------------------------------------------------------------- équipes

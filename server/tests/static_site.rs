@@ -324,3 +324,166 @@ async fn signalement_des_gels_de_lecture() {
         StatusCode::PAYLOAD_TOO_LARGE
     );
 }
+
+#[tokio::test]
+async fn variantes_precompressees_selon_accept_encoding() {
+    let t = setup(true);
+    let out = t._dir.path().join("out");
+    // Contenus factices : le serveur renvoie la variante telle quelle.
+    std::fs::write(out.join("_next/static/chunks/app.js.br"), "BR-app").unwrap();
+    std::fs::write(out.join("_next/static/chunks/app.js.gz"), "GZ-app").unwrap();
+    std::fs::write(out.join("matchs.html.br"), "BR-matchs").unwrap();
+    let js = "/_next/static/chunks/app.js";
+    let enc = |r: &Res| {
+        r.headers
+            .get(header::CONTENT_ENCODING)
+            .map(|v| v.to_str().unwrap().to_string())
+    };
+    let vary = |r: &Res| {
+        r.headers
+            .get(header::VARY)
+            .map(|v| v.to_str().unwrap().to_string())
+    };
+
+    let r = send(
+        &t,
+        "GET",
+        js,
+        None,
+        "",
+        &[("accept-encoding", "gzip, deflate, br")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body, "BR-app");
+    assert_eq!(enc(&r).as_deref(), Some("br"));
+    assert_eq!(vary(&r).as_deref(), Some("Accept-Encoding"));
+    assert_eq!(
+        r.headers[header::CONTENT_TYPE],
+        "application/javascript; charset=utf-8"
+    );
+    assert_eq!(r.headers[header::CONTENT_LENGTH], "6");
+    assert_eq!(
+        r.headers[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+
+    // gzip seul, ou brotli refusé (q=0) : variante .gz.
+    for ae in ["gzip", "br;q=0, gzip;q=0.8"] {
+        let r = send(&t, "GET", js, None, "", &[("accept-encoding", ae)]).await;
+        assert_eq!(r.body, "GZ-app", "{ae}");
+        assert_eq!(enc(&r).as_deref(), Some("gzip"), "{ae}");
+        assert_eq!(vary(&r).as_deref(), Some("Accept-Encoding"), "{ae}");
+    }
+
+    // Sans Accept-Encoding (ou rien d'accepté) : fichier brut, Vary quand même.
+    for h in [vec![], vec![("accept-encoding", "identity")]] {
+        let r = send(&t, "GET", js, None, "", &h).await;
+        assert_eq!(r.body, "<_next/static/chunks/app.js>");
+        assert_eq!(enc(&r), None);
+        assert_eq!(vary(&r).as_deref(), Some("Accept-Encoding"));
+    }
+
+    // HEAD : en-têtes de la variante, corps vide.
+    let r = send(&t, "HEAD", js, None, "", &[("accept-encoding", "br")]).await;
+    assert_eq!(r.body, "");
+    assert_eq!(enc(&r).as_deref(), Some("br"));
+    assert_eq!(r.headers[header::CONTENT_LENGTH], "6");
+
+    // Page protégée : la variante passe après la règle d'accès.
+    let r = send(
+        &t,
+        "GET",
+        "/matchs",
+        Some("frais"),
+        "",
+        &[("accept-encoding", "br")],
+    )
+    .await;
+    assert_eq!(r.body, "BR-matchs");
+    assert_eq!(enc(&r).as_deref(), Some("br"));
+    assert_eq!(r.headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+    assert_eq!(r.headers[header::CACHE_CONTROL], "no-store");
+    let r = send(&t, "GET", "/matchs", None, "", &[("accept-encoding", "br")]).await;
+    assert_eq!(r.status, StatusCode::TEMPORARY_REDIRECT);
+
+    // Fichier sans variante (dev local) : comportement inchangé, pas de Vary.
+    let r = send(
+        &t,
+        "GET",
+        "/matchs.txt",
+        Some("frais"),
+        "",
+        &[("accept-encoding", "br, gzip")],
+    )
+    .await;
+    assert_eq!(r.body, "<matchs.txt>");
+    assert_eq!(enc(&r), None);
+    assert_eq!(vary(&r), None);
+
+    // Variante plus ancienne que l'original (export refait sans précompression) : ignorée.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(out.join("_next/static/chunks/app.js.br"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let r = send(&t, "GET", js, None, "", &[("accept-encoding", "br")]).await;
+    assert_eq!(r.body, "<_next/static/chunks/app.js>");
+    assert_eq!(enc(&r), None);
+}
+
+#[tokio::test]
+async fn logos_publics_avec_cache_long() {
+    let t = setup(true);
+    let out = t._dir.path().join("out");
+    std::fs::create_dir_all(out.join("logos/nba/96")).unwrap();
+    std::fs::write(out.join("logos/nba/96/lal.webp"), "RIFF").unwrap();
+    let r = get(&t, "/logos/nba/96/lal.webp", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers[header::CONTENT_TYPE], "image/webp");
+    assert_eq!(
+        r.headers[header::CACHE_CONTROL],
+        "public, max-age=2592000, immutable"
+    );
+    assert!(r.headers.get(header::VARY).is_none());
+}
+
+#[test]
+fn precompression_d_un_dossier() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let js = "const a = 1;\n".repeat(400);
+    std::fs::create_dir_all(root.join("_next/static")).unwrap();
+    std::fs::write(root.join("_next/static/a.js"), &js).unwrap();
+    std::fs::write(root.join("index.html"), "<p>x</p>".repeat(300)).unwrap();
+    std::fs::write(root.join("petit.css"), "a{}").unwrap();
+    std::fs::write(root.join("logo.webp"), vec![7u8; 5000]).unwrap();
+    let n = basketland_server::precompress::precompress_dir(root).unwrap();
+    assert_eq!(n, 2);
+    let mut out = String::new();
+    brotli::Decompressor::new(
+        std::fs::File::open(root.join("_next/static/a.js.br")).unwrap(),
+        4096,
+    )
+    .read_to_string(&mut out)
+    .unwrap();
+    assert_eq!(out, js);
+    let mut out = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(root.join("_next/static/a.js.gz")).unwrap())
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(out, js);
+    assert!(root.join("index.html.br").exists() && root.join("index.html.gz").exists());
+    // Trop petit pour y gagner, ou déjà compressé : pas de variante.
+    assert!(!root.join("petit.css.br").exists());
+    assert!(!root.join("logo.webp.br").exists() && !root.join("logo.webp.gz").exists());
+    // Relance : variantes refaites, pas de variante de variante.
+    assert_eq!(
+        basketland_server::precompress::precompress_dir(root).unwrap(),
+        2
+    );
+    assert!(!root.join("_next/static/a.js.br.br").exists());
+}

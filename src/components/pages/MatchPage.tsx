@@ -2,14 +2,17 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useEffect } from 'react';
 import MatchClient from '@/components/MatchClient';
 import StatsPanel from '@/components/StatsPanel';
 import MatchHeader from '@/components/match/MatchHeader';
 import Countdown from '@/components/match/Countdown';
+import ReplayAdmin from '@/components/match/ReplayAdmin';
 import ReplayWatcher from '@/components/match/ReplayWatcher';
 import StatusWatcher from '@/components/match/StatusWatcher';
 import TeamLogo from '@/components/ui/TeamLogo';
 import { FICHE_ROOT_ID } from '@/components/match/format';
+import { prefetchStats } from '@/components/match/matchData';
 import { PageData, useDocumentMeta } from '@/components/page/pageData';
 import type { MatchPage as MatchData } from '@/components/page/types';
 import { teamInfo } from '@/lib/teams';
@@ -23,6 +26,8 @@ import { parisDateLabel } from '@/lib/time';
  */
 export default function MatchPage() {
   const id = (usePathname() ?? '').split('/')[2] ?? '';
+  // V6 : les stats partent en même temps que les données de la fiche.
+  useEffect(() => prefetchStats(id), [id]);
   return <PageData<MatchData> url={`/api/pages/matchs/${id}`}>{(d) => <Match d={d} />}</PageData>;
 }
 
@@ -32,7 +37,7 @@ function Match({ d }: { d: MatchData }) {
   const isFinal = match.status === 'final';
   const isLive = match.status === 'live';
   const upcoming = !isFinal && !isLive;
-  const items = d.plays;
+  const playsCount = d.plays_count;
   const hasVideo = d.has_video;
   const away = teamInfo(match.away.abbr);
   const home = teamInfo(match.home.abbr);
@@ -76,6 +81,9 @@ function Match({ d }: { d: MatchData }) {
             isAdmin={isAdmin}
           />
         )}
+
+        {/* Administrateurs : mauvais replay → dissocier et relancer la recherche. */}
+        {hasVideo && isFinal && isAdmin && <ReplayAdmin matchId={match.id} />}
 
         {isFinal && !hasVideo && (
           <Notice
@@ -140,13 +148,13 @@ function Match({ d }: { d: MatchData }) {
           </section>
         )}
 
-        {(isFinal || items.length > 0) && (
+        {(isFinal || playsCount > 0) && (
           <StatsPanel
             matchId={match.id}
             final={isFinal}
             awayAbbr={match.away.abbr}
             homeAbbr={match.home.abbr}
-            plays={items}
+            playsCount={playsCount}
             hasVideo={hasVideo}
           />
         )}

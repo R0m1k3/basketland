@@ -62,9 +62,9 @@ export default function Hero({ game, kicker }: { game: GameView; kicker: string 
     >
       {/* Filigranes */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={teamLogoUrl(away.abbr)} alt="" aria-hidden="true" className="watermark -left-24 -top-16 h-[420px] w-[420px] -rotate-12" />
+      <img src={teamLogoUrl(away.abbr, 420)} alt="" aria-hidden="true" className="watermark -left-24 -top-16 h-[420px] w-[420px] -rotate-12" />
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={teamLogoUrl(home.abbr)} alt="" aria-hidden="true" className="watermark -bottom-24 -right-24 h-[420px] w-[420px] rotate-12" />
+      <img src={teamLogoUrl(home.abbr, 420)} alt="" aria-hidden="true" className="watermark -bottom-24 -right-24 h-[420px] w-[420px] rotate-12" />
       {/* Assombrissement pour la lisibilité */}
       <div className="pointer-events-none absolute inset-0 -z-0 bg-[radial-gradient(70%_90%_at_50%_45%,rgba(11,11,14,.78),rgba(11,11,14,.35)_70%,rgba(11,11,14,.15))]" />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-ink-950/90 to-transparent" />

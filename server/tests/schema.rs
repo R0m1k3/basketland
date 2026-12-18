@@ -3,7 +3,7 @@
 //! relevé par les scripts de fixtures sur une base neuve de `db.ts`), et une
 //! base ancienne reçoit les colonnes ajoutées depuis, comme `migrate`.
 
-use basketland_server::schema::{ensure_schema, migrate, SCHEMA_SQL};
+use basketland_server::schema::{ensure_schema, migrate, SCHEMA_SQL, VIDEO_OK_ID_INDEX};
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -18,12 +18,13 @@ fn master(c: &Connection) -> Vec<String> {
 }
 
 /// Colonnes de `matches` ajoutées par `migrate` depuis le retrait de Node
-/// (NBA Cup, diffusion en France) : absentes des bases des fixtures.
-const SINCE_NODE: &str = ", competition TEXT DEFAULT '', tv_fr TEXT DEFAULT ''";
+/// (NBA Cup, diffusion en France, replay de repli, essais des stats) :
+/// absentes des bases des fixtures.
+const SINCE_NODE: &str = ", competition TEXT DEFAULT '', tv_fr TEXT DEFAULT '', video_provisional INTEGER NOT NULL DEFAULT 0, stats_attempts INTEGER NOT NULL DEFAULT 0, stats_next_at TEXT";
 
 fn node_schema(fixture: &str) -> Vec<String> {
     let fx: Value = serde_json::from_str(fixture).unwrap();
-    fx["schema"]
+    let mut out: Vec<String> = fx["schema"]
         .as_array()
         .unwrap()
         .iter()
@@ -44,7 +45,10 @@ fn node_schema(fixture: &str) -> Vec<String> {
                 s.to_string()
             }
         })
-        .collect()
+        .collect();
+    // Index unique des replays (une vidéo ok.ru = un match), créé par `migrate`.
+    out.push(VIDEO_OK_ID_INDEX.to_string());
+    out
 }
 
 #[test]
@@ -103,7 +107,10 @@ fn ancienne_base_migree_comme_node() {
     assert!(cols("matches").ends_with(&[
         "video_kind".to_string(),
         "competition".to_string(),
-        "tv_fr".to_string()
+        "tv_fr".to_string(),
+        "video_provisional".to_string(),
+        "stats_attempts".to_string(),
+        "stats_next_at".to_string()
     ]));
     assert!(cols("commentary_tracks").ends_with(&[
         "complete".to_string(),
@@ -146,4 +153,72 @@ fn dossier_non_inscriptible_message_explicite() {
         e.ends_with("sur Unraid, chown -R 1000:1000 /mnt/user/appdata/basketland"),
         "{e}"
     );
+}
+
+/// B1 : une base de production avec des doublons de `video_ok_id` démarre ;
+/// le match le plus fiable garde la vidéo (ancres manuelles ou OCR, sinon le
+/// plus ancien), les autres repassent en recherche, puis l'index unique est
+/// créé.
+#[test]
+fn doublons_de_replay_regles_avant_l_index_unique() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("basketland.db");
+    let c = Connection::open(&file).unwrap();
+    c.execute_batch(SCHEMA_SQL).unwrap();
+    let ins = |id: i64, date: &str, ok: &str| {
+        c.execute(
+            "INSERT INTO matches (id, espn_id, season, season_type, date_utc, home_abbr, home_name, away_abbr, away_name, status,
+               video_ok_id, video_available, video_duration, video_checked_at, created_at, updated_at)
+             VALUES (?1, ?1, 2026, 'regular', ?2, 'LAC', 'LA Clippers', 'LAL', 'Los Angeles Lakers', 'final', ?3, 1, 8000, 'x', 'x', 'x')",
+            rusqlite::params![id, date, ok],
+        )
+        .unwrap();
+    };
+    // Vidéo A : trois matchs ; le plus récent porte une ancre manuelle.
+    ins(1, "2026-10-28T02:00:00.000Z", "A");
+    ins(2, "2026-10-29T02:00:00.000Z", "A");
+    ins(3, "2026-10-30T02:00:00.000Z", "A");
+    // Vidéo B : deux matchs sans ancre (le plus ancien la garde).
+    ins(4, "2026-11-02T02:00:00.000Z", "B");
+    ins(5, "2026-11-01T02:00:00.000Z", "B");
+    // Vidéo C : un seul match, intact.
+    ins(6, "2026-11-03T02:00:00.000Z", "C");
+    c.execute_batch(
+        "INSERT INTO sync_anchors (match_id, period, clock_sec, video_ts, method) VALUES (3, 1, 600, 50, 'manual');
+         INSERT INTO sync_anchors (match_id, period, clock_sec, video_ts, method) VALUES (1, 1, 600, 50, 'audio');
+         INSERT INTO commentary_tracks (match_id, ok_id, transcribe_model, translate_model, created_at) VALUES (1, 'A', 'w', 't', 'x');",
+    )
+    .unwrap();
+    drop(c);
+    ensure_schema(&file).unwrap();
+    let c = Connection::open(&file).unwrap();
+    let videos: Vec<(i64, Option<String>, i64, Option<String>)> = {
+        let mut st = c
+            .prepare("SELECT id, video_ok_id, video_available, video_checked_at FROM matches ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(
+        videos,
+        vec![
+            (1, None, 0, None),
+            (2, None, 0, None),
+            (3, Some("A".into()), 1, Some("x".into())),
+            (4, None, 0, None),
+            (5, Some("B".into()), 1, Some("x".into())),
+            (6, Some("C".into()), 1, Some("x".into())),
+        ]
+    );
+    // Données des matchs remis en recherche effacées ; l'ancre gardée reste.
+    let n = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(n("SELECT COUNT(*) FROM sync_anchors WHERE match_id = 1"), 0);
+    assert_eq!(n("SELECT COUNT(*) FROM commentary_tracks"), 0);
+    assert_eq!(n("SELECT COUNT(*) FROM sync_anchors WHERE match_id = 3"), 1);
+    // Index en place : un doublon est refusé.
+    assert!(c
+        .execute("UPDATE matches SET video_ok_id = 'C' WHERE id = 4", [])
+        .is_err());
 }

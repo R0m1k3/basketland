@@ -362,18 +362,44 @@ impl Mp4Cache {
 /// connexion, un bloc d'un seul tenant mettait ≈ 4 s à arriver. Erreur si
 /// un morceau manque ou est incomplet (bloc en fin de fichier).
 async fn fetch_split(fetch: &RangeFetch, k: u64) -> Result<(Bytes, u64), String> {
-    let part = BLOCK / URGENT_PARTS;
-    let parts = (0..URGENT_PARTS).map(|i| {
-        let a = k * BLOCK + i * part;
-        fetch(a, a + part - 1)
-    });
-    let mut buf = Vec::with_capacity(BLOCK as usize);
-    let mut total = 0;
-    for r in futures_util::future::join_all(parts).await {
-        let (bytes, t) = r?;
-        if bytes.len() as u64 != part {
-            return Err("morceau incomplet".into());
+    fetch_parts(fetch, k * BLOCK, (k + 1) * BLOCK - 1, URGENT_PARTS).await
+}
+
+/// Octets `start..=end` en `parts` requêtes parallèles (plages contiguës, la
+/// dernière éventuellement plus courte), remis bout à bout ; rend aussi la
+/// taille totale annoncée. Erreur dès qu'un morceau échoue ou arrive
+/// incomplet : les autres sont abandonnés (connexions fermées). Sert aux
+/// blocs MP4 et aux segments HLS attendus par le lecteur.
+pub async fn fetch_parts(
+    fetch: &RangeFetch,
+    start: u64,
+    end: u64,
+    parts: u64,
+) -> Result<(Bytes, u64), String> {
+    if end < start {
+        return Err("plage vide".into());
+    }
+    let len = end - start + 1;
+    let parts = parts.clamp(1, len);
+    let size = len.div_ceil(parts);
+    let spans: Vec<(u64, u64)> = (0..parts)
+        .map(|i| (start + i * size, (start + (i + 1) * size - 1).min(end)))
+        .filter(|(a, b)| a <= b)
+        .collect();
+    let futs = spans.iter().map(|&(a, b)| {
+        let f = fetch(a, b);
+        async move {
+            let (bytes, total) = f.await?;
+            if bytes.len() as u64 != b - a + 1 {
+                return Err::<_, String>("morceau incomplet".into());
+            }
+            Ok((bytes, total))
         }
+    });
+    let got = futures_util::future::try_join_all(futs).await?;
+    let mut buf = Vec::with_capacity(len as usize);
+    let mut total = 0;
+    for (bytes, t) in got {
         total = t;
         buf.extend_from_slice(&bytes);
     }
@@ -405,6 +431,39 @@ mod tests {
         assert!(c.idle_ms() >= 60, "inactif pendant la pause");
         assert!(body.next().await.is_some());
         assert!(c.idle_ms() < 60, "bloc suivant envoyé : actif");
+    }
+
+    /// Morceaux parallèles remis dans l'ordre, octets identiques ; un morceau
+    /// en erreur fait échouer l'ensemble.
+    #[tokio::test]
+    async fn morceaux_paralleles_dans_l_ordre() {
+        let data: Arc<Vec<u8>> = Arc::new((0..1000u32).map(|i| (i * 7 % 251) as u8).collect());
+        let d = data.clone();
+        let fetch: RangeFetch = Arc::new(move |a, b| {
+            let d = d.clone();
+            async move {
+                // Le premier morceau arrive le dernier.
+                if a == 100 {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Ok((Bytes::copy_from_slice(&d[a as usize..=b as usize]), 1000))
+            }
+            .boxed()
+        });
+        let (b, total) = fetch_parts(&fetch, 100, 998, 4).await.unwrap();
+        assert_eq!(total, 1000);
+        assert_eq!(&b[..], &data[100..=998]);
+        let bad: RangeFetch = Arc::new(|a, _| {
+            async move {
+                if a > 0 {
+                    Err("plage ignorée".to_string())
+                } else {
+                    Ok((Bytes::from(vec![0u8; 10]), 40))
+                }
+            }
+            .boxed()
+        });
+        assert!(fetch_parts(&bad, 0, 39, 4).await.is_err());
     }
 
     #[test]

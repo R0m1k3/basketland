@@ -70,7 +70,7 @@ function Team({ d }: { d: TeamData }) {
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={teamLogoUrl(abbr)}
+          src={teamLogoUrl(abbr, 560)}
           alt=""
           aria-hidden="true"
           className="pointer-events-none absolute -right-16 -top-20 -z-10 h-[460px] w-[460px] rotate-[-10deg] select-none opacity-[0.16] sm:-right-10 sm:h-[560px] sm:w-[560px]"
@@ -92,7 +92,7 @@ function Team({ d }: { d: TeamData }) {
             <TeamLogo abbr={abbr} size={128} className="hidden sm:inline-flex" />
             <div className="min-w-0">
               <p className="text-sm font-semibold uppercase tracking-[0.22em] text-paper-dim sm:text-base">{t.city}</p>
-              <h1 id="team-title" className="font-display text-5xl font-extrabold uppercase leading-[0.85] tracking-tight sm:text-7xl lg:text-8xl">
+              <h1 id="team-title" className="font-display text-5xl font-bold uppercase leading-[0.85] tracking-tight sm:text-7xl lg:text-8xl">
                 {t.nick}
               </h1>
             </div>

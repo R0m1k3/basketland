@@ -931,6 +931,7 @@ async fn statuts_de_la_file_comme_node() {
                 duration: None,
                 available: false,
                 kind: None,
+                provisional: false,
             },
         )
     })

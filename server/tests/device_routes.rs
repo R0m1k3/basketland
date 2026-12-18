@@ -32,7 +32,12 @@ async fn call(
         .uri(uri)
         .header(header::HOST, "nas:3012")
         .header(header::ORIGIN, "http://nas:3012")
-        .header("x-forwarded-for", ip);
+        .header("x-forwarded-for", ip)
+        // Pair = proxy local (de confiance) : `X-Forwarded-For` donne l'adresse du client.
+        .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            40_000,
+        ))));
     if body.is_some() {
         b = b.header(header::CONTENT_TYPE, "application/json");
     }

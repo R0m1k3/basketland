@@ -236,7 +236,7 @@ function GroupTable({ name, played, total, rows }: { name: string; played: numbe
                   <span className="spoil-show num text-paper-mute">{i + 1}</span>
                 </td>
                 <td className="px-2 py-2">
-                  <Link href={`/equipes/${r.abbr}`} className="flex min-w-0 items-center gap-2 hover:text-flame-hot">
+                  <Link prefetch={false} href={`/equipes/${r.abbr}`} className="flex min-w-0 items-center gap-2 hover:text-flame-hot">
                     <TeamLogo abbr={r.abbr} size={24} />
                     <span className="truncate font-display font-bold uppercase tracking-wide">{t.nick}</span>
                     {r.qualified && (
@@ -353,6 +353,7 @@ function BracketGame({ game, today }: { game: GameView; today: string }) {
   return (
     <div className="cup-card relative rounded-xl border px-4 py-3">
       <Link
+        prefetch={false}
         href={`/matchs/${game.id}`}
         aria-label={`${teamInfo(game.away.abbr).nick} contre ${teamInfo(game.home.abbr).nick}`}
         className="absolute inset-0 z-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cup"

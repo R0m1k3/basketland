@@ -254,6 +254,7 @@ fn insert(db: &Db, id: i64, ok_id: Option<&str>, hours_ago: i64, duration: Optio
                     duration: Some(duration.unwrap_or(7480.0)),
                     available: true,
                     kind: None,
+                    provisional: false,
                 },
             )?;
         }
@@ -918,6 +919,47 @@ async fn route_ancre_validee_strictement() {
     )
     .await;
     assert_eq!(d["error"], "prolongation 2 absente du play-by-play");
+}
+
+/// B6 : lot d'ancres brutes — tout est validé avant d'écrire. Une ancre
+/// hors bornes (`period` 99) : 400 et aucune ligne modifiée, réglages
+/// compris ; un lot valide est converti avec les offsets de la requête.
+#[tokio::test]
+async fn route_lot_d_ancres_tout_ou_rien() {
+    let _l = LOCK.lock().await;
+    let t = route_setup();
+    let settings = |t: &T| t.db.with(|c| adb::sync_settings_json(c, ID)).unwrap();
+    let before = settings(&t);
+    for bad in [
+        json!({ "period": 99, "clock_sec": 84, "video_ts": 3700 }),
+        json!({ "period": 2, "clock_sec": 9999, "video_ts": 3700 }),
+        json!({ "period": 5, "clock_sec": 400, "video_ts": 3700 }),
+    ] {
+        let (s, d) = post(
+            &t,
+            json!({ "global_offset": 7, "anchors": [
+                { "period": 2, "clock_sec": 84, "video_ts": 3600 },
+                bad
+            ] }),
+        )
+        .await;
+        assert_eq!(s, 400, "{d}");
+        assert!(manual_anchors(&t).is_empty());
+        assert_eq!(settings(&t), before);
+    }
+    // Lot valide : offsets de la requête appliqués à la conversion, une transaction.
+    let (s, _) = post(
+        &t,
+        json!({ "global_offset": 7, "quarter_offsets": { "2": 3 }, "anchors": [
+            { "period": 2, "clock_sec": 84, "video_ts": 3600 },
+            { "period": 3, "clock_sec": 600, "video_ts": 5000 }
+        ] }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let a = manual_anchors(&t);
+    let ts: Vec<Value> = a.iter().map(|x| x["video_ts"].clone()).collect();
+    assert_eq!(ts, vec![json!(3590), json!(4993)]);
 }
 
 #[tokio::test]

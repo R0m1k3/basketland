@@ -28,6 +28,7 @@ export default function TeamTile({
 
   return (
     <Link
+      prefetch={false}
       href={`/equipes/${team.abbr}`}
       aria-label={`${team.city} ${team.nick}${record ? `, bilan ${record.wins} victoires ${record.losses} défaites` : ''}`}
       className="group relative isolate flex items-center gap-4 overflow-hidden rounded-2xl border border-ink-700/70 bg-ink-900 p-4 transition duration-300 hover:-translate-y-0.5 hover:border-[var(--team)] hover:shadow-[0_18px_40px_-20px_var(--team)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flame"
@@ -41,7 +42,7 @@ export default function TeamTile({
       <span className="absolute inset-y-0 left-0 w-[3px]" style={{ background: team.accent }} aria-hidden="true" />
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src={teamLogoUrl(team.abbr)}
+        src={teamLogoUrl(team.abbr, 128)}
         alt=""
         aria-hidden="true"
         loading="lazy"
@@ -50,7 +51,7 @@ export default function TeamTile({
       <TeamLogo abbr={team.abbr} size={52} className="transition-transform duration-300 group-hover:scale-110" />
       <div className="min-w-0 flex-1">
         <div className="truncate text-[11px] font-semibold uppercase tracking-[0.16em] text-paper-mute">{team.city}</div>
-        <div className="truncate font-display text-[22px] font-extrabold uppercase leading-none tracking-tight">{team.nick}</div>
+        <div className="truncate font-display text-[22px] font-bold uppercase leading-none tracking-tight">{team.nick}</div>
         <div className="mt-1.5 truncate text-xs text-paper-mute">
           {next && opp ? (
             <>
