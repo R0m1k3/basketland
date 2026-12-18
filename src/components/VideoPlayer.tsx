@@ -348,6 +348,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     let mediaRecoveries = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let cleanupDiag = () => {};
+    let nativeSrc = false; // HLS natif (iOS) : `video.src` posé à la main
 
     (async () => {
       // Version « light » (≈ 40 % de script en moins) : le lecteur n'utilise ni
@@ -360,6 +361,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
         if (video.canPlayType('application/vnd.apple.mpegurl')) {
           video.preload = 'metadata';
           video.src = src;
+          nativeSrc = true;
         } else setError('Ce navigateur ne sait pas lire ce flux vidéo.');
         return;
       }
@@ -414,6 +416,8 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
         setError(errorMessage(data));
         hls.destroy();
         hlsRef.current = null;
+        // Instance détruite : un survol ou un clic ne doit plus la relancer.
+        startLoadRef.current = () => undefined;
       });
       // Diagnostic : un gel de plus d'1,5 s en lecture (pas un saut, pas le
       // démarrage) est signalé au serveur, qui l'écrit dans les logs avec la
@@ -475,6 +479,11 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
       hlsRef.current?.destroy();
       hlsRef.current = null;
       startLoadRef.current = () => undefined;
+      if (nativeSrc) {
+        // Sans cela, iOS garde la connexion ouverte sur l'ancienne source.
+        video.removeAttribute('src');
+        video.load();
+      }
     };
   }, [src, kind, reloadKey, switchMp4]);
 
@@ -860,10 +869,9 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       const inPlayer = !!t && !!shellRef.current?.contains(t);
-      // Raccourcis actifs seulement si le lecteur est visible (ou a le focus).
-      const r = shellRef.current?.getBoundingClientRect();
-      const visible = !!r && r.bottom > 0 && r.top < window.innerHeight;
-      if (!inPlayer && !visible && !document.fullscreenElement) return;
+      // Raccourcis actifs seulement quand le lecteur a le focus (ou en plein
+      // écran) : ailleurs, espace et flèches servent à la page (défilement, onglets).
+      if (!inPlayer && !document.fullscreenElement) return;
       const onControl = !!t && /^(BUTTON|A)$/.test(t.tagName);
       switch (e.key) {
         case ' ':
@@ -1023,12 +1031,13 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
       ref={shellRef}
       className={`player group/player isolate overflow-hidden bg-black ${
         tv && fullscreen ? 'fixed inset-0 z-[2147483000] h-full w-full' : 'relative aspect-video w-full sm:rounded-2xl'
-      } ${fullscreen ? '' : 'shadow-card ring-1 ring-ink-700/80'} ${showControls ? '' : 'cursor-none'}`}
+      } ${fullscreen ? '' : 'shadow-card ring-1 ring-ink-700/80'} ${showControls ? '' : 'cursor-none'} ${tv ? '' : 'focus:outline-none'}`}
       style={{ '--sub-scale': SUB_SCALE[subSize] } as React.CSSProperties}
       onPointerMove={poke}
       onPointerEnter={warmUp}
       onFocusCapture={warmUp}
-      tabIndex={tv && started ? 0 : undefined}
+      // PC : -1 = un clic sur l'image donne le focus au cadre (raccourcis clavier) sans l'ajouter à la tabulation.
+      tabIndex={tv ? (started ? 0 : undefined) : -1}
       data-nav={tv ? 'manual' : undefined}
       data-fs={tv && fullscreen ? '' : undefined}
       aria-label={tv ? 'Lecteur : OK lecture ou pause, gauche et droite pour reculer ou avancer' : undefined}
