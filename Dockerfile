@@ -66,11 +66,15 @@ ENV CUDA_VISIBLE_DEVICES=0
 # des centaines de Mo réservés et jamais rendus.
 ENV MALLOC_ARENA_MAX=2
 
-# OCR du bandeau de score : libtesseract5 (dans la base) avec le MÊME modèle
-# de langue que tesseract.js (`eng.traineddata` 4.0.0_best_int).
-COPY --from=builder /app/node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz /usr/share/basketland/tessdata/
+# OCR du bandeau de score : libtesseract5 (dans la base) avec le modèle de
+# langue `eng.traineddata` 4.0.0_best_int, celui que lisait tesseract.js (paquet
+# npm @tesseract.js-data/eng 1.0.0, publié par jsDelivr). Téléchargé ici avec
+# son empreinte sha256 : le build échoue si le fichier change.
+ADD --checksum=sha256:45b4cb346724ac1774f1c36f42f182b887bcdb28ebe63e6fff90ac41f3fcff91 \
+    https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int/eng.traineddata.gz \
+    /usr/share/basketland/tessdata/eng.traineddata.gz
 RUN gunzip /usr/share/basketland/tessdata/eng.traineddata.gz
-# Un seul fil OpenMP, comme tesseract.js (WASM) : l'analyse est une tâche de
+# Un seul fil OpenMP : l'analyse est une tâche de
 # fond en priorité basse, elle ne doit pas occuper tous les cœurs du NAS.
 ENV TESSDATA_PREFIX=/usr/share/basketland/tessdata
 ENV OMP_THREAD_LIMIT=1

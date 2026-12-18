@@ -1,7 +1,8 @@
 //! Tesseract natif (fonction cargo `ocr`) face à tesseract.js : mêmes images
-//! que `tests/real-frames.test.ts` et `tests/scoreboard.test.ts`, mêmes
-//! données de langue (`eng.traineddata` 4.0.0_best_int de
-//! `@tesseract.js-data/eng`, décompressé si `TESSDATA_PREFIX` n'est pas posé).
+//! que les anciens tests vitest `real-frames` et `scoreboard`, mêmes
+//! données de langue (`eng.traineddata` 4.0.0_best_int, désigné par
+//! `TESSDATA_PREFIX` ; l'image Docker et la CI le téléchargent avec son
+//! empreinte sha256, voir `Dockerfile`).
 //!
 //! - mêmes règles que les tests de Node (bandeau localisé, période + chrono
 //!   lus sur au moins 80 % des images où le bandeau est lisible, jamais de
@@ -24,33 +25,12 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// Données de langue de tesseract.js (ou celles déjà désignées par `TESSDATA_PREFIX`).
+/// Données de langue : `TESSDATA_PREFIX` (le modèle `eng` 4.0.0_best_int de
+/// l'image Docker, voir `Dockerfile`), sinon celles du système.
 fn engine() -> TesseractEngine {
-    static DIR: OnceLock<Option<tempfile::TempDir>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        if std::env::var_os("TESSDATA_PREFIX").is_some() {
-            return None;
-        }
-        let gz = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz");
-        if !gz.exists() {
-            eprintln!(
-                "données de tesseract.js absentes ({}) : données de langue du système",
-                gz.display()
-            );
-            return None;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let out = std::process::Command::new("gunzip")
-            .arg("-c")
-            .arg(&gz)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        std::fs::write(dir.path().join("eng.traineddata"), out.stdout).unwrap();
-        std::env::set_var("TESSDATA_PREFIX", dir.path());
-        Some(dir)
-    });
+    if std::env::var_os("TESSDATA_PREFIX").is_none() {
+        eprintln!("TESSDATA_PREFIX absent : données de langue du système");
+    }
     TesseractEngine::new().expect("Tesseract natif")
 }
 

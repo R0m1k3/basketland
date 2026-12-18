@@ -3,13 +3,7 @@
  * exactement ce que calculaient les pages serveur. Les `Map` de Node
  * (`dayCounts`, `seasonRecords`) y sont des objets ; `undefined` y est `null`.
  */
-import type { Activity } from '@/lib/activity';
-import type { PublicUser, UserRole } from '@/lib/db';
-import type { StandingRow } from '@/lib/espn';
-import type { Linescore } from '@/lib/linescore';
-import type { MatchDto, TvFr } from '@/lib/present';
-import type { DayCount, GameView, TeamRecord } from '@/lib/queries';
-import type { MinimaxSettingsView, OpenAiSettingsView } from '@/lib/settings';
+import type { Activity, DayCount, GameView, Linescore, MatchDto, MinimaxSettingsView, OpenAiSettingsView, PublicUser, StandingRow, TeamRecord, TvFr, UserRole } from '@/lib/dto';
 import type { TeamInfo } from '@/lib/teams';
 import type { SpoilerMode } from '@/components/ui/spoiler-keys';
 import type { PlayLite, PlayPosition } from '@/components/MatchClient';

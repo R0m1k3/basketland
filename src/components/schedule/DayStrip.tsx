@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { DayCount } from '@/lib/queries';
+import type { DayCount } from '@/lib/dto';
 import { shiftKey } from '@/lib/dayKeys';
 import { IconChevronLeft, IconChevronRight } from '@/components/ui/Icons';
 import ScrollToSelected from './ScrollToSelected';

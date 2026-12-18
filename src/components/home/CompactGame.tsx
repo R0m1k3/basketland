@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { GameView } from '@/lib/queries';
+import type { GameView } from '@/lib/dto';
 import { teamInfo, teamLogoUrl } from '@/lib/teams';
 import StatusPill from '@/components/ui/StatusPill';
 import { gameLabel, outcome } from '@/components/schedule/GameRow';

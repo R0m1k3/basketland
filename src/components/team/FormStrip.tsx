@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { GameView } from '@/lib/queries';
+import type { GameView } from '@/lib/dto';
 import { teamInfo } from '@/lib/teams';
 import { RevealButton } from '@/components/ui/Score';
 

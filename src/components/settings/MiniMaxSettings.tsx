@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import type { MinimaxSettingsView } from '@/lib/settings';
+import type { MinimaxSettingsView } from '@/lib/dto';
 import { MINIMAX_TEXT_MODELS } from '@/lib/minimaxCatalog';
 import { postJson } from '@/components/auth/client';
 import { IconKey } from '@/components/ui/Icons';

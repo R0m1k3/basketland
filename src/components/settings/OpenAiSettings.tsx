@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import type { OpenAiSettingsView } from '@/lib/settings';
+import type { OpenAiSettingsView } from '@/lib/dto';
 import Field from '@/components/auth/Field';
 import { postJson } from '@/components/auth/client';
 import { IconKey } from '@/components/ui/Icons';

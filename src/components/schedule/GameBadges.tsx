@@ -1,4 +1,4 @@
-import type { GameView } from '@/lib/queries';
+import type { GameView } from '@/lib/dto';
 import { IconChart, IconPlay } from '@/components/ui/Icons';
 import VfBadge from '@/components/ui/VfBadge';
 import { CupBadge, TvBadges } from '@/components/ui/TvBadge';

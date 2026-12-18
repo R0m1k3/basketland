@@ -1,4 +1,4 @@
-import type { VfState } from '@/lib/queries';
+import type { VfState } from '@/lib/dto';
 import { IconSubtitles } from '@/components/ui/Icons';
 
 /**
