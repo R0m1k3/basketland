@@ -3,7 +3,10 @@
 //! relevé par les scripts de fixtures sur une base neuve de `db.ts`), et une
 //! base ancienne reçoit les colonnes ajoutées depuis, comme `migrate`.
 
-use basketland_server::schema::{ensure_schema, migrate, SCHEMA_SQL, VIDEO_OK_ID_INDEX};
+use basketland_server::schema::{
+    ensure_schema, migrate, run_migrations, Migration, SCHEMA_SQL, SCHEMA_VERSION,
+    VIDEO_OK_ID_INDEX,
+};
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -221,4 +224,84 @@ fn doublons_de_replay_regles_avant_l_index_unique() {
     assert!(c
         .execute("UPDATE matches SET video_ok_id = 'C' WHERE id = 4", [])
         .is_err());
+}
+
+fn user_version(c: &Connection) -> i64 {
+    c.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// R4 : une base neuve porte la version du schéma ; une base d'avant les
+/// versions (0) est migrée puis numérotée ; rejouer ne change rien.
+#[test]
+fn version_du_schema_posee_au_demarrage() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("basketland.db");
+    let c = Connection::open(&file).unwrap();
+    c.execute_batch(SCHEMA_SQL).unwrap();
+    assert_eq!(user_version(&c), 0);
+    drop(c);
+    ensure_schema(&file).unwrap();
+    ensure_schema(&file).unwrap();
+    assert_eq!(
+        user_version(&Connection::open(&file).unwrap()),
+        SCHEMA_VERSION
+    );
+}
+
+/// R4 : chaque migration est une transaction. Une migration qui échoue (ou
+/// panique) ne laisse ni demi-étape ni numéro de version avancé ; le
+/// redémarrage reprend à l'étape en échec.
+#[test]
+fn migration_en_echec_annulee_puis_reprise() {
+    let c = Connection::open_in_memory().unwrap();
+    let a: Migration = |c| c.execute_batch("CREATE TABLE a (x)");
+    let b_ko: Migration = |c| {
+        c.execute_batch("CREATE TABLE b (x); INSERT INTO a VALUES (1);")?;
+        c.execute_batch("SELECT * FROM table_inexistante")
+    };
+    let b_ok: Migration = |c| c.execute_batch("CREATE TABLE b (x); INSERT INTO a VALUES (1);");
+    let b_panic: Migration = |c| {
+        c.execute_batch("CREATE TABLE b (x)").unwrap();
+        panic!("coupure entre deux étapes");
+    };
+    let e = run_migrations(&c, &[a, b_ko]).unwrap_err();
+    assert!(e.contains("migration 2"), "{e}");
+    assert_eq!(user_version(&c), 1);
+    let tables = |c: &Connection| -> i64 {
+        c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('a','b')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(tables(&c), 1);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_migrations(&c, &[a, b_panic])
+    }));
+    assert!(r.is_err());
+    assert!(c.is_autocommit());
+    assert_eq!((user_version(&c), tables(&c)), (1, 1));
+    // Redémarrage avec la migration corrigée : schéma complet.
+    run_migrations(&c, &[a, b_ok]).unwrap();
+    assert_eq!((user_version(&c), tables(&c)), (2, 2));
+    let n: i64 = c
+        .query_row("SELECT COUNT(*) FROM a", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// R4 : base plus récente que le binaire (retour à une ancienne image) : refus.
+#[test]
+fn base_plus_recente_que_le_binaire_refusee() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("basketland.db");
+    ensure_schema(&file).unwrap();
+    let c = Connection::open(&file).unwrap();
+    c.execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
+        .unwrap();
+    drop(c);
+    let e = ensure_schema(&file).unwrap_err();
+    assert!(e.contains("plus récente"), "{e}");
 }

@@ -113,6 +113,51 @@ pub fn last_two_lines(tail: &str) -> String {
 
 // ---------------------------------------------------------------- processus surveillé
 
+/// Processus suivis encore vivants : à l'arrêt du serveur, aucun ne doit rester.
+fn live_pids() -> &'static Mutex<std::collections::HashSet<u32>> {
+    static P: std::sync::OnceLock<Mutex<std::collections::HashSet<u32>>> =
+        std::sync::OnceLock::new();
+    P.get_or_init(Mutex::default)
+}
+
+/// Arrêt du serveur : SIGTERM à tous les processus suivis, SIGKILL pour ceux
+/// qui sont encore là au bout de `grace`. Rend le nombre de processus tués de force.
+pub async fn terminate_all(grace: Duration) -> usize {
+    let pids = live_pids()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .copied()
+        .collect();
+    terminate_pids(pids, grace).await
+}
+
+/// [`terminate_all`] limité à `pids`.
+async fn terminate_pids(pids: Vec<u32>, grace: Duration) -> usize {
+    let alive = |pids: &[u32]| -> Vec<u32> {
+        let live = live_pids().lock().unwrap_or_else(|e| e.into_inner());
+        pids.iter().copied().filter(|p| live.contains(p)).collect()
+    };
+    for pid in &pids {
+        // SAFETY: simple envoi de signal à un processus enfant encore suivi.
+        unsafe {
+            libc::kill(*pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    let deadline = tokio::time::Instant::now() + grace;
+    while !alive(&pids).is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let rest = alive(&pids);
+    for pid in &rest {
+        // SAFETY: idem.
+        unsafe {
+            libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    rest.len()
+}
+
 /// Processus enfant dont la fin est suivie par une tâche (qui le récupère).
 #[derive(Clone)]
 pub struct Supervised {
@@ -125,8 +170,20 @@ impl Supervised {
     pub fn new(mut child: Child) -> Supervised {
         let pid = child.id();
         let (tx, rx) = watch::channel(None);
+        if let Some(p) = pid {
+            live_pids()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(p);
+        }
         tokio::spawn(async move {
             let st = child.wait().await.ok();
+            if let Some(p) = pid {
+                live_pids()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&p);
+            }
             let _ = tx.send(Some(st));
         });
         Supervised { pid, exit: rx }
@@ -528,5 +585,31 @@ mod tests {
         assert!(s.has_exited());
         assert!(t0.elapsed() < Duration::from_secs(5));
         assert_eq!(exit_text(s.wait().await.as_ref()), "SIGKILL");
+    }
+
+    #[tokio::test]
+    async fn arret_du_serveur_termine_les_processus_suivis() {
+        let docile = Supervised::new(
+            Command::new("sh")
+                .args(["-c", "sleep 30"])
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let tetu = Supervised::new(
+            Command::new("sh")
+                .args(["-c", "trap '' TERM; sleep 30"])
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let t0 = Instant::now();
+        let pids = vec![docile.pid().unwrap(), tetu.pid().unwrap()];
+        let forced = terminate_pids(pids, Duration::from_millis(500)).await;
+        assert_eq!(forced, 1);
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        assert_eq!(exit_text(docile.wait().await.as_ref()), "SIGTERM");
+        assert_eq!(exit_text(tetu.wait().await.as_ref()), "SIGKILL");
     }
 }

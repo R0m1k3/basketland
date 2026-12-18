@@ -95,6 +95,21 @@ fn schedule(st: AppState) {
         }
     });
 
+    // Entretien (purge des journaux et caches, sauvegarde du jour) : 10 min
+    // après le démarrage puis toutes les 6 h ; la sauvegarde du jour n'est
+    // faite qu'une fois.
+    let d = db.clone();
+    every(
+        Duration::from_secs(6 * 60 * MIN),
+        Duration::from_secs(10 * MIN),
+        move || {
+            let d = d.clone();
+            async move {
+                crate::maintenance::daily(&d).await;
+            }
+        },
+    );
+
     let d = db.clone();
     every(
         Duration::from_secs(15 * MIN),

@@ -234,6 +234,15 @@ fn columns(c: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
 /// `migrate` : migrations de colonnes, idempotentes (`CREATE TABLE IF NOT
 /// EXISTS` ne modifie pas une table existante).
 pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
+    migrate_columns(c)?;
+    // Une vidéo ok.ru = un seul match : doublons existants réglés, puis index
+    // unique (sa propre transaction, jamais bloquante pour le démarrage).
+    unique_video_ok_id(c);
+    Ok(())
+}
+
+/// Migrations de colonnes et suppression du doublage, sans l'index unique.
+fn migrate_columns(c: &Connection) -> rusqlite::Result<()> {
     let cols = columns(c, "matches")?;
     // Type de flux du replay : 'hls' ou 'mp4' ; NULL sur les lignes antérieures.
     if !cols.iter().any(|n| n == "video_kind") {
@@ -265,8 +274,6 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     if !cols.iter().any(|n| n == "stats_next_at") {
         c.execute_batch("ALTER TABLE matches ADD COLUMN stats_next_at TEXT")?;
     }
-    // Une vidéo ok.ru = un seul match : doublons existants réglés, puis index unique.
-    unique_video_ok_id(c);
     let track = columns(c, "commentary_tracks")?;
     // Piste complète (1) ou publication partielle (0) ; les pistes
     // antérieures, écrites d'un bloc, sont complètes.
@@ -305,6 +312,50 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     }
     // Doublage français retiré : ses tables (pistes et tronçons doublés) disparaissent.
     c.execute_batch("DROP TABLE IF EXISTS dub_chunks; DROP TABLE IF EXISTS dub_tracks;")
+}
+
+/// Une migration : s'exécute dans sa propre transaction (voir [`run_migrations`]).
+pub type Migration = fn(&Connection) -> rusqlite::Result<()>;
+
+/// Migrations numérotées : la n-ième porte `PRAGMA user_version` à n. Ne
+/// jamais modifier une migration publiée : en ajouter une à la fin.
+/// 1 = schéma et colonnes jusqu'ici (idempotent : les bases d'avant les
+/// numéros, à 0, y passent sans dommage).
+pub const MIGRATIONS: &[Migration] = &[baseline];
+
+/// Version du schéma que ce binaire sait lire et écrire.
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+fn baseline(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(SCHEMA_SQL)?;
+    c.execute_batch(AUTH_SCHEMA_SQL)?;
+    migrate_columns(c)
+}
+
+/// Applique les migrations manquantes, chacune dans une transaction qui
+/// pose aussi le nouveau `user_version` : un échec ou une panique n'en laisse
+/// aucune moitié et la suivante reprend à la même étape. Base plus récente
+/// que `steps` : refus (une ancienne image ne doit pas écrire dans un schéma
+/// qu'elle ne connaît pas).
+pub fn run_migrations(c: &Connection, steps: &[Migration]) -> Result<(), String> {
+    let current: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let known = steps.len() as i64;
+    if current > known {
+        return Err(format!(
+            "la base est plus récente que ce serveur (version {current}, connue : {known}) : mettez l'image à jour ou restaurez une sauvegarde"
+        ));
+    }
+    for (i, step) in steps.iter().enumerate().skip(current as usize) {
+        let n = i + 1;
+        crate::db::tx_immediate(c, || {
+            step(c)?;
+            c.execute_batch(&format!("PRAGMA user_version = {n}"))
+        })
+        .map_err(|e| format!("migration {n} : {e}"))?;
+    }
+    Ok(())
 }
 
 /// Index unique partiel : une vidéo ok.ru n'est associée qu'à un seul match.
@@ -378,9 +429,11 @@ pub fn ensure_schema(file: &Path) -> Result<(), String> {
         c.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
         )?;
-        c.execute_batch(SCHEMA_SQL)?;
-        c.execute_batch(AUTH_SCHEMA_SQL)?;
-        migrate(&c)
+        Ok(())
     };
-    run().map_err(|e| format!("schéma de la base ({}) : {e}", file.display()))
+    run().map_err(|e| format!("schéma de la base ({}) : {e}", file.display()))?;
+    run_migrations(&c, MIGRATIONS)
+        .map_err(|e| format!("schéma de la base ({}) : {e}", file.display()))?;
+    unique_video_ok_id(&c);
+    Ok(())
 }

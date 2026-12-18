@@ -1,7 +1,7 @@
 //! Tables de la traduction des commentaires (`commentary_tracks`,
 //! `commentary_cues`, `commentary_chunks`) : section « traduction des
 //! commentaires » et « traduction à la demande » de `src/lib/db.ts`, mêmes
-//! requêtes, mêmes transactions (BEGIN … COMMIT).
+//! requêtes, mêmes transactions ([`crate::db::tx`]).
 //!
 //! Les nombres sont liés en réels doubles comme le fait `node:sqlite`
 //! (l'affinité des colonnes les convertit ensuite de la même façon).
@@ -16,23 +16,7 @@ pub(crate) fn now_iso() -> String {
     crate::time::iso_utc(chrono::Utc::now())
 }
 
-/// `tx` de `db.ts` : BEGIN … COMMIT, ROLLBACK en cas d'erreur.
-pub(crate) fn tx<T>(
-    c: &Connection,
-    f: impl FnOnce() -> rusqlite::Result<T>,
-) -> rusqlite::Result<T> {
-    c.execute_batch("BEGIN")?;
-    match f() {
-        Ok(v) => {
-            c.execute_batch("COMMIT")?;
-            Ok(v)
-        }
-        Err(e) => {
-            let _ = c.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
-}
+pub(crate) use crate::db::tx;
 
 pub(crate) fn num(v: &SqlValue) -> f64 {
     match v {

@@ -460,6 +460,11 @@ pub async fn watching(
         let admin = require_admin(&st, &headers).await.is_ok();
         if let Err(r) = blocking(&st, move |md| {
             let c = &md.commentary;
+            // Seuls les matchs connus ont un spectateur : la table (en
+            // mémoire) ne grossit pas avec des identifiants inventés.
+            if c.get_match(id).is_none() {
+                return;
+            }
             c.touch_viewer_by(id, t, admin);
             // Lecture d'un administrateur : un travail explicite en cours
             // sur un autre match cède la place si celui-ci est en file.
