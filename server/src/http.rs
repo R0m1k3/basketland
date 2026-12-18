@@ -100,6 +100,12 @@ impl<T: Clone + Send + Sync + 'static> Drop for Slot<T> {
     }
 }
 
+impl<T: Clone + Send + Sync + 'static> Default for SingleFlight<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T: Clone + Send + Sync + 'static> SingleFlight<T> {
     pub const fn new() -> Self {
         SingleFlight {
