@@ -1828,3 +1828,48 @@ fn temps_restant_estime() {
     );
     assert_eq!(eta_sec(Some((0.0, 6.0)), 120_000.0, 60.0, 60.0), None);
 }
+
+// ------------------------------------------------------------------ R15 : chunks_total figé
+
+/// Une durée qui change entre deux reprises (donc un autre nombre de tronçons)
+/// n'efface pas la piste commencée (le découpage, lui, est figé par `chunk_sec`).
+#[tokio::test]
+async fn reprise_avec_une_autre_duree_garde_les_troncons() {
+    let _g = LOCK.lock().await;
+    let t = setup(&[A]);
+    let ok = ok_id(&t.db, A);
+    let meta = |total: f64| cdb::CommentaryTrackMeta {
+        ok_id: ok.clone(),
+        transcribe_model: "w".into(),
+        translate_model: "m".into(),
+        chunk_sec: Some(60.0),
+        chunks_total: Some(total),
+    };
+    let cue = cdb::CueInput {
+        seq: cdb::chunk_seq_base(0) + 1,
+        start_ts: 1.0,
+        end_ts: 2.0,
+        text_en: "Hi".into(),
+        text_fr: "Salut".into(),
+        untranslated: false,
+        emphasis: 0.0,
+        speaker: None,
+    };
+    let chunk = cdb::PublishedChunk {
+        idx: 0,
+        keep_from: 0.0,
+        keep_to: 60.0,
+    };
+    t.db.with(|c| cdb::publish_commentary_chunk(c, A, &meta(5.0), chunk, &[cue]))
+        .unwrap();
+    // Reprise : la vidéo « dure » maintenant 6 tronçons.
+    let done =
+        t.db.with(|c| cdb::open_commentary_track(c, A, &meta(6.0), false))
+            .unwrap();
+    assert_eq!(done, [0usize].into_iter().collect());
+    let row =
+        t.db.with(|c| cdb::get_commentary_track(c, A))
+            .unwrap()
+            .unwrap();
+    assert_eq!(row.chunk_sec, Some(60.0));
+}
