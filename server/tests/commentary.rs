@@ -1876,3 +1876,99 @@ fn temps_restant_estime() {
     );
     assert_eq!(eta_sec(Some((0.0, 6.0)), 120_000.0, 60.0, 60.0), None);
 }
+
+// ------------------------------------------------------------------ R15 : chunks_total figé
+
+/// Une durée qui change entre deux reprises (donc un autre nombre de tronçons)
+/// n'efface pas la piste commencée (le découpage, lui, est figé par `chunk_sec`).
+#[tokio::test]
+async fn reprise_avec_une_autre_duree_garde_les_troncons() {
+    let _g = LOCK.lock().await;
+    let t = setup(&[A]);
+    let ok = ok_id(&t.db, A);
+    let meta = |total: f64| cdb::CommentaryTrackMeta {
+        ok_id: ok.clone(),
+        transcribe_model: "w".into(),
+        translate_model: "m".into(),
+        chunk_sec: Some(60.0),
+        chunks_total: Some(total),
+    };
+    let cue = cdb::CueInput {
+        seq: cdb::chunk_seq_base(0) + 1,
+        start_ts: 1.0,
+        end_ts: 2.0,
+        text_en: "Hi".into(),
+        text_fr: "Salut".into(),
+        untranslated: false,
+        emphasis: 0.0,
+        speaker: None,
+    };
+    let chunk = cdb::PublishedChunk {
+        idx: 0,
+        keep_from: 0.0,
+        keep_to: 60.0,
+    };
+    t.db.with(|c| cdb::publish_commentary_chunk(c, A, &meta(5.0), chunk, &[cue]))
+        .unwrap();
+    // Reprise : la vidéo « dure » maintenant 6 tronçons.
+    let done =
+        t.db.with(|c| cdb::open_commentary_track(c, A, &meta(6.0), false))
+            .unwrap();
+    assert_eq!(done, [0usize].into_iter().collect());
+    let row =
+        t.db.with(|c| cdb::get_commentary_track(c, A))
+            .unwrap()
+            .unwrap();
+    assert_eq!(row.chunk_sec, Some(60.0));
+}
+
+// ------------------------------------------------------------------ R2 : rien d'externe sous le verrou de la file
+
+/// Pendant le démarrage d'un travail, aucune lecture (base, ffmpeg) ne se fait
+/// sous le verrou de la file : un autre fil peut lire l'état.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pas_de_lecture_sous_le_verrou_de_la_file() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _g = LOCK.lock().await;
+    let dir = env_setup();
+    let db = fresh_db(dir.path());
+    insert_match(&db, A, Some(DURATION));
+    let viewers: &'static basketland_server::media::viewers::Viewers = Box::leak(Box::default());
+    let slot: Arc<Mutex<Option<Commentary>>> = Arc::default();
+    let blocked = Arc::new(AtomicBool::new(false));
+    let probing = Arc::new(AtomicBool::new(false));
+    let (s2, b2) = (slot.clone(), blocked.clone());
+    let (deps, _) = fake_deps(Fake::default());
+    let svc = Commentary::with_options(
+        db.clone(),
+        deps,
+        cm::CommentaryOptions {
+            viewers,
+            clock: Arc::new(basketland_server::media::viewers::now_ms),
+            ffmpeg_available: Arc::new(move || {
+                let svc = s2.lock().unwrap().clone();
+                // Les lectures de la sonde elle-même ne la relancent pas.
+                if let Some(svc) = svc.filter(|_| !probing.swap(true, Ordering::SeqCst)) {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = svc.status(A);
+                        let _ = tx.send(());
+                    });
+                    if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                        b2.store(true, Ordering::SeqCst);
+                    }
+                    probing.store(false, Ordering::SeqCst);
+                }
+                true
+            }),
+        },
+    );
+    *slot.lock().unwrap() = Some(svc.clone());
+    let g = Gated::default();
+    svc.set_runner(Some(g.runner(false, None)));
+    svc.enqueue(A, opts(true, false, false));
+    assert!(
+        !blocked.load(Ordering::SeqCst),
+        "lecture sous le verrou de la file"
+    );
+}

@@ -173,6 +173,8 @@ pub fn chunk_seq_base(idx: usize) -> i64 {
 
 /// `openCommentaryTrack` : ouvre (ou reprend) la piste d'un match. Autre
 /// vidéo, autres modèles, autre découpage — ou `fresh` : tout est effacé.
+/// Le nombre de tronçons (`chunks_total`) n'en fait pas partie : une durée
+/// qui bouge entre deux reprises ne doit pas effacer la piste commencée.
 /// Rend les index des tronçons déjà publiés.
 pub fn open_commentary_track(
     c: &Connection,
@@ -187,7 +189,6 @@ pub fn open_commentary_track(
                 && p.transcribe_model == track.transcribe_model
                 && p.translate_model == track.translate_model
                 && p.chunk_sec == track.chunk_sec
-                && p.chunks_total == track.chunks_total
         });
         if !same || fresh {
             for sql in [

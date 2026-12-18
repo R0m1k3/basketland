@@ -208,7 +208,12 @@ pub fn parse_moov(moov: &[u8]) -> Result<AudioIndex, String> {
                 }
             }
         }
-        let mut frames = Vec::with_capacity(n_samples);
+        // Tailles une à une : la table doit exister en entier (sinon `stsz`
+        // est absurde et on n'alloue rien de démesuré).
+        if fixed == 0 && n_samples > stsz.len().saturating_sub(12) / 4 {
+            return Err("stsz incohérent".into());
+        }
+        let mut frames = Vec::with_capacity(n_samples.min(n_chunks.saturating_mul(1024)));
         let (mut sample, mut stsc_k) = (0usize, 0usize);
         for chunk in 0..n_chunks {
             while stsc_k + 1 < n_stsc && stsc_entry(stsc_k + 1)?.0 as usize <= chunk + 1 {
@@ -483,6 +488,59 @@ mod tests {
             r.len() > 1 && r.iter().all(|(a, b)| b - a <= 1 << 20),
             "{r:?}"
         );
+    }
+
+    fn mp4box(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(t);
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// `moov` minimal d'un son AAC dont `stsz` annonce `n` trames pour `table` octets de tailles.
+    fn moov_aac(n: u32, fixed: u32, table: usize) -> Vec<u8> {
+        let mut hdlr = vec![0u8; 8];
+        hdlr.extend_from_slice(b"soun");
+        let mut mdhd = vec![0u8; 12];
+        mdhd.extend_from_slice(&44100u32.to_be_bytes());
+        let mut esds = vec![0u8; 4];
+        esds.extend_from_slice(&[0x03, 3, 0, 0, 0, 0x04, 13]);
+        esds.extend_from_slice(&[0u8; 13]);
+        esds.extend_from_slice(&[0x05, 2, 0x12, 0x10]);
+        let mut mp4a = vec![0u8; 28];
+        mp4a.extend(mp4box(b"esds", &esds));
+        let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        stsd.extend(mp4box(b"mp4a", &mp4a));
+        let mut stsz = vec![0u8; 4];
+        stsz.extend_from_slice(&fixed.to_be_bytes());
+        stsz.extend_from_slice(&n.to_be_bytes());
+        stsz.extend(vec![0u8; table]);
+        let mut stsc = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        stsc.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        let mut stco = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        stco.extend_from_slice(&[0, 0, 0, 0]);
+        let stbl = [
+            mp4box(b"stsd", &stsd),
+            mp4box(b"stts", &[0; 8]),
+            mp4box(b"stsc", &stsc),
+            mp4box(b"stsz", &stsz),
+            mp4box(b"stco", &stco),
+        ]
+        .concat();
+        let minf = mp4box(b"minf", &mp4box(b"stbl", &stbl));
+        let mdia = [mp4box(b"hdlr", &hdlr), mp4box(b"mdhd", &mdhd), minf].concat();
+        mp4box(b"moov", &mp4box(b"trak", &mp4box(b"mdia", &mdia))).split_off(8)
+    }
+
+    #[test]
+    fn stsz_absurde_donne_une_erreur() {
+        // 4 milliards de trames annoncées, 8 octets de table : erreur, pas d'allocation géante.
+        assert!(parse_moov(&moov_aac(u32::MAX, 0, 8)).is_err());
+        // Taille fixe : le nombre de trames n'est borné que par la place des blocs.
+        assert!(parse_moov(&moov_aac(u32::MAX, 100, 0)).is_ok());
+        // Cas normal.
+        let ix = parse_moov(&moov_aac(1, 0, 4)).unwrap();
+        assert_eq!(ix.frames.len(), 1);
     }
 
     #[test]

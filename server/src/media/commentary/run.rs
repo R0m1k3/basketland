@@ -640,7 +640,7 @@ struct RunCtx {
     /// Échecs du son seul (DASH) dans ce travail : au deuxième, on ne le retente plus.
     dash_failures: AtomicUsize,
     /// Lots en cours de traduction, tous tronçons confondus ([`lot_slots`]).
-    lot_slots: tokio::sync::Semaphore,
+    lot_slots: Arc<tokio::sync::Semaphore>,
     /// Voix des commentateurs entendues dans le match (`voices.json`).
     voices: Mutex<VoiceRegistry>,
     voices_file: PathBuf,
@@ -1048,19 +1048,21 @@ impl RunCtx {
                         strong: c.emphasis.is_some_and(|e| e >= 2),
                     })
                     .collect();
-                let _slot = self
+                let permit = self
                     .lot_slots
-                    .acquire()
+                    .clone()
+                    .acquire_owned()
                     .await
                     .map_err(|e| CommentaryError::Other(e.to_string()))?;
                 self.check_aborted()?;
-                let res = (self.deps.translate)(
-                    lines,
-                    context,
-                    self.cfg.clone(),
-                    self.leftover_ctx.clone(),
-                )
-                .await?;
+                // La place du lot : rendue par la traduction avant ses reprises
+                // et ses phrases à part, qui en prennent chacune une (R18).
+                let mut lot_ctx = self.leftover_ctx.clone();
+                let held = Arc::new(Mutex::new(Some(permit)));
+                lot_ctx.held = Some(held.clone());
+                let res = (self.deps.translate)(lines, context, self.cfg.clone(), lot_ctx).await?;
+                // La place reste tenue jusqu'ici, sauf si la traduction l'a rendue.
+                drop(held);
                 let written = {
                     // Écrit sous le verrou : deux lots (ou deux tronçons) qui
                     // finissent ensemble ne s'écrasent pas avec un état plus ancien.
@@ -1333,7 +1335,9 @@ impl Commentary {
         // Paramètres) : corrigent les noms écorchés par la transcription.
         let roster_list = self.match_people(job.match_id, &m, deps).await;
         let roster = roster_index(&roster_list);
+        let lot_slots = Arc::new(tokio::sync::Semaphore::new(lot_slots(&cfg)));
         let leftover_ctx = TranslateContext {
+            slots: Some(lot_slots.clone()),
             match_label: Some(format!("{} @ {}", m.away_name, m.home_name)),
             roster: Some(roster.clone()),
             signal: Some(signal.clone()),
@@ -1528,7 +1532,7 @@ impl Commentary {
             asr: Mutex::new(None),
             mt: Mutex::new(None),
             dash_failures: AtomicUsize::new(0),
-            lot_slots: tokio::sync::Semaphore::new(lot_slots(&cfg)),
+            lot_slots,
             voices: Mutex::new(voices),
             voices_file,
         });
