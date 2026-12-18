@@ -3,7 +3,7 @@
 //! les écritures n'ont pas été reprises : ici, on ne crée jamais la base.
 
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params_from_iter, Connection, OpenFlags, Row};
+use rusqlite::{params_from_iter, Connection, OpenFlags, Row, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -101,6 +101,40 @@ impl Db {
             .await
             .map_err(|e| e.to_string())?
     }
+}
+
+/// Transaction `behavior` autour de `f` : une [`Transaction`] de rusqlite,
+/// annulée si `f` échoue ou si le `COMMIT` échoue (jamais de connexion
+/// laissée au milieu d'une transaction). Déjà dans une transaction : `f` s'y
+/// exécute, l'appelant valide ou annule l'ensemble.
+fn tx_with<T>(
+    c: &Connection,
+    behavior: TransactionBehavior,
+    f: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    if !c.is_autocommit() {
+        return f();
+    }
+    let t = Transaction::new_unchecked(c, behavior)?;
+    let v = f()?;
+    t.commit()?;
+    Ok(v)
+}
+
+/// `tx` de `db.ts` (`BEGIN` différé) : voir [`tx_with`].
+pub fn tx<T>(c: &Connection, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    tx_with(c, TransactionBehavior::Deferred, f)
+}
+
+/// `BEGIN IMMEDIATE` : le verrou d'écriture est pris AVANT les lectures de
+/// `f` ; une vérification (« dernier administrateur », identifiant libre)
+/// et l'écriture qui en dépend ne peuvent pas être doublées par une autre
+/// connexion.
+pub fn tx_immediate<T>(
+    c: &Connection,
+    f: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    tx_with(c, TransactionBehavior::Immediate, f)
 }
 
 /// Valeur SQLite → JSON (entier, réel, texte, NULL), comme la lirait `node:sqlite`.
@@ -526,4 +560,44 @@ pub fn kv_set(c: &Connection, key: &str, value: &Value) -> rusqlite::Result<()> 
         ],
     )
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O1 : un `COMMIT` qui échoue (clé étrangère différée violée) est annulé ;
+    /// la connexion ne reste pas au milieu d'une transaction.
+    #[test]
+    fn commit_en_echec_annule_la_transaction() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE enfant (id INTEGER PRIMARY KEY,
+               parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
+        )
+        .unwrap();
+        let insert = || {
+            c.execute("INSERT INTO enfant (parent) VALUES (42)", [])
+                .map(|_| ())
+        };
+        for (name, run) in [
+            ("tx", tx(&c, insert)),
+            ("commentary_db::tx", crate::commentary_db::tx(&c, insert)),
+            ("tx_immediate", tx_immediate(&c, insert)),
+        ] {
+            assert!(run.is_err(), "{name} : COMMIT refusé");
+            assert!(c.is_autocommit(), "{name} : transaction annulée");
+            // La transaction suivante s'ouvre sans « cannot start a transaction within a transaction ».
+            tx(&c, || {
+                c.execute("INSERT INTO parent (id) VALUES (NULL)", [])
+            })
+            .unwrap_or_else(|e| panic!("{name} : {e}"));
+        }
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM enfant", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
 }

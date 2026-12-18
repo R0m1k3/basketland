@@ -26,21 +26,7 @@ fn now_iso() -> String {
     crate::time::iso_utc(chrono::Utc::now())
 }
 
-/// `tx` de `db.ts` : une [`rusqlite::Transaction`] (annulée si elle est
-/// abandonnée sans `commit`). Déjà dans une transaction : `f` s'y exécute,
-/// l'appelant valide ou annule l'ensemble.
-pub(crate) fn tx<T>(
-    c: &Connection,
-    f: impl FnOnce() -> rusqlite::Result<T>,
-) -> rusqlite::Result<T> {
-    if !c.is_autocommit() {
-        return f();
-    }
-    let t = c.unchecked_transaction()?;
-    let v = f()?;
-    t.commit()?;
-    Ok(v)
-}
+pub(crate) use crate::db::tx;
 
 /// Valeur SQLite lue → nombre JavaScript (`node:sqlite` rend INTEGER et REAL en `number`).
 fn as_num(v: &SqlValue) -> Option<f64> {

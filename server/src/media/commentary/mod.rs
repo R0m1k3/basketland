@@ -650,6 +650,8 @@ struct Running {
 
 #[derive(Default)]
 struct QueueState {
+    /// Arrêt du serveur demandé : plus aucun travail ne démarre.
+    shutdown: bool,
     queue: Vec<Job>,
     running: Option<Running>,
     next_id: u64,
@@ -1255,6 +1257,36 @@ impl Commentary {
         (self.now() < q.until && q.config == self.quota_config()).then_some(q.until)
     }
 
+    /// Arrêt du serveur (SIGTERM) : plus de démarrage, le travail en cours est
+    /// interrompu comme une mise en pause (ni échec ni arrêt demandé : il
+    /// reprendra au prochain démarrage) et on attend sa fin, `grace` au plus.
+    /// Ses processus (ffmpeg, Whisper) s'arrêtent avec le signal. Rend `true`
+    /// si plus rien ne tourne.
+    pub async fn shutdown(&self, grace: Duration) -> bool {
+        {
+            let mut st = self.st();
+            st.shutdown = true;
+            if let Some(r) = st.running.as_mut() {
+                r.preempted = true;
+                r.signal.abort();
+                println!(
+                    "[commentaires] arrêt du serveur : match {} interrompu",
+                    r.job.match_id
+                );
+            }
+        }
+        let deadline = tokio::time::Instant::now() + grace;
+        loop {
+            if self.st().running.is_none() {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// `pump` : lance le premier travail qui peut partir.
     fn pump(&self) {
         if let Some(t) = self
@@ -1307,7 +1339,7 @@ impl Commentary {
                 st.quota = None;
                 println!("[commentaires] fin de la pause pour quota : la file reprend");
             }
-            while st.running.is_none() && !st.queue.is_empty() {
+            while !st.shutdown && st.running.is_none() && !st.queue.is_empty() {
                 let queue = std::mem::take(&mut st.queue);
                 st.queue = queue
                     .into_iter()
@@ -1471,7 +1503,19 @@ impl Commentary {
             let signal = signal.clone();
             async move { crate::media::mem_guard::wait_for_room("traduction", &signal).await }
         };
+        // Disque presque plein : pas de travail (panne de service : reprise
+        // espacée, sans compter dans l'abandon du match).
+        let disk_full = crate::media::disk_guard::check(&crate::media::local_ai::data_dir()).err();
         let work: BoxFut<Result<CommentaryOutcome, CommentaryError>> = match gpu_wait {
+            _ if disk_full.is_some() => {
+                let why = disk_full.unwrap_or_default();
+                Box::pin(async move {
+                    Ok(CommentaryOutcome::failed(
+                        FailureKind::Service,
+                        format!("Traduction suspendue : {why}"),
+                    ))
+                })
+            }
             None => {
                 let run = runner(job.clone(), progress, signal.clone(), ctl);
                 Box::pin(async move {
@@ -1525,6 +1569,17 @@ impl Commentary {
                     "[commentaires] match {match_id} : le travail interrompu ne s'est pas arrêté en 15 s"
                 );
             }
+            // Disque plein en cours de travail (ENOSPC) : même classement que
+            // le contrôle avant démarrage, pas une erreur du match.
+            let res = match res {
+                Err(CommentaryError::Other(m)) if crate::media::disk_guard::is_disk_full(&m) => {
+                    Ok(CommentaryOutcome::failed(
+                        FailureKind::Service,
+                        format!("Traduction suspendue : disque plein ({m})"),
+                    ))
+                }
+                other => other,
+            };
             let res = res.unwrap_or_else(|e| match e {
                 CommentaryError::Service(s) => CommentaryOutcome::failed(
                     FailureKind::Service,
