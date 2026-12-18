@@ -611,6 +611,57 @@ struct Inner {
 #[derive(Clone)]
 pub struct Video(Arc<Inner>);
 
+/// Table `inflight` visée par un [`InflightSlot`].
+enum SlotKind {
+    Stream,
+    Playlist,
+    Segment,
+}
+
+/// Retire l'entrée de la table `inflight` quoi qu'il arrive (fin normale,
+/// panique de la tâche) : sans cela, une tâche morte laisserait l'entrée en
+/// place pour toujours et chaque requête suivante attendrait pour rien.
+/// L'identifiant évite de retirer l'entrée d'une tâche plus récente.
+struct InflightSlot {
+    inner: Arc<Inner>,
+    kind: SlotKind,
+    key: String,
+    id: u64,
+}
+
+impl Drop for InflightSlot {
+    fn drop(&mut self) {
+        let mut st = self.inner.state();
+        match self.kind {
+            SlotKind::Stream => {
+                if let Some(e) = st.streams.get_mut(&self.key) {
+                    if e.inflight.as_ref().is_some_and(|(i, _)| *i == self.id) {
+                        e.inflight = None;
+                    }
+                }
+            }
+            SlotKind::Playlist => {
+                if st
+                    .playlist_inflight
+                    .get(&self.key)
+                    .is_some_and(|(i, _)| *i == self.id)
+                {
+                    st.playlist_inflight.remove(&self.key);
+                }
+            }
+            SlotKind::Segment => {
+                if st
+                    .seg_inflight
+                    .get(&self.key)
+                    .is_some_and(|(i, _)| *i == self.id)
+                {
+                    st.seg_inflight.remove(&self.key);
+                }
+            }
+        }
+    }
+}
+
 impl Default for Video {
     fn default() -> Self {
         Self::new()
@@ -1330,8 +1381,15 @@ impl Video {
                     continue;
                 }
             };
-            let Some(src) = i.choose_mp4(ok_id, &stream, want) else {
-                return Err("pas de MP4 pour ce replay".into());
+            // Clé de cache = qualité réelle : un bloc de ce fichier ne vient jamais d'une
+            // autre qualité (re-résolution qui n'aurait plus celle-ci : on abandonne,
+            // le lecteur redemande et repart sur la qualité disponible).
+            let src = match want {
+                Some(w) => stream.mp4.iter().find(|m| m.name == w).cloned(),
+                None => i.choose_mp4(ok_id, &stream, None),
+            };
+            let Some(src) = src else {
+                return Err("qualité MP4 indisponible pour ce replay".into());
             };
             if !okru::is_allowed_media_host(&src.url) {
                 return Err("hôte non autorisé".into());
@@ -1389,11 +1447,14 @@ impl Video {
                 last = "taille du MP4 inconnue".into();
                 continue;
             };
-            // Plage ignorée par l'amont (200) : on lit jusqu'à la fin du bloc seulement.
-            let skip = if status == 200 { a as usize } else { 0 };
+            // Plage ignorée par l'amont (200) : au début du fichier on lit le bloc
+            // et on s'arrête ; plus loin, il faudrait télécharger tout ce qui précède
+            // (jusqu'à plusieurs Go) pour un bloc de 1 Mo : on abandonne.
+            if status == 200 && a > 0 {
+                return Err("l'amont ignore Range".into());
+            }
             let want = (b.min(total.saturating_sub(1)) + 1).saturating_sub(a) as usize;
             let mut buf: Vec<u8> = Vec::with_capacity(want);
-            let mut seen = 0usize;
             let mut body = resp.resp.bytes_stream();
             let ok = loop {
                 if buf.len() >= want {
@@ -1415,9 +1476,7 @@ impl Video {
                         break false;
                     }
                     Ok(Some(Ok(c))) => {
-                        let from = skip.saturating_sub(seen).min(c.len());
-                        seen += c.len();
-                        buf.extend_from_slice(&c[from..]);
+                        buf.extend_from_slice(&c);
                     }
                 }
             };
@@ -1969,6 +2028,12 @@ impl Inner {
         let me = self.clone();
         let ok_id = ok_id.to_string();
         tokio::spawn(async move {
+            let _slot = InflightSlot {
+                inner: me.clone(),
+                kind: SlotKind::Stream,
+                key: ok_id.clone(),
+                id,
+            };
             let r = me.do_resolve(&ok_id).await.map(Arc::new);
             {
                 let mut st = me.state();
@@ -2071,8 +2136,10 @@ impl Inner {
                     return Err(VErr::proxy(502, "playlist média invalide"));
                 }
                 let names = hls::segment_names(&text);
+                let rewritten = hls::rewrite_media_playlist(&text, ok_id, &variant.key)
+                    .map_err(|e| VErr::proxy(502, format!("playlist média refusée : {e}")))?;
                 return Ok(CachedPlaylist {
-                    text: hls::rewrite_media_playlist(&text, ok_id, &variant.key),
+                    text: rewritten,
                     first: names.first().cloned(),
                     names: names.into_iter().collect(),
                     seg_sec: hls::average_segment_sec(&text),
@@ -2110,6 +2177,12 @@ impl Inner {
         let me = self.clone();
         let (ok_id, key) = (ok_id.to_string(), key.map(str::to_string));
         tokio::spawn(async move {
+            let _slot = InflightSlot {
+                inner: me.clone(),
+                kind: SlotKind::Playlist,
+                key: ck.clone(),
+                id,
+            };
             let r = me
                 .fetch_media_playlist(&ok_id, key.as_deref())
                 .await
@@ -2723,11 +2796,15 @@ impl Inner {
             urgent,
         };
         tokio::spawn(async move {
+            let slot = InflightSlot {
+                inner: me.clone(),
+                kind: SlotKind::Segment,
+                key: ck.clone(),
+                id,
+            };
             me.open_segment(t, tx).await;
+            drop(slot); // retire l'entrée (même garde qu'en cas de panique)
             let mut st = me.state();
-            if st.seg_inflight.get(&ck).is_some_and(|(i, _)| *i == id) {
-                st.seg_inflight.remove(&ck);
-            }
             // Une place s'est libérée, ou la taille des segments est désormais connue.
             me.drain_prefetch(&mut st);
         });
@@ -3404,6 +3481,23 @@ https://vd123.okcdn.ru/expires/9999999999999/type/0/sig/SIG/id/19042703182508/vi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn la_garde_inflight_retire_l_entree_et_pas_celle_d_une_autre_tache() {
+        let v = Video::new();
+        let (_tx, f) = Flight::new();
+        v.0.state().seg_inflight.insert("a".into(), (7, f.clone()));
+        let slot = |id| InflightSlot {
+            inner: v.0.clone(),
+            kind: SlotKind::Segment,
+            key: "a".into(),
+            id,
+        };
+        drop(slot(8)); // autre tâche : l'entrée reste
+        assert!(v.0.state().seg_inflight.contains_key("a"));
+        drop(slot(7)); // même tâche (même morte) : l'entrée part
+        assert!(!v.0.state().seg_inflight.contains_key("a"));
+    }
+
     use super::*;
 
     #[test]

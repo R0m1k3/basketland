@@ -1120,6 +1120,7 @@ async fn playlist_media_une_seule_lecture_amont() {
     assert_eq!(
         a,
         basketland_server::hls::rewrite_media_playlist(&media_playlist(SEG_COUNT), OK_ID, "sd")
+            .unwrap()
     );
     assert_eq!(h.f.playlist_calls(), 1);
 }
@@ -1364,6 +1365,28 @@ async fn mp4_blocs_plage_servie_depuis_un_bloc_aligne_puis_le_cache() {
     let r = h.mp4(Some("bytes=5000-")).await.unwrap();
     assert_eq!(r.status(), 416);
     assert_eq!(hdr(&r, "content-range").as_deref(), Some("bytes */5000"));
+}
+
+#[tokio::test]
+async fn mp4_blocs_amont_qui_ignore_range_abandonne_le_bloc_lointain() {
+    // 3 Mo servis en entier (200) quelle que soit la plage : le bloc 2 ne se lit
+    // pas en téléchargeant 2 Mo pour rien.
+    let h = mp4_harness_env(&[]).await;
+    *h.f.mp4_responder.lock().unwrap() = Some(Box::new(|_, _| {
+        R::Full(
+            200,
+            vec![("content-type", "video/mp4".into())],
+            vec![0; 3 << 20],
+        )
+    }));
+    let refused = match h.mp4(Some("bytes=2097152-2097161")).await {
+        Err(_) => true,
+        Ok(r) => body(r).await.is_err(), // l'erreur peut venir dans le corps
+    };
+    assert!(refused, "bloc lointain : refus");
+    // Début de fichier : le 200 sert (un seul bloc lu).
+    let r = h.mp4(Some("bytes=0-9")).await.unwrap();
+    assert_eq!(body(r).await.unwrap().len(), 10);
 }
 
 #[tokio::test]

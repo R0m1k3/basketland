@@ -156,7 +156,10 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
   const status = commentary?.status;
   useEffect(() => {
     if (status !== 'running' && status !== 'queued') return;
-    const timer = setInterval(() => void loadSubtitles(), POLL_MS);
+    // Onglet caché : pas d'interrogation ; un coup d'œil au retour.
+    const timer = setInterval(() => !document.hidden && void loadSubtitles(), POLL_MS);
+    const onVisible = () => !document.hidden && void loadSubtitles();
+    document.addEventListener('visibilitychange', onVisible);
     // Saut dans la vidéo : la nouvelle position part tout de suite (le
     // serveur réoriente la traduction), sans attendre l'interrogation suivante.
     let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -169,6 +172,7 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
     return () => {
       clearInterval(timer);
       clearTimeout(debounce);
+      document.removeEventListener('visibilitychange', onVisible);
       document.removeEventListener('seeked', onSeeked, true);
     };
   }, [status, loadSubtitles]);

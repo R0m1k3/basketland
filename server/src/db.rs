@@ -1,6 +1,6 @@
-//! Accès à la base SQLite PARTAGÉE avec l'application Node (même fichier,
-//! mode WAL). Le schéma et ses migrations restent côté Node tant que toutes
-//! les écritures n'ont pas été reprises : ici, on ne crée jamais la base.
+//! Accès à la base SQLite (fichier unique, mode WAL). Le schéma et ses
+//! migrations sont dans `schema.rs` (appliquées au démarrage, une transaction
+//! chacune) ; ici, on ouvre la base et on fournit les requêtes communes.
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params_from_iter, Connection, OpenFlags, Row, Transaction, TransactionBehavior};
@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Emplacement de la base, comme `src/lib/db.ts` : `DB_PATH`, sinon `DATA_DIR`
+/// Emplacement de la base : `DB_PATH`, sinon `DATA_DIR`
 /// (ou `/data` s'il existe, sinon `./data`) + `basketland.db`.
 pub fn default_db_path() -> PathBuf {
     if let Ok(p) = std::env::var("DB_PATH") {

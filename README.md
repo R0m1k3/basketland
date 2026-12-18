@@ -2,7 +2,7 @@
 
 Application web de replays NBA, conteneurisée pour Unraid : calendrier complet en heure de Paris, replays vidéo en streaming, statistiques de match et de joueurs, et **sous-titres français synchronisés** sur l'audio original de la vidéo.
 
-> **Statut : fonctionnel.** Calendrier, replays, statistiques et VF française sont opérationnels. La spécification technique complète et validée est dans [`docs/SPEC.md`](docs/SPEC.md).
+> **Statut : fonctionnel.** Calendrier, replays, statistiques et VF française sont opérationnels. La spécification d'origine (historique, en partie dépassée) est archivée dans [`docs/archive/SPEC.md`](docs/archive/SPEC.md) ; ce README décrit l'état actuel.
 
 ## Ce que fait l'application
 
@@ -21,18 +21,25 @@ Application web de replays NBA, conteneurisée pour Unraid : calendrier complet 
 ## Architecture
 
 ```
-basketland-server (Rust) ── port 3012 : API, files médias, cron, SQLite
+basketland-server (Rust) ── port 3012 : API, files médias, cron, SQLite (/data/basketland.db)
         │                  sert aussi l'interface : export statique Next.js 15
         │                  (React, TypeScript, Tailwind) dans out/
         │
-        ├── API ESPN           matchs, calendrier, boxscores, play-by-play
-        ├── basketball-video   découverte des replays
-        └── ok.ru (HLS)        résolution du flux, proxy segmenté
+        ├── API ESPN            matchs, calendrier, boxscores, play-by-play
+        ├── basketball-video    découverte des replays
+        ├── ok.ru (HLS / MP4)   résolution du flux, proxy segmenté, cache de blocs MP4
+        ├── XMLTV Fr, Prime FR  chaînes de diffusion en France
+        ├── API Euroleague      onglet Euroleague
+        │
+        └── dans le conteneur (traduction des commentaires, voir plus bas)
+              ├── ffmpeg + OCR (Tesseract)   audio, calage du chrono du bandeau
+              ├── Parakeet v3 / Whisper      transcription de l'audio anglais
+              └── Ollama (Hy-MT3 7B)         traduction en français
 ```
 
 - **Serveur en Rust** ([`docs/migration-rust.md`](docs/migration-rust.md)) : le binaire `server/` sert toutes les API et l'interface (fichiers statiques produits par Next) ; plus de Node.js dans l'image.
 - **Aucun service externe à maintenir** : une seule image Docker, SQLite dans le volume `/data`.
-- **Pas de dépendance LLM à l'exécution** : la VF française est produite par un générateur déterministe embarqué.
+- **Deux chaînes de VF** : la VF « à règles » (play-by-play ESPN → phrases, `sync-subtitles`) est un générateur déterministe, **sans LLM**. La **traduction des commentaires** (la VF affichée par défaut) transcrit l'audio avec Parakeet v3 ou Whisper puis traduit avec un modèle local (Ollama : Hy-MT3 7B par défaut) : elle demande une carte NVIDIA (ou un processeur très patient) et se désactive avec `COMMENTARY_DISABLED=1` ; le reste de l'application n'en dépend pas.
 - **Le proxy vidéo re-résout le flux à chaque requête** : les URL de stream signées expirent, elles ne sont jamais stockées.
 
 ## Déploiement sur Unraid
@@ -91,14 +98,15 @@ services:
       - /mnt/user/appdata/basketland:/data
 ```
 
-> **Contrôle de santé** : ne mettez pas de bloc `healthcheck:` dans le
-> compose, l'image a le sien (`basketland-server health`). L'ancien contrôle
-> `node -e "fetch(...)"` n'est plus accepté : Node n'est plus dans l'image et le
-> faux `node` qui le redirigeait est retiré (le conteneur serait « unhealthy »). Le compose manager d'Unraid garde sa
-> propre copie du fichier (`/boot/config/plugins/compose.manager/projects/basketland/`) :
-> elle ne suit pas ce dépôt, mieux vaut y retirer le bloc dans **Docker → Compose →
-> basketland → Edit Stack**. Raison d'un échec :
-> `docker inspect --format '{{json .State.Health}}' basketland`.
+> **Contrôle de santé** : l'image a le sien (`basketland-server health`, qui interroge
+> `/api/health` sur `BL_LISTEN_HOST` et `PORT`). Le `docker-compose.yml` du dépôt déclare
+> le même contrôle, c'est donc équivalent : gardez-le tel quel ou retirez le bloc. Un
+> ancien contrôle `node -e "fetch(...)"` ne fonctionne plus (Node n'est plus dans
+> l'image) : le remplacer par `['CMD', 'basketland-server', 'health']`. Le compose manager
+> d'Unraid garde sa propre copie du fichier
+> (`/boot/config/plugins/compose.manager/projects/basketland/`) : elle ne suit pas ce
+> dépôt, à corriger dans **Docker → Compose → basketland → Edit Stack**. Raison d'un
+> échec : `docker inspect --format '{{json .State.Health}}' basketland`.
 
 ### Option A — une commande `docker run`
 
@@ -364,6 +372,46 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
 - **Espace disque** : une traduction ne démarre pas s'il reste moins de `DISK_MIN_FREE_MB`
   (1024 par défaut, `0` = pas de contrôle) Mo libres dans `/data` ; elle est reprise plus tard
   (message « disque presque plein » dans l'état du match), sans compter comme un échec.
+
+### Variables du serveur
+
+Toutes facultatives (celles de la traduction sont dans [Traduction des commentaires](#traduction-des-commentaires)).
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `PORT` | `3012` | Port d'écoute (et du contrôle de santé). |
+| `BL_LISTEN_HOST` | `0.0.0.0` | Adresse d'écoute. Le contrôle de santé s'y connecte (bouclage local si l'adresse est `0.0.0.0` ou `::`). |
+| `BL_STATIC_DIR` | `/app/out` (image) | Dossier de l'export statique de l'interface ; vide : pas d'interface servie. |
+| `DATA_DIR` | `/data` | Dossier des données (base, modèles, sauvegardes, journaux de travail). |
+| `DB_PATH` | `$DATA_DIR/basketland.db` | Chemin de la base SQLite. |
+| `BACKUP_DIR` | `$DATA_DIR/backup` | Dossier des sauvegardes quotidiennes de la base (7 jours gardés). |
+| `BACKUP_DAILY` | activé | `0` : pas de sauvegarde automatique. |
+| `DISK_MIN_FREE_MB` | `1024` | Espace libre minimal (Mo) pour démarrer une traduction ou une analyse vidéo ; `0` : pas de contrôle. |
+| `INGEST_TOKEN` | généré dans `/data/ingest_token` | Jeton de l'API d'ingestion (`POST /api/ingest`). |
+| `BL_ESPN_SITE` | API ESPN publique | Autre adresse de l'API ESPN (tests hors réseau). |
+| `BL_PRIME_FR_URL` | page « diffusions » de bleublancdunk.com | Source de la liste Prime Video France ; vide : désactivée. |
+| `BL_TV_GUIDE_URL` | XMLTV Fr | Guide XMLTV des chaînes beIN SPORTS ; vide : désactivé. |
+| `BV_RATE_MS` | `2000` | Intervalle minimal (ms) entre deux requêtes vers basketball-video.com. |
+| `HLS_WARM_START` | activé | `0` : pas de préchargement du premier segment à l'ouverture d'un replay. |
+| `SEGMENT_SPLIT_PARTS` / `SEGMENT_SPLIT_MIN_KB` / `SEGMENT_SPLIT_MAX_CONN` | `4` / `256` / `8` | Segment attendu par le lecteur téléchargé en plages parallèles : nombre de morceaux, taille minimale du segment (Ko), connexions simultanées au plus. |
+| `WHISPER_LOAD_TIMEOUT_MS` | `1800000` (30 min) | Délai max de chargement d'un modèle de transcription (premier téléchargement compris). |
+| `OLLAMA_PORT` | `11434` | Port de l'Ollama embarqué. |
+| `TESSDATA_PREFIX` | image | Dossier des données Tesseract (OCR du chrono). |
+
+**Journaux Docker** : le serveur écrit beaucoup au journal pendant une traduction
+(`[commentaires] …`). Sans limite, le fichier de journal d'un conteneur grossit sans fin
+sur le disque de Docker : bornez-le dans le compose (Docker → Compose → Edit Stack) :
+
+```yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+```
+
+(ou `--log-opt max-size=10m --log-opt max-file=3` avec `docker run`, ou « Extra Parameters »
+dans l'interface Unraid). Une limite ne s'applique qu'à un conteneur recréé.
 
 ## Sécurité derrière un proxy HTTPS
 
@@ -742,7 +790,7 @@ MiniMax choisi, Ollama n'est pas démarré du tout.
 | `OLLAMA_MAX_LOADED_MODELS` | `1` | Ollama embarqué : un seul modèle en mémoire à la fois. |
 | `TRANSLATE_BATCH` | `14` | Sous-titres par lot (1 à 60). 12 à 15 recommandé : au-delà, les modèles fusionnent ou décalent plus souvent des lignes. |
 | `TRANSLATE_JSON_SCHEMA` | auto | `1` / `0` : impose ou non le schéma JSON de sortie (Ollama embarqué). Auto : oui pour Gemma 4 E2B/E4B, non sinon (Gemma 4 12B décale des lignes sous schéma imposé ; TranslateGemma passe par son gabarit brut, sans schéma). |
-| `TRANSLATE_PROMPT_FILE` | — | Fichier texte remplaçant le prompt système par défaut (`TRANSLATE_SYSTEM_PROMPT` dans `src/lib/commentaryAi.ts`). Il doit demander la sortie `{"t":[{"i":<id>,"fr":"…"}]}`. |
+| `TRANSLATE_PROMPT_FILE` | — | Fichier texte remplaçant le prompt système par défaut (prompt du dépôt : `server/src/media/translate_prompt.txt`, version courte : `translate_prompt_short.txt`). Il doit demander la sortie `{"t":[{"i":<id>,"fr":"…"}]}`. |
 | `TRANSLATE_API_KEY` | — | Jeton `Bearer` éventuel du serveur de traduction. |
 | `TRANSLATE_TIMEOUT_MS` | `300000` (5 min) | Délai max d'une requête de traduction ; chaque dépassement (et chaque nouvel essai) est écrit au journal `[commentaires] requête de traduction échouée …`. |
 | `WHISPER_REQUEST_TIMEOUT_MS` | 3 × le tronçon, 10 min au moins | Délai max d'une transcription par le Whisper embarqué. Passé ce délai (processus figé, carte bloquée), la session est arrêtée et le travail repart comme après une panne du service, sans compter d'échec contre le match. Un Whisper tué (mémoire épuisée) est traité de la même façon. |
@@ -793,7 +841,7 @@ Mistral Nemo 12B 93… MiLMMT-46-4B 66 (« Brunson got a three » → « Brunson
 obtenu une note de 3 » ; Gemma : « Brunson marque un trois points »), NLLB et
 Opus-MT ~50. Qwen 3.8 27B ne fait pas mieux et ne tient pas dans 12 Go.
 
-**Mode `chat` (par défaut)** : lots de 14 sous-titres + les 5 lignes
+**Mode `chat`** (modèles généralistes : TranslateGemma, Gemma 4…) : lots de 14 sous-titres + les 5 lignes
 précédentes pour le contexte, le match et l'effectif, prompt système dédié au commentaire basket
 (vocabulaire beIN/Canal+ : « la raquette », « les 24 secondes », « contre »…),
 température 0,2, `num_ctx` 4096, sortie JSON. Chaque lot est **contrôlé** :
@@ -858,7 +906,7 @@ BL_STATIC_DIR=out cargo run --manifest-path server/Cargo.toml   # http://localho
 ## Documentation
 
 - [`docs/migration-rust.md`](docs/migration-rust.md) — migration du serveur en Rust : étapes, règles, variables du serveur Rust.
-- [`docs/SPEC.md`](docs/SPEC.md) — spécification technique : sources de données, schéma SQL, routes API, format des données, critères d'acceptation.
+- [`docs/archive/SPEC.md`](docs/archive/SPEC.md) — spécification d'origine (archivée, en partie dépassée) : sources de données, schéma SQL initial, routes API, critères d'acceptation. Le schéma courant est dans `server/src/schema.rs` (migrations) ; l'état réel du produit est ce README.
 - [`docs/reviews/`](docs/reviews/) — les trois revues de code indépendantes (Claude Opus 5.5) qui ont produit les corrections, avec les preuves `fichier:ligne` et les commandes de vérification.
 
 ## Licence

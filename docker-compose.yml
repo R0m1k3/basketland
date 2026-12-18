@@ -56,6 +56,12 @@ services:
       BL_COOKIE_SECURE: ${BL_COOKIE_SECURE:-auto}
     volumes:
       - /mnt/user/appdata/basketland:/data
+    # Journal borné (sinon le fichier de journal du conteneur grossit sans fin).
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     healthcheck:
       # Plus de Node dans l'image : le serveur Rust fait le contrôle lui-même.
       test: ['CMD', 'basketland-server', 'health']

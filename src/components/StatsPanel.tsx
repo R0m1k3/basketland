@@ -118,6 +118,23 @@ export default function StatsPanel({ matchId, final, awayAbbr, homeAbbr, playsCo
     { id: 'actions', label: 'Actions', disabled: !playsCount },
   ];
 
+  // Onglets au clavier : ←/→ (et Début/Fin) changent d'onglet actif et déplacent le focus.
+  // Pas de bouclage : aux extrémités la touche n'est pas prise, la navigation à la
+  // croix de la TV (spatialNav, qui respecte `defaultPrevented`) reprend la main.
+  const onTabKey = (e: React.KeyboardEvent<HTMLButtonElement>, id: Tab) => {
+    const enabled = tabs.filter((x) => !x.disabled);
+    const i = enabled.findIndex((x) => x.id === id);
+    let next = -1;
+    if (e.key === 'ArrowRight') next = i + 1 < enabled.length ? i + 1 : -1;
+    else if (e.key === 'ArrowLeft') next = i > 0 ? i - 1 : -1;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = enabled.length - 1;
+    if (next < 0 || enabled.length < 2) return;
+    e.preventDefault();
+    setTab(enabled[next].id);
+    document.getElementById(`tab-${enabled[next].id}`)?.focus();
+  };
+
   const gated = noSpoil && !revealed && tab !== 'actions';
 
   return (
@@ -137,6 +154,9 @@ export default function StatsPanel({ matchId, final, awayAbbr, homeAbbr, playsCo
               role="tab"
               aria-selected={tab === t.id}
               aria-controls={`panel-${t.id}`}
+              id={`tab-${t.id}`}
+              tabIndex={tab === t.id ? 0 : -1}
+              onKeyDown={(e) => onTabKey(e, t.id)}
               disabled={t.disabled}
               onClick={() => setTab(t.id)}
               className={`rounded-full px-3.5 py-1.5 font-display text-sm font-semibold uppercase tracking-wider transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flame/60 disabled:cursor-not-allowed disabled:opacity-35 sm:px-4 ${
@@ -149,7 +169,7 @@ export default function StatsPanel({ matchId, final, awayAbbr, homeAbbr, playsCo
         </div>
       </div>
 
-      <div id={`panel-${tab}`} role="tabpanel" className="animate-fade-up" key={tab}>
+      <div id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`} className="animate-fade-up" key={tab}>
         {tab === 'actions' ? (
           plays ? (
             <PlayByPlay plays={plays} awayAbbr={awayAbbr} homeAbbr={homeAbbr} hasVideo={hasVideo} />

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Transcription embarquée dans le conteneur BasketLand : faster-whisper
-(Whisper, moteur par défaut du script) ou NVIDIA Parakeet TDT 0.6B v3
-(`--engine parakeet`, exécuté par ONNX Runtime via onnx-asr, sans NeMo ni
-PyTorch).
+Transcription embarquée dans le conteneur BasketLand : NVIDIA Parakeet TDT
+0.6B v3 (`--engine parakeet`, exécuté par ONNX Runtime via onnx-asr, sans NeMo
+ni PyTorch ; moteur choisi par défaut par le serveur) ou faster-whisper
+(Whisper : moteur par défaut DU SCRIPT sans `--engine`, et repli du serveur
+quand Parakeet ne se charge pas).
 
 Processus de travail piloté par le serveur (server/src/media/local_ai.rs)
 via stdin/stdout, une requête JSON par ligne :

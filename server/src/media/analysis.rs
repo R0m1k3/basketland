@@ -131,12 +131,16 @@ pub enum AnalysisFailureKind {
     /// Chrono illisible.
     Contenu,
     Erreur,
+    /// Panne de l'environnement (disque presque plein) : comme `Reseau`, réessayé
+    /// à intervalles espacés, sans compter dans l'abandon.
+    Service,
 }
 
 impl AnalysisFailureKind {
     pub fn as_str(self) -> &'static str {
         match self {
             AnalysisFailureKind::Reseau => "reseau",
+            AnalysisFailureKind::Service => "service",
             AnalysisFailureKind::Contenu => "contenu",
             AnalysisFailureKind::Erreur => "erreur",
         }
@@ -145,6 +149,7 @@ impl AnalysisFailureKind {
     fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "reseau" => AnalysisFailureKind::Reseau,
+            "service" => AnalysisFailureKind::Service,
             "contenu" => AnalysisFailureKind::Contenu,
             "erreur" => AnalysisFailureKind::Erreur,
             _ => return None,
@@ -224,6 +229,15 @@ fn backoff_of(f: f64, net: bool) -> f64 {
     }
 }
 
+/// Échec qui ne compte pas dans l'abandon et se réessaie à intervalles espacés
+/// (flux inaccessible, disque presque plein).
+fn is_network_like(k: Option<AnalysisFailureKind>) -> bool {
+    matches!(
+        k,
+        Some(AnalysisFailureKind::Reseau | AnalysisFailureKind::Service)
+    )
+}
+
 /// `autoRetryAllowed` : une mise en file AUTOMATIQUE est-elle permise maintenant (`now` en ms) ?
 pub fn auto_retry_allowed(rec: Option<&AnalysisRecord>, ok_id: Option<&str>, now: f64) -> bool {
     let Some(rec) = rec else { return true };
@@ -240,7 +254,7 @@ pub fn auto_retry_allowed(rec: Option<&AnalysisRecord>, ok_id: Option<&str>, now
     }
     let at = parse_ms(&rec.at);
     // Flux inaccessible : problème réseau passager, on réessaie vite.
-    if rec.kind == Some(AnalysisFailureKind::Reseau) {
+    if is_network_like(rec.kind) {
         return now - at >= backoff_of(rec.net_failures.unwrap_or(1.0), true);
     }
     let failures = rec.failures.unwrap_or(f64::NAN);
@@ -722,6 +736,15 @@ fn network_outcome(detail: &str, net_failures: f64) -> AnalysisOutcome {
             "Flux vidéo inaccessible : aucune image n'a pu être extraite ({detail}). Problème réseau, pas de contenu : nouvel essai automatique dans ~{} min.",
             crate::jsval::js_number_string(wait)
         ),
+    )
+}
+
+/// Disque presque plein ou plein : panne de service, reprise espacée.
+fn disk_outcome(why: &str) -> AnalysisOutcome {
+    AnalysisOutcome::failed(
+        Some(AnalysisFailureKind::Service),
+        0.0,
+        format!("Analyse suspendue : {}", short_error(why)),
     )
 }
 
@@ -1215,6 +1238,11 @@ impl Analysis {
                 });
             }
             let res = res.unwrap_or_else(|e| {
+                // Disque plein en cours de travail (ENOSPC) : même classement que le
+                // contrôle avant démarrage, pas une erreur du match.
+                if crate::media::disk_guard::is_disk_full(&e) {
+                    return disk_outcome(&e);
+                }
                 AnalysisOutcome::failed(
                     Some(AnalysisFailureKind::Erreur),
                     0.0,
@@ -1265,7 +1293,7 @@ impl Analysis {
         } else {
             Some(res.kind.unwrap_or(AnalysisFailureKind::Contenu))
         };
-        let reseau = kind == Some(AnalysisFailureKind::Reseau);
+        let reseau = is_network_like(kind);
         // Un échec réseau ne compte pas dans l'abandon.
         let failures = if res.ok {
             0.0
@@ -1277,9 +1305,7 @@ impl Analysis {
             }) + if reseau { 0.0 } else { 1.0 }
         };
         let net_failures = if reseau {
-            (if same_video
-                && prev.as_ref().and_then(|p| p.kind) == Some(AnalysisFailureKind::Reseau)
-            {
+            (if same_video && is_network_like(prev.as_ref().and_then(|p| p.kind)) {
                 prev.as_ref().and_then(|p| p.net_failures).unwrap_or(0.0)
             } else {
                 0.0
@@ -1458,6 +1484,11 @@ impl Analysis {
         deps: &AnalysisDeps,
     ) -> Result<AnalysisOutcome, String> {
         let match_id = job.match_id;
+        // Disque presque plein : pas d'analyse (panne de service : reprise espacée,
+        // sans compter dans l'abandon du match).
+        if let Err(why) = crate::media::disk_guard::check(&crate::media::local_ai::data_dir()) {
+            return Ok(disk_outcome(&why));
+        }
         let m = self.get_match(match_id).ok_or("pas de replay")?;
         let ok_id = ok_id_of(&m).ok_or("pas de replay")?.to_string();
         let db = self.0.db.clone();
