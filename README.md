@@ -41,7 +41,7 @@ L'API GraphQL d'Unraid ne sait pas *créer* de conteneur (elle sait seulement d�
 
 ### Prérequis : la carte NVIDIA
 
-La traduction des commentateurs (Whisper + TranslateGemma) tourne **dans le
+La traduction des commentateurs (Parakeet + Hy-MT3) tourne **dans le
 conteneur**, sur la carte graphique. Une seule fois sur le NAS :
 
 1. **Apps** → installer le plugin **Nvidia Driver** (ich777), choisir la
@@ -52,7 +52,7 @@ Sans carte NVIDIA, tout fonctionne aussi, mais la traduction tourne sur le
 processeur (bien plus lente : plusieurs heures par match).
 
 **Plusieurs cartes** (p. ex. RTX 5060 Ti + RTX 3060) : par défaut, tout le
-travail (Ollama, Whisper) tourne sur **la carte 0**, au sens de `nvidia-smi`
+travail (Ollama, Parakeet/Whisper) tourne sur **la carte 0**, au sens de `nvidia-smi`
 (ordre du bus PCI). Variable `CUDA_VISIBLE_DEVICES` : `0` par défaut, `1` pour
 l'autre carte, vide pour les laisser toutes visibles. **Une carte chacun**
 (recommandé avec deux cartes : le modèle de traduction a la sienne en entier
@@ -125,10 +125,10 @@ docker run -d \
 > les services du NAS. `MEM_GUARD=0` désactive l'attente et l'interruption.
 
 > `--runtime=nvidia` et `NVIDIA_VISIBLE_DEVICES=all` donnent la carte au
-> conteneur. Whisper et Ollama sont **dans l'image** : rien d'autre à
+> conteneur. Parakeet, Whisper et Ollama sont **dans l'image** : rien d'autre à
 > installer. Au premier match traduit, les modèles sont téléchargés dans
-> `/mnt/user/appdata/basketland/models` (~1,6 Go pour Whisper, ~8,1 Go
-> pour TranslateGemma 12B) puis réutilisés.
+> `/mnt/user/appdata/basketland/models` (~2,5 Go pour Parakeet, ~8,7 Go
+> pour Hy-MT3 7B Q8_0) puis réutilisés.
 
 > Les droits du volume sont gérés automatiquement : au démarrage, le
 > conteneur rend `/data` à l'utilisateur `node` (uid 1000) puis lâche les
@@ -178,12 +178,14 @@ L'image est construite automatiquement par Gitea Actions (runner de l'Unraid) à
 git.vonrodbox.eu/michael/basketland:latest
 ```
 
-Une seule image : l'application, Ollama (CUDA 12) et Whisper. Le doublage
-(voix de synthèse) et NVIDIA Parakeet ont été retirés, ainsi que l'ancienne
-variante `:full`. Au démarrage, leurs modèles restés dans
-`/data/models` (Qwen3-TTS, Fish S2 Pro, Parakeet, empreintes vocales,
-cache `hf/xet`) et les pistes doublées (`/data/dub`) sont effacés
-(`[serveur] modèles retirés … effacés` dans le journal).
+Une seule image : l'application, Ollama 0.40.24 (CUDA 12), Parakeet
+(onnx-asr, ONNX Runtime GPU 1.26) et Whisper (faster-whisper 1.2.1,
+CTranslate2 4.9.4). Le doublage (voix de synthèse) a été retiré, ainsi que
+l'ancienne variante `:full`. Au démarrage, les modèles retirés restés dans
+`/data/models` (Qwen3-TTS, Fish S2 Pro, l'ancien Parakeet v2, empreintes
+vocales, cache `hf/xet`, Hunyuan-MT 7B de 2025 sauf si `TRANSLATE_MODEL` le
+demande) et les pistes doublées (`/data/dub`) sont effacés (`[serveur]
+modèles retirés … effacés` dans le journal).
 
 **Mises à jour légères** : les couches lourdes (système, Ollama, Python et
 CUDA) sont dans une image de base (`Dockerfile.base`) reconstruite seulement
@@ -281,22 +283,41 @@ Tout le site (pages et API) est réservé aux comptes connectés. Restent public
   restent) et la lecture ne la relance plus ; « Reprendre la traduction » la
   termine.
 - **Moteur de transcription** : dans Paramètres › « Transcription des
-  commentateurs », un administrateur choisit Whisper turbo (par défaut :
-  reçoit la liste des joueurs, les noms propres sont bien reconnus), Whisper
-  large-v3 complet (`Systran/faster-whisper-large-v3`, ~1,6 Go de carte en
-  int8 : plus précis quand le public couvre les commentateurs, 2 à 3 fois
-  plus lent).
-  Modèle téléchargé au premier usage dans `/data/models`. Vaut pour les
-  prochaines traductions (« Relancer la traduction » refait une piste).
+  commentateurs », un administrateur choisit **Parakeet v3** (par défaut :
+  NVIDIA `parakeet-tdt-0.6b-v3`, export ONNX `istupakov/parakeet-tdt-0.6b-v3-onnx`,
+  plusieurs fois plus rapide que Whisper, ne reçoit pas la liste des joueurs :
+  les noms sont corrigés ensuite par l'effectif), Whisper turbo (reçoit la
+  liste des joueurs) ou Whisper large-v3 complet
+  (`Systran/faster-whisper-large-v3` : plus précis quand le public couvre les
+  commentateurs, 2 à 3 fois plus lent que turbo). Modèle téléchargé au premier
+  usage dans `/data/models/whisper`. Si Parakeet ne se charge pas (bibliothèque
+  ou carte en cause), **Whisper turbo le remplace pour ce travail**
+  (`[commentaires] Parakeet indisponible (…) : repli sur Whisper turbo` dans le
+  journal, message dans les Paramètres), sans compter d'échec contre le match ;
+  Parakeet est réessayé au travail suivant. **Revenir à Whisper** : choisir
+  « Whisper turbo » dans ce menu (ou `TRANSCRIBE_MODEL=deepdml/faster-whisper-large-v3-turbo-ct2`).
+  Vaut pour les prochaines traductions (« Relancer la traduction » refait une piste).
 - **Moteur de traduction** : dans Paramètres › « Moteur de traduction »,
   Embarqué (Ollama), MiniMax ou OpenAI, et le modèle embarqué :
-  TranslateGemma 12B (défaut), Gemma 4 E4B, Hunyuan-MT 7B de Tencent
-  (`hf.co/mradermacher/Hunyuan-MT-7B-GGUF:Q8_0`, ou `:Q4_K_M` plus léger),
-  ou tout autre modèle Ollama. Téléchargé au premier usage. Hunyuan-MT est
-  un modèle de traduction pur : traduit phrase par phrase (gabarit officiel),
-  sans les consignes basket du prompt. Le choix l'emporte sur
-  `TRANSLATE_MODEL` ; un serveur externe (`TRANSLATE_URL`) doit avoir le
-  modèle installé.
+  **Hy-MT3 7B** de Tencent (défaut : `hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0`,
+  8,7 Go ; version légère `:Q4_K_M`, 5,1 Go), TranslateGemma 12B
+  (`translategemma:12b`, 8,1 Go), Gemma 4 E4B, ou tout autre modèle Ollama.
+  Téléchargé au premier usage. Hy-MT3 est un modèle de traduction pur :
+  phrase par phrase (gabarit officiel), sans les consignes basket du prompt,
+  mais avec les joueurs cités dans la phrase (consigne de terminologie
+  officielle). **Revenir à TranslateGemma** : le choisir dans ce menu (ou
+  `TRANSLATE_MODEL=translategemma:12b` sans choix enregistré). Un ancien choix
+  Hunyuan-MT 7B (2025, retiré du menu) retombe sur le modèle par défaut. Le
+  choix l'emporte sur `TRANSLATE_MODEL` ; un serveur externe (`TRANSLATE_URL`)
+  doit avoir le modèle installé.
+- **Banc de traduction** : `docker exec basketland basketland-server bench translate`
+  traduit 40 phrases de commentaire NBA (`server/bench/translate_phrases.json`,
+  avec l'effectif du match) par le même chemin que les matchs et affiche
+  phrases/s, jetons/s, sorties invalides (vides, anglais resté, bavardage) et
+  noms propres gardés. Sans option : le modèle configuré ;
+  `--models hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0,translategemma:12b` compare
+  plusieurs modèles (téléchargés au besoin). À lancer quand aucune traduction
+  ne tourne (même carte).
 - **Quota épuisé** (MiniMax, OpenAI) : la file de traduction se met en
   pause `QUOTA_PAUSE_MIN` minutes (60) au lieu
   d'enchaîner les matchs ; la fiche l'indique, et un changement de clé, de
@@ -447,12 +468,12 @@ serveurs externes (speaches, Ollama), définir `TRANSCRIBE_URL` /
 on ouvre un match → travail lancé aussitôt, à partir de la position de lecture :
 pour chaque tronçon de 2 min (le passage regardé d'abord, puis la suite) :
    ──ffmpeg──▶ audio du tronçon (Opus mono 16 kHz, 24 kb/s)
-   ──Whisper──▶ texte anglais horodaté au mot, + empreinte de la voix de chaque prise de parole
+   ──Parakeet (ou Whisper)──▶ texte anglais horodaté au mot, + empreinte de la voix de chaque prise de parole
    ──registre des voix du match──▶ n° du commentateur qui parle (le même sur tout le match)
    ──ffmpeg──▶ intensité de la voix, mot par mot (dB par rapport au ton habituel)
    ──filtre des hallucinations, découpage en sous-titres courts calés sur la voix
      (≤ 60 car., 1,2-5 s, coupés sur les respirations, les changements de ton et de commentateur)
-   ──Ollama (TranslateGemma 12B) ou API OpenAI──▶ français, par lots contrôlés
+   ──Ollama (Hy-MT3 7B) ou API en ligne──▶ français, contrôlé
    ──▶ publiés (commentary_cues + commentary_chunks) ──▶ GET /api/matches/[id]/subtitles
 tous les tronçons faits : piste complète (badge « VF », statut « ready »)
 ```
@@ -462,8 +483,8 @@ d'un match lance sa traduction dès que la lecture a démarré (le lecteur a
 ~15 s d'avance chargée, ou au plus tard 20 s après l'ouverture : **la vidéo
 passe d'abord**), en mettant en pause un travail de fond éventuel, **à
 partir de la position de lecture**, par tronçons de 2 minutes : les premiers sous-titres arrivent ~30-60 s après l'ouverture
-(estimation), puis la traduction prend de l'avance sur la lecture (Whisper
-turbo et TranslateGemma vont plus vite que le temps réel). Un saut dans
+(estimation), puis la traduction prend de l'avance sur la lecture (Parakeet
+et Hy-MT3 vont plus vite que le temps réel). Un saut dans
 la vidéo réoriente le travail : la fiche envoie sa position à chaque
 interrogation (`GET /subtitles?t=…`, toutes les 12 s et après chaque saut)
 et un signe de vie toutes les 20 s pendant la lecture (`POST /watching`).
@@ -528,7 +549,7 @@ position de chaque spectateur, dans la qualité réellement lue
 `[vidéo] le lecteur rattrape le préchargement` revient souvent, ok.ru est
 trop lent pour la qualité choisie (ou le cache trop petit).
 
-**Noms des joueurs** : Whisper écorche souvent les noms (« Edie » pour
+**Noms des joueurs** : Parakeet et Whisper écorchent souvent les noms (« Edie » pour
 Edey). Avec l'effectif du match (feuille de stats ESPN), sont corrigés avant
 la traduction : les écarts d'une ou deux lettres sur le nom de famille, d'une
 lettre sur le prénom, les noms composés coupés en deux (« Gilgeous
@@ -579,12 +600,14 @@ fiche affiche alors le bouton **« Sous-titrer ce match »** (pour tout
 utilisateur connecté). Moins de charge pour le
 serveur.
 
-**Mémoire GPU** : pendant un travail, Whisper (large-v3-turbo, fp16 ≈ 1,6 Go)
-et le modèle de traduction (TranslateGemma 12B Q4_K_M ≈ 8,1 Go, plus le
-contexte de 8192 tokens) sont chargés ensemble : il faut une carte de 12 Go,
-ou une carte chacun (`OLLAMA_CUDA_DEVICE`, `WHISPER_CUDA_DEVICE`). Sur une carte
-plus petite, `TRANSLATE_PARALLEL=1` réduit la mémoire du contexte, ou
-`TRANSLATE_MODEL=gemma4:e4b` (≈ 6,6 Go) revient au modèle précédent. Avec
+**Mémoire GPU** : pendant un travail, la transcription (Parakeet fp32 :
+poids 2,5 Go ; Whisper turbo fp16 ≈ 1,6 Go) et le modèle de traduction
+(Hy-MT3 7B Q8_0 : 8,7 Go, plus ≈ 1,1 Go de contexte pour 2 × 8192 jetons)
+sont chargés ensemble : une carte chacun (`OLLAMA_CUDA_DEVICE`,
+`WHISPER_CUDA_DEVICE`) est recommandée, Hy-MT3 Q8_0 voulant ≈ 10,5 Go à lui
+seul. Sur une seule carte de 12 Go : Hy-MT3 version légère (`:Q4_K_M`,
+≈ 6,5 Go avec le contexte) ; `TRANSLATE_PARALLEL=1` réduit aussi la mémoire du
+contexte. Avec
 une clé OpenAI, Ollama n'est pas démarré du tout.
 
 - **Un travail à la fois** (le GPU est partagé).
@@ -620,8 +643,10 @@ une clé OpenAI, Ollama n'est pas démarré du tout.
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `TRANSCRIBE_URL` | — (Whisper embarqué) | Serveur de transcription EXTERNE compatible OpenAI (speaches), ex. `http://192.168.1.16:8000/v1`. Vide : Whisper embarqué dans le conteneur. |
-| `TRANSCRIBE_MODEL` | `deepdml/faster-whisper-large-v3-turbo-ct2` | Modèle Whisper (embarqué ou speaches). |
+| `TRANSCRIBE_URL` | — (Parakeet embarqué) | Serveur de transcription EXTERNE compatible OpenAI (speaches), ex. `http://192.168.1.16:8000/v1`. Vide : Parakeet (ou Whisper) embarqué dans le conteneur. |
+| `TRANSCRIBE_MODEL` | — (choix des Paramètres : Parakeet) | Impose le modèle de transcription (embarqué ou speaches), au-dessus du choix des Paramètres : `nemo-parakeet-tdt-0.6b-v3` (Parakeet), `deepdml/faster-whisper-large-v3-turbo-ct2` (Whisper turbo, aussi le modèle de repli et celui de speaches par défaut), `Systran/faster-whisper-large-v3`. |
+| `PARAKEET_QUANTIZATION` | auto | Poids de Parakeet. Auto : fp32 sur carte NVIDIA (2,5 Go), int8 sur processeur (0,64 Go). `fp16` (1,4 Go) ou `int8` pour forcer. |
+| `PARAKEET_BATCH_SIZE` | `8` | Passages de parole transcrits ensemble par Parakeet (1 à 64). Parakeet suit aussi `WHISPER_DEVICE`, `WHISPER_CUDA_DEVICE` et les réglages `WHISPER_VAD_*` (découpage de la parole) ; les autres réglages `WHISPER_*` (faisceau, hotwords, précision) ne valent que pour Whisper. |
 | `WHISPER_PROMPT` | — | `1` : donne à Whisper les équipes et les effectifs. Désactivé par défaut : mesuré, cela corrige quelques noms mais produit des segments de 30 s. |
 | `WHISPER_HOTWORDS` | activé | Donne l'effectif du match à Whisper embarqué (`hotwords`) : banc d'essai sur 11 min de vrais commentaires, noms justes 61 % → 79 % et WER 8,0 → 6,0 % (avec la correction par l'effectif : 85 % et 5,5 %). Les sous-titres étant recoupés sur les mots, les segments plus longs ne gênent pas. `0` désactive. |
 | `WHISPER_COMPUTE_TYPE` | auto | Précision de Whisper. Auto : `float16` sur carte NVIDIA (pleine précision, ~1,6 Go pour turbo, ~3 Go pour large-v3), `int8` sur processeur. `int8_float16` : moitié moins de mémoire, un peu moins juste. |
@@ -639,9 +664,9 @@ une clé OpenAI, Ollama n'est pas démarré du tout.
 | `WHISPER_VAD_THRESHOLD` | `0.35` | Seuil de détection de la parole (Silero VAD, 0,5 par défaut chez faster-whisper) : plus bas, moins de passages couverts par le public écartés comme « pas de parole ». |
 | `WHISPER_VAD_MIN_SILENCE_MS` | `1000` | Silence (ms) qui sépare deux passages de parole. |
 | `WHISPER_VAD_PAD_MS` | `400` | Marge (ms) gardée autour de chaque passage de parole. |
-| `MODELS_DIR` | `/data/models` | Dossier des modèles Whisper et Ollama. |
-| `TRANSLATE_MODEL` | `translategemma:12b` | Modèle Ollama de traduction (téléchargé au premier usage par l'Ollama embarqué). Par défaut **TranslateGemma 12B** (Q4_K_M, ≈ 8,1 Go), le modèle de traduction de Google (voir plus bas). Alternatives : `gemma4:e4b` (1er du banc d'essai, plus léger), `gemma4:12b`, `mistral-nemo:12b` ; `hf.co/mradermacher/MiLMMT-46-4B-v1.0-GGUF:Q8_0` reste possible (moteur `mt`). |
-| `TRANSLATE_ENGINE` | auto | `mt` (modèle de traduction pur : gabarit officiel, une phrase à la fois) ou `chat` (LLM généraliste : lots JSON + prompt système). Auto : `mt` si le nom du modèle contient « milmmt », sinon `chat`. |
+| `MODELS_DIR` | `/data/models` | Dossier des modèles Parakeet, Whisper (`whisper/`) et Ollama (`ollama/`). |
+| `TRANSLATE_MODEL` | `hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0` | Modèle Ollama de traduction quand aucun n'est choisi dans les Paramètres (téléchargé au premier usage par l'Ollama embarqué, `/api/pull` accepte les noms `hf.co/…`). Par défaut **Hy-MT3 7B** Q8_0 (8,7 Go, voir plus bas) ; `hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M` (5,1 Go) plus léger. Alternatives : `translategemma:12b` (défaut précédent), `gemma4:e4b`, `gemma4:12b`, `mistral-nemo:12b` ; `hf.co/mradermacher/MiLMMT-46-4B-v1.0-GGUF:Q8_0` reste possible (moteur `mt`). |
+| `TRANSLATE_ENGINE` | auto | `mt` (modèle de traduction pur : gabarit officiel, une phrase à la fois) ou `chat` (LLM généraliste : lots JSON + prompt système). Auto : `mt` si le nom du modèle contient « milmmt », « hy-mt » ou « hunyuan-mt », sinon `chat`. |
 | `TRANSLATE_PARALLEL` | `2` (`8` en ligne) | Lots (ou phrases en mode `mt`) traduits en même temps : 2 avec Ollama (embarqué ou externe), 8 avec une API en ligne (MiniMax, OpenAI ; 1 à 16). L'Ollama embarqué règle `OLLAMA_NUM_PARALLEL` pareil ; pour un Ollama externe, le régler soi-même. Avec Ollama, c'est aussi le nombre de lots en cours **tous tronçons confondus** (les autres attendent leur tour dans Basketland, pas dans la file d'Ollama où l'attente comptait dans `TRANSLATE_TIMEOUT_MS`). Sur une carte de 12 Go ou plus avec `gemma4:e4b`, `4` accélère encore nettement. La réflexion des modèles (Gemma 4, Qwen 3) est coupée (`think: false`) : inutile pour traduire, elle ajoutait des centaines de jetons cachés à chaque lot et pouvait tronquer la réponse (`num_predict`). |
 | `OLLAMA_FLASH_ATTENTION` | `1` | Ollama embarqué : attention « flash » (moins de mémoire pour le contexte). |
 | `OLLAMA_KV_CACHE_TYPE` | `q8_0` | Ollama embarqué : cache du contexte en 8 bits, moitié moins de mémoire qu'en `f16` ; le modèle a moins de risque de déborder de la carte vers la RAM du NAS. Le journal `[ollama] … offloaded N/M layers to GPU` dit où il est chargé (N < M : une partie tourne sur le processeur, en RAM). |
@@ -675,7 +700,20 @@ une clé OpenAI, Ollama n'est pas démarré du tout.
 | `COMMENTARY_TIMEOUT_MS` | `21600000` (6 h) | Durée max d'un travail complet : au-delà, il est interrompu et la file continue. |
 | `COMMENTARY_DISABLED` | — | `1` désactive la fonctionnalité. |
 
-**Pourquoi TranslateGemma 12B** : un modèle Gemma 3 spécialisé par Google
+**Pourquoi Hy-MT3 7B** (Tencent, Apache-2.0, `tencent/Hy-MT3-7B-GGUF`) : un
+modèle de traduction pur, plus petit et plus rapide que TranslateGemma 12B.
+Gabarit et réglages de Tencent : `<|startoftext|>…<|extra_0|>` (mode brut),
+consigne « Translate the following text into French… », température 0,7,
+top_p 0,6, top_k 20, pénalité de répétition 1,05. Les joueurs nommés dans la
+phrase passent par la consigne de terminologie (« Reference the following
+translations: White translates to White… ») : un nom qui est aussi un mot
+anglais n'est pas traduit (« Blanc »). Échantillonnage aléatoire : une
+traduction invalide ou qui perd un joueur est redemandée (deux essais, trois
+pour « Retraduire ce passage »). Pas de consignes basket : le jargon peut être
+rendu trop littéralement (« depuis le coude ») ; le banc ci-dessus compare
+avec TranslateGemma.
+
+**TranslateGemma 12B** (modèle par défaut précédent) : un modèle Gemma 3 spécialisé par Google
 dans la traduction (55 langues), plus fidèle qu'un LLM généraliste sur des
 phrases courtes et elliptiques. Il n'accepte qu'un seul message : le prompt
 (règles, glossaire du commentaire basket) et les lignes partent dans son
@@ -702,14 +740,15 @@ brut** (sans JSON, mêmes consignes basket, deux essais) ; une ligne vraiment
 intraduisible reste en anglais en base, sans être affichée. Pour Qwen3,
 `/no_think` est ajouté automatiquement.
 
-**Mode `mt`** (MiLMMT et autres modèles de traduction purs) : une phrase à
-la fois, gabarit officiel du modèle (`Translate this from English to French:
-…`), décodage glouton ; le français est réparti sur les sous-titres de la
+**Mode `mt`** (Hy-MT3, MiLMMT et autres modèles de traduction purs) : une
+phrase à la fois, gabarit officiel du modèle (décodage glouton, sauf Hy-MT3 :
+réglages de Tencent ci-dessus) ; le français est réparti sur les sous-titres de la
 phrase au prorata de l'anglais. Le prompt système ne s'applique pas.
 
-**Temps estimé** par match (2 h) sur une carte 12 Go : Whisper turbo
-~3-6 min + TranslateGemma 12B ~12-20 min avec 2 lots en parallèle, soit
-**≈ 20-30 min** (estimation calculée, pas mesurée : à confirmer sur le NAS).
+**Temps estimé** par match (2 h) : pas encore mesuré sur le NAS avec
+Parakeet et Hy-MT3 (le bilan par match dans les Paramètres et le banc de
+traduction le donnent). Sur processeur seul (mesuré), Parakeet int8 transcrit
+2 min d'audio en ≈ 50 s, environ 5 fois plus vite que Whisper turbo.
 
 ## Développement local
 
