@@ -2,7 +2,7 @@
 name = "basketland-server"
 version = "0.1.0"
 edition = "2021"
-description = "Serveur Basketland : passerelle HTTP en Rust devant l'application Next.js, qui reprend les routes une à une"
+description = "Serveur Basketland : API, files médias, proxy vidéo, cron et interface statique, en Rust (SQLite)"
 publish = false
 
 [dependencies]
