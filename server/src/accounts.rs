@@ -3,7 +3,7 @@
 //! des utilisateurs (équivalent de `src/lib/auth.ts`).
 
 use crate::auth::{hash_token, SESSION_TTL_MS};
-use crate::db::{col_int, col_text};
+use crate::db::{col_int, col_text, tx_immediate};
 use crate::time::iso_utc;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
@@ -594,20 +594,13 @@ pub fn setup_first_admin(
     }
     let hash = hash_password(password.and_then(Value::as_str).unwrap_or_default());
     // Vérification et insertion dans la même transaction : un seul administrateur.
-    c.execute_batch("BEGIN IMMEDIATE")?;
-    let id = (|| -> rusqlite::Result<Option<i64>> {
+    let id = tx_immediate(c, || {
         if count_users(c)? > 0 {
             return Ok(None);
         }
         insert_user(c, &username, &hash, "admin").map(Some)
-    })();
-    match &id {
-        Ok(_) => c.execute_batch("COMMIT")?,
-        Err(_) => {
-            let _ = c.execute_batch("ROLLBACK");
-        }
-    }
-    let Some(id) = id? else {
+    })?;
+    let Some(id) = id else {
         return Ok(fail(403, msg::SETUP_DONE));
     };
     touch_login(c, id)?;
@@ -653,11 +646,15 @@ pub fn change_own_password(
         return Ok(fail(400, msg::MISMATCH));
     }
     let hash = hash_password(next.and_then(Value::as_str).unwrap_or_default());
-    c.execute(
-        "UPDATE users SET password_hash = ?1 WHERE id = ?2",
-        params![hash, user.id],
-    )?;
-    delete_user_sessions(c, user.id, Some(token_hash))?;
+    // Nouveau mot de passe et révocation des autres sessions ensemble : jamais
+    // l'un sans l'autre.
+    tx_immediate(c, || {
+        c.execute(
+            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+            params![hash, user.id],
+        )?;
+        delete_user_sessions(c, user.id, Some(token_hash))
+    })?;
     Ok(Ok(()))
 }
 
@@ -680,10 +677,24 @@ pub fn create_user(
         return Ok(fail(409, msg::USERNAME_TAKEN));
     }
     let hash = hash_password(password.and_then(Value::as_str).unwrap_or_default());
-    if user_by_name(c, &username)?.is_some() {
-        return Ok(fail(409, msg::USERNAME_TAKEN));
+    // Vérification et insertion sous le même verrou ; un identifiant pris
+    // entre-temps par une autre connexion (contrainte UNIQUE) rend aussi 409.
+    let id = tx_immediate(c, || {
+        if user_by_name(c, &username)?.is_some() {
+            return Ok(None);
+        }
+        insert_user(c, &username, &hash, role).map(Some)
+    });
+    match id {
+        Ok(Some(id)) => Ok(Ok(id)),
+        Ok(None) => Ok(fail(409, msg::USERNAME_TAKEN)),
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Ok(fail(409, msg::USERNAME_TAKEN))
+        }
+        Err(e) => Err(e),
     }
-    Ok(Ok(insert_user(c, &username, &hash, role)?))
 }
 
 pub fn delete_user(c: &Connection, actor_id: i64, target_id: i64) -> DbFn<()> {
@@ -693,21 +704,19 @@ pub fn delete_user(c: &Connection, actor_id: i64, target_id: i64) -> DbFn<()> {
     if t.id == actor_id {
         return Ok(fail(400, msg::DELETE_SELF));
     }
-    if t.role == "admin" && count_admins(c)? <= 1 {
-        return Ok(fail(400, msg::DELETE_LAST_ADMIN));
-    }
-    c.execute_batch("BEGIN IMMEDIATE")?;
-    let r = c
-        .execute("DELETE FROM sessions WHERE user_id = ?1", [t.id])
-        .and_then(|_| c.execute("DELETE FROM users WHERE id = ?1", [t.id]));
-    match r {
-        Ok(_) => c.execute_batch("COMMIT")?,
-        Err(e) => {
-            let _ = c.execute_batch("ROLLBACK");
-            return Err(e);
+    // « Dernier administrateur » relu sous le verrou d'écriture : deux
+    // suppressions en parallèle ne peuvent pas retirer les deux derniers.
+    tx_immediate(c, || {
+        let Some(t) = user_by_id(c, t.id)? else {
+            return Ok(fail(404, msg::USER_NOT_FOUND));
+        };
+        if t.role == "admin" && count_admins(c)? <= 1 {
+            return Ok(fail(400, msg::DELETE_LAST_ADMIN));
         }
-    }
-    Ok(Ok(()))
+        c.execute("DELETE FROM sessions WHERE user_id = ?1", [t.id])?;
+        c.execute("DELETE FROM users WHERE id = ?1", [t.id])?;
+        Ok(Ok(()))
+    })
 }
 
 /// Réinitialisation par un administrateur : sessions du compte révoquées (sauf la sienne).
@@ -725,11 +734,13 @@ pub fn reset_user_password(
         return Ok(fail(400, e));
     }
     let hash = hash_password(password.and_then(Value::as_str).unwrap_or_default());
-    c.execute(
-        "UPDATE users SET password_hash = ?1 WHERE id = ?2",
-        params![hash, t.id],
-    )?;
-    delete_user_sessions(c, t.id, (t.id == actor_id).then_some(actor_token_hash))?;
+    tx_immediate(c, || {
+        c.execute(
+            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+            params![hash, t.id],
+        )?;
+        delete_user_sessions(c, t.id, (t.id == actor_id).then_some(actor_token_hash))
+    })?;
     Ok(Ok(()))
 }
 
@@ -737,17 +748,21 @@ pub fn set_user_role(c: &Connection, target_id: i64, role: Option<&Value>) -> Db
     let Some(role) = is_role(role) else {
         return Ok(fail(400, msg::BAD_ROLE));
     };
-    let Some(t) = user_by_id(c, target_id)? else {
-        return Ok(fail(404, msg::USER_NOT_FOUND));
-    };
-    if t.role == "admin" && role == "user" && count_admins(c)? <= 1 {
-        return Ok(fail(400, msg::DEMOTE_LAST_ADMIN));
-    }
-    c.execute(
-        "UPDATE users SET role = ?1 WHERE id = ?2",
-        params![role, t.id],
-    )?;
-    Ok(Ok(()))
+    // Lecture et écriture sous le verrou d'écriture (`BEGIN IMMEDIATE`) :
+    // deux rétrogradations en parallèle laissent toujours un administrateur.
+    tx_immediate(c, || {
+        let Some(t) = user_by_id(c, target_id)? else {
+            return Ok(fail(404, msg::USER_NOT_FOUND));
+        };
+        if t.role == "admin" && role == "user" && count_admins(c)? <= 1 {
+            return Ok(fail(400, msg::DEMOTE_LAST_ADMIN));
+        }
+        c.execute(
+            "UPDATE users SET role = ?1 WHERE id = ?2",
+            params![role, t.id],
+        )?;
+        Ok(Ok(()))
+    })
 }
 
 #[cfg(test)]

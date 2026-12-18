@@ -204,9 +204,13 @@ pub async fn post(State(st): State<AppState>, uri: OriginalUri, req: Request) ->
         let r = st2
             .db
             .run(move |c| {
-                for (key, value) in &updates {
-                    s::setting_set(c, key, value.as_deref())?;
-                }
+                // Tous les réglages du formulaire ou aucun.
+                crate::db::tx(c, || {
+                    for (key, value) in &updates {
+                        s::setting_set(c, key, value.as_deref())?;
+                    }
+                    Ok(())
+                })?;
                 Settings::load(c)
             })
             .await;
