@@ -93,8 +93,8 @@ services:
 
 > **Contrôle de santé** : ne mettez pas de bloc `healthcheck:` dans le
 > compose, l'image a le sien (`basketland-server health`). L'ancien contrôle
-> `node -e "fetch(...)"` reste accepté : Node n'est plus dans l'image, mais
-> un faux `node` le redirige vers `basketland-server health`. Le compose manager d'Unraid garde sa
+> `node -e "fetch(...)"` n'est plus accepté : Node n'est plus dans l'image et le
+> faux `node` qui le redirigeait est retiré (le conteneur serait « unhealthy »). Le compose manager d'Unraid garde sa
 > propre copie du fichier (`/boot/config/plugins/compose.manager/projects/basketland/`) :
 > elle ne suit pas ce dépôt, mieux vaut y retirer le bloc dans **Docker → Compose →
 > basketland → Edit Stack**. Raison d'un échec :
@@ -851,13 +851,12 @@ Poids du réseau :
   remplacer le fichier. Les autres équipes (All-Star…) passent par le
   redimensionneur d'ESPN.
 
-Pour travailler sur l'interface avec le rechargement à chaud, lancer Next en
-mode développement sur le port interne et le serveur Rust devant lui, qui lui
-relaie tout ce qu'il ne sert pas lui-même (pages, fichiers de Next) :
+Pour travailler sur l'interface (ou `npm run dev` sur 3013, qui relaie `/api` au serveur sur 3012) : `npm run build` (export statique dans `out/`),
+puis le serveur Rust, qui le sert (`BL_STATIC_DIR` est obligatoire) :
 
 ```bash
-npm run dev          # next dev sur 127.0.0.1:3013
-BL_NODE_CMD= cargo run --manifest-path server/Cargo.toml   # http://localhost:3012
+npm run build
+BL_STATIC_DIR=out cargo run --manifest-path server/Cargo.toml   # http://localhost:3012
 ```
 
 ## Documentation

@@ -2,7 +2,7 @@
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use basketland_server::{app, auth, db, proxy, state};
+use basketland_server::{app, auth, db, state};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use rusqlite::Connection;
@@ -123,10 +123,9 @@ fn setup() -> Env {
 }
 
 fn router(env: &Env) -> axum::Router {
-    // Port fermé : ce qui n'est pas servi par Rust échoue en 502.
     app(state::AppState::new(
         db::Db::new(env.path.clone()),
-        proxy::Upstream::new("http://127.0.0.1:9"),
+
         basketland_server::video::Video::new(),
     ))
 }
@@ -302,11 +301,12 @@ async fn calendrier_groupe_par_jour() {
 }
 
 #[tokio::test]
-async fn le_reste_part_a_node() {
+async fn route_inconnue_sans_interface_est_un_404() {
     let env = setup();
-    let (s, _, v) = get(&env, "/api/matches/1/replay", Some("jeton-frais")).await;
-    assert_eq!(s, StatusCode::BAD_GATEWAY);
-    assert!(v["error"].as_str().unwrap().contains("Node"));
+    let (s, _, _) = get(&env, "/api/inconnue", Some("jeton-frais")).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _, _) = get(&env, "/api/internal/replays", Some("jeton-frais")).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

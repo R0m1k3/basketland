@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{header, StatusCode};
 use basketland_server::media::commentary::EnqueueOptions;
 use basketland_server::state::Media;
-use basketland_server::{app, auth, db, proxy, routes_pages, state};
+use basketland_server::{app, auth, db, routes_pages, state};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use rusqlite::Connection;
@@ -69,8 +69,7 @@ fn router(env: &Env) -> (axum::Router, Media) {
     let media = media_kit::test_media(&db, &video);
     let r = app(state::AppState::with_media(
         db,
-        // Node absent : aucune page n'en dépend.
-        proxy::Upstream::new("http://127.0.0.1:9"),
+
         video,
         media.clone(),
     ));

@@ -299,7 +299,7 @@ Le scraping vidéo ne doit pas bloquer le refresh du calendrier : tasks séparé
   groupe.
 - Volume : `/data` → SQLite + cache + jeton d'ingestion.
 - Port : `3000` (web). Le healthcheck interroge `/api/health` sur le même port
-  (`node -e "fetch(...)"`, pas de `curl` dans l'image slim).
+  (`basketland-server health`, pas de `curl` dans l'image).
 - Le serveur standalone **exige `HOSTNAME=0.0.0.0`** : sans lui il écoute sur le nom
   d'hôte de la machine au lieu de toutes les interfaces.
 - `HEALTHCHECK` sur `/api/health`.

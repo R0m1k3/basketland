@@ -9,7 +9,7 @@
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, Request, StatusCode};
-use basketland_server::{accounts, app, db, proxy, state};
+use basketland_server::{accounts, app, db, state};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -30,7 +30,7 @@ fn setup() -> Env {
 fn router(env: &Env) -> axum::Router {
     app(state::AppState::new(
         db::Db::new(env.path.clone()),
-        proxy::Upstream::new("http://127.0.0.1:9"),
+
         basketland_server::video::Video::new(),
     ))
 }

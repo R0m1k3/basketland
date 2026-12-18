@@ -99,7 +99,6 @@ async fn health_detail(st: &AppState) -> (bool, Value) {
         "last_sync": last.map(|l| json!({ "task": l.task, "finished_at": l.finished_at, "detail": l.detail })),
         "recent_jobs": recent.into_iter().map(|j| json!({ "task": j.task, "ok": j.ok, "finished_at": j.finished_at })).collect::<Vec<_>>(),
         "ffmpeg": crate::state::ffmpeg_available(),
-        "node": crate::state::node_version(),
         "server": concat!("rust ", env!("CARGO_PKG_VERSION")),
         "time": time::iso_utc(Utc::now()),
     });
