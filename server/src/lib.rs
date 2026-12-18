@@ -11,6 +11,7 @@ pub mod analysis_db;
 pub mod api;
 pub mod auth;
 pub mod bv;
+pub mod client;
 pub mod commentary_db;
 pub mod cron;
 pub mod cup;
@@ -49,6 +50,7 @@ pub mod routes_settings;
 pub mod routes_video;
 pub mod scheduler;
 pub mod schema;
+pub mod security;
 pub mod settings;
 pub mod state;
 pub mod static_site;
@@ -110,6 +112,7 @@ async fn method_fallback(st: State<state::AppState>, req: Request) -> Response {
 pub fn app(state: state::AppState) -> Router {
     Router::new()
         .route("/api/health", get(routes::health))
+        .route("/api/admin/health", get(routes::admin_health))
         .route("/api/schedule", get(routes::schedule))
         .route("/api/matches", get(routes::matches))
         .route("/api/matches/{id}", get(routes_match::detail))
@@ -211,6 +214,8 @@ pub fn app(state: state::AppState) -> Router {
         .route("/api/pages/parametres", get(routes_pages::parametres))
         .fallback(relay)
         .with_state(state)
+        // Adresse du client et en-têtes de sécurité, pour toutes les réponses.
+        .layer(axum::middleware::from_fn(security::layer))
 }
 
 #[cfg(test)]

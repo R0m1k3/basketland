@@ -2,7 +2,18 @@
 //! et de son test dans `tests/auth-routes.test.ts`) : vrai binaire, base
 //! temporaire (`DB_PATH`).
 
-use basketland_server::accounts::verify_password;
+use basketland_server::accounts::ScryptPermit;
+
+/// `accounts::verify_password` avec une place scrypt (attendue si le processus en manque).
+fn verify_password(pw: &str, hash: &str) -> bool {
+    let slot = loop {
+        if let Some(s) = ScryptPermit::try_now() {
+            break s;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    basketland_server::accounts::verify_password(pw, hash, &slot)
+}
 use rusqlite::Connection;
 use std::process::Command;
 

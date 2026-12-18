@@ -327,6 +327,8 @@ pub fn count_matches(c: &Connection, f: &MatchFilters) -> rusqlite::Result<i64> 
 pub struct SessionWithUser {
     pub user_id: i64,
     pub username: String,
+    /// Rôle effectif : `user` pour une session d'appareil (connexion par code), quel que
+    /// soit le rôle du compte.
     pub role: String,
     pub expires_at: String,
 }
@@ -336,14 +338,21 @@ pub fn session_with_user(
     token_hash: &str,
 ) -> rusqlite::Result<Option<SessionWithUser>> {
     let mut st = c.prepare(
-        "SELECT s.user_id, s.expires_at, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
+        "SELECT s.user_id, s.expires_at, s.label, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
     )?;
     let mut rows = st.query_map([token_hash], |r| {
+        let role = col_text(r, "role").unwrap_or_default();
+        // Session d'un appareil ouverte par code (libellé) : jamais administrateur (S9).
+        let device = r.get::<_, Option<String>>("label")?.is_some();
         Ok(SessionWithUser {
             user_id: r.get("user_id")?,
             expires_at: col_text(r, "expires_at").unwrap_or_default(),
             username: col_text(r, "username").unwrap_or_default(),
-            role: col_text(r, "role").unwrap_or_default(),
+            role: if device && role == "admin" {
+                "user".into()
+            } else {
+                role
+            },
         })
     })?;
     rows.next().transpose()

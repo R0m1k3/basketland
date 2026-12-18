@@ -163,7 +163,11 @@ async fn main() {
             basketland_server::settings::apply_settings(&s);
         }
     });
-    let server = axum::serve(listener, app(st));
+    // Adresse de la socket : base de l'adresse du client (`client.rs`).
+    let server = axum::serve(
+        listener,
+        app(st).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    );
 
     let code = tokio::select! {
         r = server => {

@@ -19,7 +19,7 @@ CREATE TABLE matches (
   video_checked_at TEXT, stats_synced_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, video_kind TEXT);
 CREATE TABLE ingest_log (id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, ok INTEGER DEFAULT 0, detail TEXT DEFAULT '');
 CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL DEFAULT 'x', last_login_at TEXT);
-CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, label TEXT);
 CREATE TABLE team_stats (match_id INTEGER NOT NULL, team_abbr TEXT NOT NULL, stats_json TEXT NOT NULL, PRIMARY KEY (match_id, team_abbr));
 CREATE TABLE player_stats (match_id INTEGER NOT NULL, team_abbr TEXT NOT NULL, player_id TEXT NOT NULL, player_name TEXT NOT NULL,
   position TEXT DEFAULT '', jersey TEXT DEFAULT '', starter INTEGER DEFAULT 0, stats_json TEXT NOT NULL, PRIMARY KEY (match_id, player_id));
@@ -96,7 +96,7 @@ fn setup() -> Env {
     )
     .unwrap();
     c.execute(
-        "INSERT INTO sessions VALUES (?1, 1, 'x', ?2)",
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, 1, 'x', ?2)",
         [
             auth::hash_token("jeton-valide"),
             iso(now + Duration::days(29) - Duration::hours(1)),
@@ -104,7 +104,7 @@ fn setup() -> Env {
     )
     .unwrap();
     c.execute(
-        "INSERT INTO sessions VALUES (?1, 1, 'x', ?2)",
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, 1, 'x', ?2)",
         [
             auth::hash_token("jeton-frais"),
             iso(now + Duration::days(30)),
@@ -112,7 +112,7 @@ fn setup() -> Env {
     )
     .unwrap();
     c.execute(
-        "INSERT INTO sessions VALUES (?1, 1, 'x', ?2)",
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, 1, 'x', ?2)",
         [
             auth::hash_token("jeton-expire"),
             iso(now - Duration::hours(1)),
@@ -156,7 +156,15 @@ async fn get(
 #[tokio::test]
 async fn sante_publique() {
     let env = setup();
+    // Public : `{ ok }` seulement (S5).
     let (s, h, v) = get(&env, "/api/health", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(h[header::CACHE_CONTROL], "no-store");
+    assert_eq!(v, serde_json::json!({ "ok": true }));
+    // Détail : route admin.
+    let (s, _, _) = get(&env, "/api/admin/health", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, h, v) = get(&env, "/api/admin/health", Some("jeton-frais")).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h[header::CACHE_CONTROL], "no-store");
     assert_eq!(v["status"], "ok");
@@ -180,7 +188,7 @@ async fn sante_sans_base() {
     };
     let (s, _, v) = get(&env, "/api/health", None).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(v["status"], "error");
+    assert_eq!(v, serde_json::json!({ "ok": false }));
     assert!(!env.path.exists(), "la base n'est jamais créée par Rust");
 }
 

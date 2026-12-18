@@ -218,9 +218,12 @@ fn renew_cookie(res: &mut Response, headers: &HeaderMap, s: Option<&auth::Sessio
         return;
     };
     if let Some(token) = auth::cookie(headers, auth::SESSION_COOKIE) {
-        if let Some(v) =
-            auth::session_cookie(&token, &s.expires_at, auth::is_https(headers), Utc::now())
-        {
+        if let Some(v) = auth::session_cookie(
+            &token,
+            &s.expires_at,
+            auth::secure_cookie(headers),
+            Utc::now(),
+        ) {
             res.headers_mut().append(header::SET_COOKIE, v);
         }
     }
