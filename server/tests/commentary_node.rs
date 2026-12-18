@@ -40,6 +40,10 @@ fn same_bytes(got: &Value, want: &Value, what: &str) {
     assert_eq!(got.to_string(), want.to_string(), "{what}");
 }
 
+fn abc_ids() -> [i64; 3] {
+    [A, B, C]
+}
+
 fn n(x: f64) -> Value {
     basketland_server::api::js_num_value(x)
 }
@@ -749,7 +753,27 @@ async fn statuts_de_la_file_comme_node() {
         )
         .to_json()
     };
-    let pause = || tokio::time::sleep(Duration::from_millis(60));
+    // Attend que la file ait réagi (statuts attendus du prochain relevé),
+    // 5 s au plus : une attente fixe échouait sur un runner chargé.
+    let settle = |label: &str| {
+        let w = statuses
+            .iter()
+            .find(|w| w["label"] == label)
+            .expect("relevé attendu")
+            .clone();
+        let svc = &svc;
+        async move {
+            for _ in 0..500 {
+                if abc_ids()
+                    .iter()
+                    .all(|id| svc.status(*id).to_json() == w["status"][id.to_string()])
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
 
     results.push(enq(A, false, false, false));
     snap("en cours sans avancement", &abc);
@@ -823,13 +847,13 @@ async fn statuts_de_la_file_comme_node() {
     svc.touch_viewer_by(B, Some(700.0), true);
     snap("en file, spectateur à 700", &abc);
     resolve(A, outcome(false, Some(FailureKind::Contenu), false, "vide")).await;
-    pause().await;
+    settle("A interrompu (remis en file), C en cours").await;
     snap("A interrompu (remis en file), C en cours", &abc);
     resolve(C, outcome(true, None, false, "ok")).await;
-    pause().await;
+    settle("B en cours, A explicite en attente").await;
     snap("B en cours, A explicite en attente", &abc);
     resolve(B, outcome(false, None, true, "en pause")).await;
-    pause().await;
+    settle("A attend la fin de la lecture de B").await;
     snap("A attend la fin de la lecture de B", &abc);
     svc.set_runner(Some(runner.clone()));
     snap("file vidée", &abc);
