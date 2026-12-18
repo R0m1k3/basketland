@@ -237,10 +237,7 @@ async fn liste_des_matchs() {
     );
     let m = &v["matches"][0];
     assert_eq!(m["id"], 1);
-    assert_eq!(
-        m["home"]["logo"],
-        "https://a.espncdn.com/i/teamlogos/nba/500/lal.png"
-    );
+    assert_eq!(m["home"]["logo"], "/logos/nba/96/lal.webp");
     assert_eq!(m["video"]["kind"], "hls");
     assert_eq!(m["video"]["src"], "/api/video/ok1/master.m3u8");
     assert_eq!(m["video"]["master"], "/api/video/ok1/master.m3u8");
@@ -493,4 +490,82 @@ async fn comptes_de_bout_en_bout() {
     );
     let (s, _, _) = get(&env, "/api/admin/users", Some(&admin)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+/// GET avec `Accept-Encoding` : statut, en-têtes et corps brut (non décodé).
+async fn get_encoded(
+    env: &Env,
+    uri: &str,
+    cookie: &str,
+    accept: &str,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let req = Request::get(uri)
+        .header(header::COOKIE, format!("bl_session={cookie}"))
+        .header(header::ACCEPT_ENCODING, accept)
+        .body(Body::empty())
+        .unwrap();
+    let res = router(env).oneshot(req).await.unwrap();
+    let (parts, body) = res.into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes().to_vec();
+    (parts.status, parts.headers, bytes)
+}
+
+#[tokio::test]
+async fn json_de_l_api_compresse_selon_accept_encoding() {
+    use std::io::Read;
+    let env = setup();
+    let (_, h, plain) = get_encoded(&env, "/api/matches?all=1", "jeton-frais", "identity").await;
+    assert!(h.get(header::CONTENT_ENCODING).is_none());
+    assert!(
+        plain.len() > 512,
+        "réponse de test trop petite : {}",
+        plain.len()
+    );
+
+    let (s, h, gz) = get_encoded(&env, "/api/matches?all=1", "jeton-frais", "gzip").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(h[header::CONTENT_ENCODING], "gzip");
+    assert!(h[header::VARY]
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase()
+        .contains("accept-encoding"));
+    assert!(h[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(&gz[..])
+        .read_to_end(&mut out)
+        .unwrap();
+    assert_eq!(out, plain);
+    assert!(gz.len() < plain.len());
+
+    let (_, h, br) = get_encoded(&env, "/api/matches?all=1", "jeton-frais", "gzip, br").await;
+    assert_eq!(h[header::CONTENT_ENCODING], "br");
+    let mut out = Vec::new();
+    brotli::Decompressor::new(&br[..], 4096)
+        .read_to_end(&mut out)
+        .unwrap();
+    assert_eq!(out, plain);
+}
+
+#[tokio::test]
+async fn routes_video_jamais_compressees() {
+    let env = setup();
+    Connection::open(&env.path)
+        .unwrap()
+        .execute(
+            "UPDATE matches SET video_ok_id = '1234567' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    // Erreur JSON d'une route vidéo, assez grande pour être compressée si la
+    // couche s'appliquait (nom de segment invalide recopié dans le message).
+    let long = "x".repeat(2000);
+    let uri = format!("/api/video/1234567/segment.ts?v=hd&s={long}");
+    let (s, h, body) = get_encoded(&env, &uri, "jeton-frais", "gzip, br").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(body.len() > 1000, "{}", String::from_utf8_lossy(&body));
+    assert!(h.get(header::CONTENT_ENCODING).is_none());
 }

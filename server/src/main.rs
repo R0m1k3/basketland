@@ -47,6 +47,10 @@ async fn main() {
     if args.get(1).map(String::as_str) == Some("reset-password") {
         std::process::exit(basketland_server::reset_password::run(&args[2..]));
     }
+    // Variantes .br/.gz de l'interface (build de l'image) : `basketland-server precompress <dossier>`.
+    if args.get(1).map(String::as_str) == Some("precompress") {
+        std::process::exit(basketland_server::precompress::run(&args[2..]));
+    }
     // Contrôle de santé de l'image (HEALTHCHECK) : `basketland-server health`.
     if args.get(1).map(String::as_str) == Some("health") {
         std::process::exit(health_check());

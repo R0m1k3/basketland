@@ -31,6 +31,7 @@ pub mod mp4_proxy;
 pub mod node;
 pub mod okru;
 pub mod pages;
+pub mod precompress;
 pub mod present;
 pub mod prime_fr;
 pub mod proxy;
@@ -66,6 +67,8 @@ use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
+use tower_http::compression::predicate::{Predicate, SizeAbove};
+use tower_http::compression::CompressionLayer;
 
 /// Chemins internes de l'application Node (`/api/internal/…`), appelés par
 /// le serveur Rust seul (jeton d'ingestion) : jamais relayés depuis
@@ -106,8 +109,45 @@ async fn method_fallback(st: State<state::AppState>, req: Request) -> Response {
     proxy::forward(st, req).await
 }
 
+/// Réponse de l'API à compresser : JSON ou texte (sous-titres), assez grande
+/// pour y gagner ; jamais un flux d'évènements.
+fn compressible_api_response(
+    _status: axum::http::StatusCode,
+    _version: axum::http::Version,
+    headers: &axum::http::HeaderMap,
+    _ext: &axum::http::Extensions,
+) -> bool {
+    let ct = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    (ct.starts_with("application/json") || ct.starts_with("text/"))
+        && !ct.starts_with("text/event-stream")
+}
+
+/// Compression gzip / brotli des réponses de l'API (`Accept-Encoding`).
+fn api_compression() -> CompressionLayer<impl Predicate> {
+    CompressionLayer::new().compress_when(SizeAbove::new(512).and(compressible_api_response))
+}
+
 /// Routes servies par Rust ; tout le reste part à Node.
 pub fn app(state: state::AppState) -> Router {
+    // Vidéo (playlists, segments, MP4 en flux) : jamais compressée ni
+    // tamponnée, donc hors de la couche de compression de l'API.
+    let video = Router::new()
+        .route("/api/video/{ok_id}/master.m3u8", get(routes_video::master))
+        .route(
+            "/api/video/{ok_id}/playlist.m3u8",
+            get(routes_video::playlist),
+        )
+        .route("/api/video/{ok_id}/segment.ts", get(routes_video::segment))
+        .route("/api/video/{ok_id}/asset.ts", get(routes_video::asset))
+        .route("/api/video/{ok_id}/file.mp4", get(routes_video::file_mp4))
+        .route(
+            "/api/video/{ok_id}/qualities",
+            get(routes_video::mp4_qualities),
+        );
     Router::new()
         .route("/api/health", get(routes::health))
         .route("/api/schedule", get(routes::schedule))
@@ -141,18 +181,6 @@ pub fn app(state: state::AppState) -> Router {
         .route(
             "/api/admin/settings",
             get(routes_settings::get).post(routes_settings::post),
-        )
-        .route("/api/video/{ok_id}/master.m3u8", get(routes_video::master))
-        .route(
-            "/api/video/{ok_id}/playlist.m3u8",
-            get(routes_video::playlist),
-        )
-        .route("/api/video/{ok_id}/segment.ts", get(routes_video::segment))
-        .route("/api/video/{ok_id}/asset.ts", get(routes_video::asset))
-        .route("/api/video/{ok_id}/file.mp4", get(routes_video::file_mp4))
-        .route(
-            "/api/video/{ok_id}/qualities",
-            get(routes_video::mp4_qualities),
         )
         .route(
             "/api/matches/{id}/replay",
@@ -209,6 +237,8 @@ pub fn app(state: state::AppState) -> Router {
         .route("/api/pages/nba-cup", get(routes_pages::nba_cup))
         .route("/api/pages/euroleague", get(routes_pages::euroleague))
         .route("/api/pages/parametres", get(routes_pages::parametres))
+        .layer(api_compression())
+        .merge(video)
         .fallback(relay)
         .with_state(state)
 }
