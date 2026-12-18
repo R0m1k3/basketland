@@ -5,10 +5,7 @@
 //! tronçons déjà publiés en base ne sont pas refaits.
 
 use super::plan::{audio_sources, chunk_cues, chunk_name, covered_from, next_chunk, ChunkCue};
-use super::workdir::{
-    full_audio_wanted, path_str, pause, read_json, work_dir, write_json, ExtractFullFn,
-    FullAudioWait,
-};
+use super::workdir::{path_str, pause, read_json, work_dir, write_json};
 use super::{
     env_num_or, ok_id_of, BoxFut, ChunkPlan, Commentary, CommentaryControl, CommentaryError,
     CommentaryOutcome, CommentaryPhase, CommentaryProgress, FailureKind, Job, ProgressFn,
@@ -18,9 +15,7 @@ use crate::commentary_db::{self as cdb, CommentaryTrackMeta, CueInput, Published
 use crate::js;
 use crate::js::jsre;
 use crate::media::abort::AbortSignal;
-use crate::media::audio::{
-    cut_audio, extract_audio_chunk, extract_full_audio, ExtractOptions, SourceHeaders,
-};
+use crate::media::audio::{extract_audio_chunk, ExtractOptions, SourceHeaders};
 use crate::media::audio_energy::{audio_envelope, with_energy, Envelope};
 use crate::media::commentary_ai::{
     transcribe_audio, translate_batch, whisper_prompt, CommentaryConfig, Service, ServiceMode,
@@ -60,12 +55,6 @@ pub struct ExtractRequest {
 pub type ExtractFn = Arc<dyn Fn(ExtractRequest) -> BoxFut<Result<(), String>> + Send + Sync>;
 /// Effectif complet et entraîneurs d'une équipe (abréviation ESPN).
 pub type TeamPeopleFn = Arc<dyn Fn(String) -> BoxFut<Result<Vec<String>, String>> + Send + Sync>;
-/// Découpe locale du son complet (`cut(file, start, length, out, signal)`).
-pub type CutFn = Arc<
-    dyn Fn(String, f64, f64, String, Option<AbortSignal>) -> BoxFut<Result<(), String>>
-        + Send
-        + Sync,
->;
 /// Transcription par un serveur externe (`transcribe(file, cfg, { prompt, signal })`).
 pub type TranscribeFn = Arc<
     dyn Fn(
@@ -140,8 +129,7 @@ pub struct TranslatorSession {
 }
 
 /// Dépendances externes d'un travail (`CommentaryDeps`), remplaçables dans
-/// les tests. `extract_full`/`cut` absents : extraction tronçon par tronçon ;
-/// `open_transcriber`/`open_translator` absents : `transcribe`/`translate`
+/// les tests. `open_transcriber`/`open_translator` absents : `transcribe`/`translate`
 /// appelés directement ; `envelope` absente : sous-titres sans relief.
 #[derive(Clone)]
 pub struct CommentaryDeps {
@@ -150,11 +138,9 @@ pub struct CommentaryDeps {
     /// Son seul par le manifeste DASH d'ok.ru (`source_url` = manifeste),
     /// essayé avant les sources HLS ; absent : HLS seulement.
     pub extract_dash: Option<ExtractFn>,
-    pub extract_full: Option<ExtractFullFn>,
     /// Effectifs et entraîneurs (ESPN) ajoutés à la feuille de stats ; absent :
     /// feuille de stats et noms des Paramètres seulement.
     pub team_people: Option<TeamPeopleFn>,
-    pub cut: Option<CutFn>,
     pub transcribe: TranscribeFn,
     pub translate: TranslateFn,
     pub open_transcriber: Option<OpenTranscriberFn>,
@@ -310,20 +296,6 @@ impl CommentaryDeps {
             }),
             team_people: Some(Arc::new(|abbr| {
                 Box::pin(async move { crate::espn::fetch_team_people(&abbr).await })
-            })),
-            // Son complet lu d'une traite par ffmpeg (une connexion, depuis le
-            // début du match) : seulement sans le téléchargement parallèle,
-            // bien plus rapide et qui commence là où regarde le spectateur.
-            extract_full: (!crate::media::hls_fetch::parallel_fetch_enabled()).then(|| {
-                let f: ExtractFullFn = Arc::new(|url, out, o, progress| {
-                    Box::pin(async move {
-                        extract_full_audio(&url, &out, &o, Some(&*progress), None).await
-                    })
-                });
-                f
-            }),
-            cut: Some(Arc::new(|file, start, length, out, signal| {
-                Box::pin(async move { cut_audio(&file, start, length, &out, signal).await })
             })),
             envelope: Some(Arc::new(|file, signal| {
                 Box::pin(async move { audio_envelope(&file, Some(&signal), None).await })
@@ -621,7 +593,6 @@ struct RunCtx {
     ok_id: String,
     dir: PathBuf,
     signal: AbortSignal,
-    duration: f64,
     total: usize,
     headers: SourceHeaders,
     stream: Mutex<StreamInfo>,
@@ -727,57 +698,11 @@ impl RunCtx {
         }
     }
 
-    /// Extrait l'audio d'un tronçon : son complet découpé sur place si
-    /// possible, sinon toutes les sources du flux, puis une re-résolution.
+    /// Extrait l'audio d'un tronçon : toutes les sources du flux (téléchargement
+    /// parallèle des segments, sinon ffmpeg sur le tronçon), puis une re-résolution.
     async fn extract(self: Arc<Self>, plan: ChunkPlan, out: PathBuf) -> Result<(), RunFail> {
         let mut last_err = String::new();
         let out_s = path_str(&out);
-        // Son complet du match (une seule lecture du flux), découpé sur place.
-        if let (Some(ef), Some(cut), true) =
-            (&self.deps.extract_full, &self.deps.cut, full_audio_wanted())
-        {
-            let src = audio_sources(&locked(&self.stream)).into_iter().next();
-            if let Some(url) = src.map(|s| s.url) {
-                let fa =
-                    self.svc
-                        .start_full_audio(&self.ok_id, &url, self.headers.clone(), ef.clone());
-                let r = self
-                    .svc
-                    .wait_full_audio(
-                        &fa,
-                        js::min(plan.start + plan.length, self.duration),
-                        &self.signal,
-                    )
-                    .await;
-                self.check_aborted()?;
-                if r == FullAudioWait::Ready {
-                    let mut path = locked(&fa).path.clone();
-                    // Fichier renommé (extraction terminée) juste avant la découpe :
-                    // un nouvel essai sur le fichier final (avec plusieurs fils, la
-                    // fenêtre est plus large que sous Node).
-                    for attempt in 0..2 {
-                        match cut(
-                            path.clone(),
-                            plan.start,
-                            plan.length,
-                            out_s.clone(),
-                            Some(self.signal.clone()),
-                        )
-                        .await
-                        {
-                            Ok(()) => return Ok(()),
-                            // Disque… : lecture du flux.
-                            Err(e) => last_err = short(&e),
-                        }
-                        let now = locked(&fa).path.clone();
-                        if attempt > 0 || now == path {
-                            break;
-                        }
-                        path = now;
-                    }
-                }
-            }
-        }
         // URL signée expirée pendant un long travail : on re-résout une fois.
         for round in 0..2 {
             if round == 1 {
@@ -1512,7 +1437,6 @@ impl Commentary {
             ok_id: ok_id.clone(),
             dir: dir.clone(),
             signal: signal.clone(),
-            duration,
             total,
             headers: SourceHeaders {
                 user_agent: Some(crate::http::BROWSER_UA.into()),
@@ -1722,7 +1646,6 @@ impl Commentary {
         // Son effacé du dossier de travail ; les transcriptions (petits .json)
         // restent : une traduction relancée (« Relancer la traduction », après
         // un changement de modèle…) ne refait pas la transcription.
-        self.forget_full_audio(&ok_id);
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
                 let name = e.file_name();

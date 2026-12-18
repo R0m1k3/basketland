@@ -64,12 +64,7 @@ fn setup(with_users: bool) -> T {
     let dbh = db::Db::new(db_path.clone());
     let video = basketland_server::video::Video::new();
     let media = media_kit::test_media(&dbh, &video);
-    let mut st = AppState::with_media(
-        dbh,
-
-        video,
-        media,
-    );
+    let mut st = AppState::with_media(dbh, video, media);
     st.static_dir = Some(out);
     T {
         _dir: dir,

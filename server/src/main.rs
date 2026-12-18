@@ -77,10 +77,7 @@ async fn main() {
     // Le serveur passe après les services du NAS si la mémoire manque (ses
     // processus lourds, eux, passent en tout premier : `lower_priority`).
     basketland_server::media::mem_guard::protect_host(std::process::id(), 300);
-    let st = state::AppState::new(
-        db::Db::new(db::default_db_path()),
-        video::Video::new(),
-    );
+    let st = state::AppState::new(db::Db::new(db::default_db_path()), video::Video::new());
     // Vérifications lentes faites une fois, hors des requêtes.
     tokio::task::spawn_blocking(|| {
         state::ffmpeg_available();

@@ -399,11 +399,7 @@ mod route {
     fn router_with(path: &std::path::Path, video: basketland_server::video::Video) -> axum::Router {
         std::env::set_var("INGEST_TOKEN", TOKEN);
         // Node injoignable (port fermé) : rien n'y est relayé.
-        app(state::AppState::new(
-            db::Db::new(path.to_path_buf()),
-
-            video,
-        ))
+        app(state::AppState::new(db::Db::new(path.to_path_buf()), video))
     }
 
     /// Faux basketball-video : liste de saison vide (aucun replay publié).

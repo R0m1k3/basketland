@@ -104,12 +104,7 @@ fn setup() -> T {
     let dbh = db::Db::new(path.clone());
     let video = basketland_server::video::Video::new();
     let media = media_kit::test_media(&dbh, &video);
-    let r = app(AppState::with_media(
-        dbh,
-
-        video,
-        media.clone(),
-    ));
+    let r = app(AppState::with_media(dbh, video, media.clone()));
     T {
         _dir: dir,
         path,

@@ -104,4 +104,3 @@ pub fn ffmpeg_available() -> bool {
             .unwrap_or(false)
     })
 }
-

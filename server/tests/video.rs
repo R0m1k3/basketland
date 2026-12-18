@@ -1718,7 +1718,6 @@ async fn routes_video_protegees_par_session() {
     let h = harness(&[]).await;
     let app = basketland_server::app(basketland_server::state::AppState::new(
         h.db.clone(),
-
         h.v.clone(),
     ));
     let get = |uri: String, cookie: bool| {

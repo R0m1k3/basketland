@@ -997,5 +997,8 @@ async fn requetes_de_traduction_envoyees_comme_node() {
         );
         n += 1;
     }
-    assert_eq!(n, 24, "32 cas enregistrés, dont 8 du fournisseur OpenAI retiré");
+    assert_eq!(
+        n, 24,
+        "32 cas enregistrés, dont 8 du fournisseur OpenAI retiré"
+    );
 }

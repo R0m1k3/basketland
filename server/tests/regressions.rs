@@ -17,7 +17,14 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
 
-fn play(seq: f64, text: &str, event_type: &str, period: f64, clock_sec: f64, scoring: f64) -> PlayRow {
+fn play(
+    seq: f64,
+    text: &str,
+    event_type: &str,
+    period: f64,
+    clock_sec: f64,
+    scoring: f64,
+) -> PlayRow {
     PlayRow {
         match_id: 1.0,
         seq,
@@ -60,16 +67,44 @@ fn seqs_uniques(plays: &[PlayRow]) {
 fn banniere_de_coup_d_envoi_sans_seq_en_double() {
     // 1re action : début de période, tir, ou entre-deux.
     seqs_uniques(&[
-        play(1.0, "Start of the 1st Quarter", "Start Period", 1.0, 719.0, 0.0),
-        play(2.0, "Jayson Tatum makes 24-foot three point jump shot", "Jump Shot", 1.0, 718.0, 1.0),
+        play(
+            1.0,
+            "Start of the 1st Quarter",
+            "Start Period",
+            1.0,
+            719.0,
+            0.0,
+        ),
+        play(
+            2.0,
+            "Jayson Tatum makes 24-foot three point jump shot",
+            "Jump Shot",
+            1.0,
+            718.0,
+            1.0,
+        ),
         fin(),
     ]);
     seqs_uniques(&[
-        play(1.0, "Jayson Tatum makes 24-foot three point jump shot", "Jump Shot", 1.0, 719.0, 1.0),
+        play(
+            1.0,
+            "Jayson Tatum makes 24-foot three point jump shot",
+            "Jump Shot",
+            1.0,
+            719.0,
+            1.0,
+        ),
         fin(),
     ]);
     seqs_uniques(&[
-        play(1.0, "Jayson Tatum vs. Nikola Jokic", "Jump Ball", 1.0, 719.0, 0.0),
+        play(
+            1.0,
+            "Jayson Tatum vs. Nikola Jokic",
+            "Jump Ball",
+            1.0,
+            719.0,
+            0.0,
+        ),
         fin(),
     ]);
 }
@@ -99,7 +134,14 @@ fn serie_de_lancers_francs_commentee_une_fois() {
         l
     };
     // Avec un remplacement intercalé.
-    let sub = play(2.0, "Payton Pritchard enters the game", "Substitution", 1.0, 699.0, 0.0);
+    let sub = play(
+        2.0,
+        "Payton Pritchard enters the game",
+        "Substitution",
+        1.0,
+        699.0,
+        0.0,
+    );
     let l = compte(&[ft(1.0, 1), sub, ft(3.0, 2), fin()]);
     assert_eq!(l.len(), 1, "{l:?}");
     assert!(l[0].contains("2/2"), "{l:?}");
@@ -118,8 +160,14 @@ fn sens_du_decalage_vf() {
     assert_eq!(apply_offsets(1000.0, 1.0, &s(0.0, json!({}))), 1000.0);
     assert_eq!(apply_offsets(1000.0, 1.0, &s(5.0, json!({}))), 1005.0);
     assert_eq!(apply_offsets(1000.0, 1.0, &s(-5.0, json!({}))), 995.0);
-    assert_eq!(apply_offsets(1000.0, 2.0, &s(0.0, json!({"2": -10}))), 990.0);
-    assert_eq!(apply_offsets(1000.0, 2.0, &s(0.0, json!({"2": 10}))), 1010.0);
+    assert_eq!(
+        apply_offsets(1000.0, 2.0, &s(0.0, json!({"2": -10}))),
+        990.0
+    );
+    assert_eq!(
+        apply_offsets(1000.0, 2.0, &s(0.0, json!({"2": 10}))),
+        1010.0
+    );
 }
 
 #[test]
@@ -180,8 +228,14 @@ fn chaine_ocr_vers_ancres_sur_match_reel() {
         assert!(w[1].video > w[0].video && w[1].wall > w[0].wall);
     }
     let periods: Vec<f64> = anchors.iter().map(|a| a.period).collect();
-    assert!(periods.contains(&2.0) && periods.contains(&4.0), "{periods:?}");
-    let a = anchors.iter().find(|a| a.video == 3600.0).expect("ancre 3600");
+    assert!(
+        periods.contains(&2.0) && periods.contains(&4.0),
+        "{periods:?}"
+    );
+    let a = anchors
+        .iter()
+        .find(|a| a.video == 3600.0)
+        .expect("ancre 3600");
     assert_eq!((a.period, a.clock_sec), (2.0, 84.0));
     let espn = summary
         .plays
@@ -195,7 +249,10 @@ fn chaine_ocr_vers_ancres_sur_match_reel() {
     // Déterminisme.
     let again = select_consistent_observations(&obs, &tp, &breaks, &o);
     assert_eq!(
-        anchors.iter().map(|a| (a.video, a.wall)).collect::<Vec<_>>(),
+        anchors
+            .iter()
+            .map(|a| (a.video, a.wall))
+            .collect::<Vec<_>>(),
         again.iter().map(|a| (a.video, a.wall)).collect::<Vec<_>>()
     );
 }

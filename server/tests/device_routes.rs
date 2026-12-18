@@ -46,7 +46,6 @@ async fn call(
     }
     let router = app(state::AppState::new(
         db::Db::new(env.path.clone()),
-
         basketland_server::video::Video::new(),
     ));
     let req = b
@@ -236,7 +235,6 @@ async fn origine_etrangere_refusee() {
         .unwrap();
     let router = app(state::AppState::new(
         db::Db::new(env.path.clone()),
-
         basketland_server::video::Video::new(),
     ));
     let res = router.oneshot(req).await.unwrap();

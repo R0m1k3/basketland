@@ -125,7 +125,6 @@ fn setup() -> Env {
 fn router(env: &Env) -> axum::Router {
     app(state::AppState::new(
         db::Db::new(env.path.clone()),
-
         basketland_server::video::Video::new(),
     ))
 }

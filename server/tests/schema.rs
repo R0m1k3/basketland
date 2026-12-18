@@ -333,8 +333,10 @@ fn reglages_openai_migres_sans_perdre_la_cle_minimax() {
     ensure_schema(&file).unwrap();
     let c = Connection::open(&file).unwrap();
     let get = |k: &str| -> Option<String> {
-        c.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get(0))
-            .ok()
+        c.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| {
+            r.get(0)
+        })
+        .ok()
     };
     assert_eq!(get("translate_engine").as_deref(), Some("local"));
     assert_eq!(get("openai_api_key"), None);

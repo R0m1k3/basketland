@@ -23,7 +23,6 @@ use basketland_server::media::video_scan::ScoreboardReading;
 use kit::*;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 /// Données de langue : `TESSDATA_PREFIX` (le modèle `eng` 4.0.0_best_int de
 /// l'image Docker, voir `Dockerfile`), sinon celles du système.

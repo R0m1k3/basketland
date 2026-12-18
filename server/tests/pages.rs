@@ -67,12 +67,7 @@ fn router(env: &Env) -> (axum::Router, Media) {
     let db = db::Db::new(env.path.clone());
     let video = basketland_server::video::Video::new();
     let media = media_kit::test_media(&db, &video);
-    let r = app(state::AppState::with_media(
-        db,
-
-        video,
-        media.clone(),
-    ));
+    let r = app(state::AppState::with_media(db, video, media.clone()));
     (r, media)
 }
 

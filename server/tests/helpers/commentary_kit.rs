@@ -64,8 +64,7 @@ const ENV_KEYS: &[&str] = &[
     "COMMENTARY_MAX_LEAD_SEC",
     "COMMENTARY_LEAD_POLL_MS",
     "COMMENTARY_REPUMP_MS",
-    "COMMENTARY_FULL_AUDIO",
-    "COMMENTARY_FULL_AUDIO_POLL_MS",
+    "COMMENTARY_FETCH_SEGMENTS",
     "COMMENTARY_PARALLEL_FETCH",
     "COMMENTARY_TRANSLATE_AHEAD",
     "WHISPER_PROMPT",
@@ -374,9 +373,7 @@ pub fn fake_deps(o: Fake) -> (CommentaryDeps, CallsRef) {
             })
         }),
         extract_dash: None,
-        extract_full: None,
         team_people: None,
-        cut: None,
         transcribe,
         translate: Arc::new(move |lines, _ctx, _cfg, _o| {
             {

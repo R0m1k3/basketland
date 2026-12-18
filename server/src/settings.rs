@@ -167,6 +167,25 @@ pub(crate) fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// Variable renommée : le nouveau nom, sinon l'ancien (lu en repli, avec un
+/// avertissement une seule fois par variable) pour ne pas casser un compose
+/// qui l'utilise encore.
+pub(crate) fn env_renamed(new: &str, old: &str) -> Option<String> {
+    if let Some(v) = env(new) {
+        return Some(v);
+    }
+    let v = env(old)?;
+    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut w = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if !w.iter().any(|x| x == old) {
+        w.push(old.to_string());
+        eprintln!(
+            "[config] la variable {old} est renommée {new} : l'ancien nom est encore lu, mais il faut changer le compose"
+        );
+    }
+    Some(v)
+}
+
 /// `process.env.X?.trim()` non vide.
 pub(crate) fn env_trim(name: &str) -> Option<String> {
     env(name)

@@ -5,9 +5,7 @@
 //! le vrai ffmpeg.
 
 use basketland_server::media::abort::AbortSignal;
-use basketland_server::media::audio::{
-    cut_audio, extract_audio_chunk, extract_full_audio, ExtractOptions,
-};
+use basketland_server::media::audio::{extract_audio_chunk, ExtractOptions};
 use basketland_server::media::audio_energy::audio_envelope;
 use basketland_server::media::commentary_ai::{
     self as ai, CommentaryConfig, ServiceMode, TranslateContext, TranslateEngine, TranslateLine,
@@ -25,7 +23,7 @@ use std::time::Duration;
 
 static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-const ENV_KEYS: [&str; 32] = [
+const ENV_KEYS: &[&str] = &[
     "OLLAMA_CUDA_DEVICE",
     "WHISPER_CUDA_DEVICE",
     "OLLAMA_CONTEXT_LENGTH",
@@ -42,6 +40,10 @@ const ENV_KEYS: [&str; 32] = [
     "TRANSLATE_PROMPT_FILE",
     "COMMENTARY_DISABLED",
     "OPENAI_API_KEY",
+    "COMMENTARY_FETCH_CONNECTIONS",
+    "COMMENTARY_FETCH_PARALLEL",
+    "COMMENTARY_FETCH_SEGMENTS",
+    "COMMENTARY_PARALLEL_FETCH",
     "MINIMAX_API_KEY",
     "MINIMAX_API_URL",
     "MINIMAX_TRANSLATE",
@@ -973,7 +975,7 @@ async fn api_minimax() {
         (cfg.translate_provider, cfg.translate_model.as_str()),
         (TranslateProvider::Minimax, "MiniMax-M3.1-Flash")
     );
-    let (base, _) = serve(Arc::new(|_, _| {
+    let (base, log) = serve(Arc::new(|_, _| {
         (
             200,
             json!({ "base_resp": { "status_code": 1008, "status_msg": "insufficient balance" } })
@@ -986,6 +988,10 @@ async fn api_minimax() {
         .await
         .unwrap_err();
     assert_eq!(e.message, "API MiniMax : crédit épuisé");
+    assert_eq!(
+        log.lock().unwrap()[0].headers["authorization"],
+        "Bearer mm-key-0123456789abcdef"
+    );
     let (base, _) = serve(Arc::new(|_, _| (401, "{}".into()))).await;
     cfg.translate_url = format!("{base}/v1");
     let e = ai::translate_batch(&lines(&[(1, "Bang!")]), &[], &cfg, &ctx())
@@ -1662,48 +1668,6 @@ async fn extraction_audio_ffmpeg_reel() {
     );
     assert!(!out2.exists() && !dir.path().join("chunk-002.ogg.part").exists());
 
-    // Découpe du son local, puis son complet avec progression.
-    let cut = dir.path().join("cut.ogg");
-    cut_audio(
-        &out.to_string_lossy(),
-        2.0,
-        3.5,
-        &cut.to_string_lossy(),
-        None,
-    )
-    .await
-    .unwrap();
-    assert!((probe(&cut).0 - 3.5).abs() < 0.5);
-    let full = dir.path().join("full.ogg");
-    let seen = Arc::new(Mutex::new(0.0f64));
-    let s2 = seen.clone();
-    let progress = move |s: f64| {
-        let mut m = s2.lock().unwrap();
-        *m = m.max(s);
-    };
-    extract_full_audio(&src_s, &full.to_string_lossy(), &o, Some(&progress), None)
-        .await
-        .unwrap();
-    assert!((probe(&full).0 - 30.0).abs() < 0.5);
-    assert!(
-        *seen.lock().unwrap() > 25.0,
-        "progression {}",
-        seen.lock().unwrap()
-    );
-    let e = extract_full_audio(
-        &dir.path().join("absent.mp4").to_string_lossy(),
-        &dir.path().join("f2.ogg").to_string_lossy(),
-        &o,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        e.starts_with("ffmpeg son complet code ") && e.contains(", aucun son lu: "),
-        "{e}"
-    );
-
     // Interruption : ffmpeg arrêté, rien de laissé.
     let sig = AbortSignal::new();
     sig.abort();
@@ -1740,74 +1704,6 @@ async fn extraction_audio_ffmpeg_reel() {
         .unwrap_err();
     std::env::remove_var("FFMPEG_PATH");
     assert_eq!(e, "spawn /nexiste/ffmpeg ENOENT");
-}
-
-/// Régression : les tronçons sont découpés PENDANT l'extraction du son
-/// complet, dès que la progression les couvre. ffmpeg n'écrivait le fichier
-/// que par blocs de 512 Ko : la découpe sortait tronquée (105 s au lieu de
-/// 120 s), sans erreur — trous de sous-titres en fin de tronçon.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn decoupe_pendant_l_extraction_du_son_complet() {
-    if !has_opus() {
-        return;
-    }
-    let _g = clean_env().await;
-    set("COMMENTARY_AUDIO_READRATE", "20");
-    let dir = tempfile::tempdir().unwrap();
-    let src = dir.path().join("match.wav");
-    let st = Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "anoisesrc=d=420:c=pink:r=16000:a=0.3",
-            "-ac",
-            "1",
-        ])
-        .arg(&src)
-        .status()
-        .unwrap();
-    assert!(st.success());
-    let full = dir
-        .path()
-        .join("full.ogg.part")
-        .to_string_lossy()
-        .into_owned();
-    let done = Arc::new(Mutex::new(0.0f64));
-    let d2 = done.clone();
-    let src_s = src.to_string_lossy().into_owned();
-    let full2 = full.clone();
-    let extraction = tokio::spawn(async move {
-        let progress = move |s: f64| {
-            let mut m = d2.lock().unwrap();
-            *m = m.max(s);
-        };
-        extract_full_audio(
-            &src_s,
-            &full2,
-            &ExtractOptions::default(),
-            Some(&progress),
-            None,
-        )
-        .await
-    });
-    for (start, length) in [(0.0, 120.0), (120.0, 120.0)] {
-        while *done.lock().unwrap() < start + length + 2.0 {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        let cut = dir.path().join(format!("cut-{start}.ogg"));
-        cut_audio(&full, start, length, &cut.to_string_lossy(), None)
-            .await
-            .unwrap();
-        let d = probe(&cut).0;
-        assert!(
-            d > length - 1.0,
-            "tronçon {start} : {d} s au lieu de {length} s"
-        );
-    }
-    extraction.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -2112,4 +2008,29 @@ async fn phrases_mt_passent_par_les_places() {
     slots.add_permits(1);
     let out = job.await.unwrap().unwrap();
     assert_eq!(out[0].fr, "Dedans !");
+}
+
+/// Variables renommées : le nouveau nom l'emporte, l'ancien est encore lu.
+#[tokio::test]
+async fn variables_de_telechargement_renommees() {
+    use basketland_server::media::hls_fetch::{fetch_parallel_default, parallel_fetch_enabled};
+    let _g = clean_env().await;
+    assert_eq!(
+        (fetch_parallel_default(), parallel_fetch_enabled()),
+        (16, true)
+    );
+    // Anciens noms : encore pris en compte (avec un avertissement).
+    set("COMMENTARY_FETCH_PARALLEL", "6");
+    set("COMMENTARY_PARALLEL_FETCH", "0");
+    assert_eq!(
+        (fetch_parallel_default(), parallel_fetch_enabled()),
+        (6, false)
+    );
+    // Nouveaux noms : prioritaires.
+    set("COMMENTARY_FETCH_CONNECTIONS", "9");
+    set("COMMENTARY_FETCH_SEGMENTS", "1");
+    assert_eq!(
+        (fetch_parallel_default(), parallel_fetch_enabled()),
+        (9, true)
+    );
 }
