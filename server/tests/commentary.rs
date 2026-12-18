@@ -252,10 +252,14 @@ async fn disque_plein_classe_a_part() {
     let t = setup(&[A]);
     let g = Gated::default();
     t.svc.set_runner(Some(g.runner(true, None)));
+    let avant = std::env::var("DISK_MIN_FREE_MB").ok();
     set_env("DISK_MIN_FREE_MB", "999999999999");
     t.svc.enqueue(A, EnqueueOptions::default());
     t.svc.idle().await;
-    unset_env("DISK_MIN_FREE_MB");
+    match avant {
+        Some(v) => set_env("DISK_MIN_FREE_MB", &v),
+        None => unset_env("DISK_MIN_FREE_MB"),
+    }
     assert!(g.started().is_empty(), "aucun travail lancé");
     let r = t.svc.record(A).expect("échec enregistré");
     assert!(!r.ok);
