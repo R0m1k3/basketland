@@ -143,6 +143,8 @@ fn client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .pool_idle_timeout(Duration::from_secs(30))
+            // S2 : redirections validées à chaque saut.
+            .redirect(crate::egress::redirect_policy())
             .build()
             .unwrap_or_default()
     })

@@ -18,6 +18,7 @@ pub mod cron;
 pub mod cup;
 pub mod db;
 pub mod device_auth;
+pub mod egress;
 pub mod espn;
 pub mod espn_events;
 pub mod euroleague;

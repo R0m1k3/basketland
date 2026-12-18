@@ -216,6 +216,8 @@ pub async fn analyze_hls_audio(
             user_agent,
             "-headers",
             &format!("Referer: {referer}\r\n"),
+            "-protocol_whitelist",
+            crate::egress::FFMPEG_PROTOCOLS,
             "-i",
             playlist_url,
             "-vn",
@@ -360,6 +362,7 @@ async fn extract_chunk(
     if !exact {
         args.extend(seek.clone());
     }
+    args.extend(crate::egress::ffmpeg_protocol_args());
     args.extend(["-i".into(), source_url.into()]);
     if exact {
         args.extend(seek);
@@ -596,6 +599,7 @@ pub async fn extract_full_audio(
     if readrate.is_finite() && readrate > 0.0 {
         args.extend(["-readrate".into(), js_number_string(readrate)]);
     }
+    args.extend(crate::egress::ffmpeg_protocol_args());
     args.extend(["-i".into(), source_url.into()]);
     // Chaque paquet écrit tout de suite sur le disque : le fichier est découpé
     // PENDANT l'extraction dès que `out_time` couvre le tronçon ; sans ça,

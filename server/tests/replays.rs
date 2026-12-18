@@ -375,9 +375,15 @@ async fn server1_mp4_seul_disponible_et_paresseux() {
     let h = replay_harness().await;
     h.f.page(
         &entry_url(),
-        match_page(&["https://s1.example/a", "https://s2.example/b"]),
+        match_page(&[
+            "https://basketball-video.com/s1/a",
+            "https://basketball-video.com/s2/b",
+        ]),
     );
-    h.f.page("https://s1.example/a", target_page(&["111111"]));
+    h.f.page(
+        "https://basketball-video.com/s1/a",
+        target_page(&["111111"]),
+    );
     h.f.embed("111111", mp4_only(6016));
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
     assert_eq!(r.slug.as_deref(), Some(SLUG));
@@ -386,14 +392,20 @@ async fn server1_mp4_seul_disponible_et_paresseux() {
     assert!(r.available);
     assert_eq!(r.kind, Some("mp4"));
     // Paresseux : le Server #2 n'est pas téléchargé.
-    assert_eq!(h.f.count("https://s2.example/b"), 0);
+    assert_eq!(h.f.count("https://basketball-video.com/s2/b"), 0);
 }
 
 #[tokio::test]
 async fn hls_retenu() {
     let h = replay_harness().await;
-    h.f.page(&entry_url(), match_page(&["https://s1.example/a"]));
-    h.f.page("https://s1.example/a", target_page(&["222222"]));
+    h.f.page(
+        &entry_url(),
+        match_page(&["https://basketball-video.com/s1/a"]),
+    );
+    h.f.page(
+        "https://basketball-video.com/s1/a",
+        target_page(&["222222"]),
+    );
     h.f.embed("222222", hls(8033));
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
     assert_eq!(
@@ -408,14 +420,20 @@ async fn serveur_illisible_puis_mort_puis_lisible() {
     h.f.page(
         &entry_url(),
         match_page(&[
-            "https://s1.example/a",
-            "https://s2.example/dead",
-            "https://s3.example/c",
+            "https://basketball-video.com/s1/a",
+            "https://basketball-video.com/s2/dead",
+            "https://basketball-video.com/s3/c",
         ]),
     );
-    h.f.page("https://s1.example/a", target_page(&["111111"]));
+    h.f.page(
+        "https://basketball-video.com/s1/a",
+        target_page(&["111111"]),
+    );
     h.f.embed("111111", nothing());
-    h.f.page("https://s3.example/c", target_page(&["333333"]));
+    h.f.page(
+        "https://basketball-video.com/s3/c",
+        target_page(&["333333"]),
+    );
     h.f.embed("333333", mp4_only(6016));
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
     assert_eq!(
@@ -429,13 +447,22 @@ async fn premiers_iframes_avant_les_secondaires() {
     let h = replay_harness().await;
     h.f.page(
         &entry_url(),
-        match_page(&["https://s1.example/a", "https://s2.example/b"]),
+        match_page(&[
+            "https://basketball-video.com/s1/a",
+            "https://basketball-video.com/s2/b",
+        ]),
     );
     // Page cible partagée : le 2e iframe est un AUTRE match, lisible.
-    h.f.page("https://s1.example/a", target_page(&["111111", "999999"]));
+    h.f.page(
+        "https://basketball-video.com/s1/a",
+        target_page(&["111111", "999999"]),
+    );
     h.f.embed("111111", hls(120));
     h.f.embed("999999", hls(8033));
-    h.f.page("https://s2.example/b", target_page(&["222222"]));
+    h.f.page(
+        "https://basketball-video.com/s2/b",
+        target_page(&["222222"]),
+    );
     h.f.embed("222222", mp4_only(6016));
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
     assert_eq!((r.ok_id.as_deref(), r.kind), (Some("222222"), Some("mp4")));
@@ -445,8 +472,14 @@ async fn premiers_iframes_avant_les_secondaires() {
 #[tokio::test]
 async fn iframes_secondaires_en_dernier_recours() {
     let h = replay_harness().await;
-    h.f.page(&entry_url(), match_page(&["https://s1.example/a"]));
-    h.f.page("https://s1.example/a", target_page(&["111111", "444444"]));
+    h.f.page(
+        &entry_url(),
+        match_page(&["https://basketball-video.com/s1/a"]),
+    );
+    h.f.page(
+        "https://basketball-video.com/s1/a",
+        target_page(&["111111", "444444"]),
+    );
     h.f.embed("111111", disallowed_only());
     h.f.embed("444444", hls(8033));
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
@@ -463,11 +496,20 @@ async fn rien_de_lisible_premier_candidat_et_sa_raison() {
     let h = replay_harness().await;
     h.f.page(
         &entry_url(),
-        match_page(&["https://s1.example/a", "https://s2.example/b"]),
+        match_page(&[
+            "https://basketball-video.com/s1/a",
+            "https://basketball-video.com/s2/b",
+        ]),
     );
-    h.f.page("https://s1.example/a", target_page(&["111111"]));
+    h.f.page(
+        "https://basketball-video.com/s1/a",
+        target_page(&["111111"]),
+    );
     h.f.embed("111111", hls(120));
-    h.f.page("https://s2.example/b", target_page(&["222222"]));
+    h.f.page(
+        "https://basketball-video.com/s2/b",
+        target_page(&["222222"]),
+    );
     h.f.embed("222222", nothing());
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
     assert_eq!(
@@ -481,18 +523,33 @@ async fn embed_en_erreur_http_serveur_suivant() {
     let h = replay_harness().await;
     h.f.page(
         &entry_url(),
-        match_page(&["https://s1.example/a", "https://s2.example/b"]),
+        match_page(&[
+            "https://basketball-video.com/s1/a",
+            "https://basketball-video.com/s2/b",
+        ]),
     );
-    h.f.page("https://s1.example/a", target_page(&["111111"])); // embed absent → 404
-    h.f.page("https://s2.example/b", target_page(&["222222"]));
+    h.f.page(
+        "https://basketball-video.com/s1/a",
+        target_page(&["111111"]),
+    ); // embed absent → 404
+    h.f.page(
+        "https://basketball-video.com/s2/b",
+        target_page(&["222222"]),
+    );
     h.f.embed("222222", hls(8033));
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
     assert_eq!((r.ok_id.as_deref(), r.kind), (Some("222222"), Some("hls")));
 
     // Aucun autre candidat : la raison porte l'erreur de l'embed.
     let h = replay_harness().await;
-    h.f.page(&entry_url(), match_page(&["https://s1.example/a"]));
-    h.f.page("https://s1.example/a", target_page(&["111111"]));
+    h.f.page(
+        &entry_url(),
+        match_page(&["https://basketball-video.com/s1/a"]),
+    );
+    h.f.page(
+        "https://basketball-video.com/s1/a",
+        target_page(&["111111"]),
+    );
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
     assert_eq!(
         r.to_json(),
@@ -504,8 +561,11 @@ async fn embed_en_erreur_http_serveur_suivant() {
 #[tokio::test]
 async fn aucun_iframe_raison_explicite() {
     let h = replay_harness().await;
-    h.f.page(&entry_url(), match_page(&["https://s1.example/a"]));
-    h.f.page("https://s1.example/a", "<p>rien</p>");
+    h.f.page(
+        &entry_url(),
+        match_page(&["https://basketball-video.com/s1/a"]),
+    );
+    h.f.page("https://basketball-video.com/s1/a", "<p>rien</p>");
     let r = h.bv.find_replay(&the_match(), false).await.unwrap();
     assert_eq!(
         r.to_json(),
@@ -1624,7 +1684,7 @@ async fn b2_repli_provisoire_jamais_fige() {
         &entry,
         format!(
             "{}\n{}",
-            match_page(&["https://s1.example/a"]),
+            match_page(&["https://basketball-video.com/s1/a"]),
             target_page(&["999999"])
         ),
     );
@@ -1643,7 +1703,10 @@ async fn b2_repli_provisoire_jamais_fige() {
     assert_eq!(provisional, 1);
 
     // Le Server #1 revient ; vérification suivante du job (2 h plus tard).
-    h.f.page("https://s1.example/a", target_page(&["111111"]));
+    h.f.page(
+        "https://basketball-video.com/s1/a",
+        target_page(&["111111"]),
+    );
     h.f.embed("111111", hls(8033));
     b.exec(
         "UPDATE matches SET video_checked_at = '2000-01-01T00:00:00.000Z' WHERE id = 401",

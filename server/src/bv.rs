@@ -99,6 +99,14 @@ fn ok_iframe_re() -> &'static regex::Regex {
     )
 }
 
+/// Adresse d'un lien « Server » : seulement sur la liste d'hôtes autorisés (S2).
+pub fn server_url(entry_url: &str, href: &str) -> Option<url::Url> {
+    url::Url::parse(entry_url)
+        .and_then(|b| b.join(href))
+        .ok()
+        .filter(crate::egress::is_allowed)
+}
+
 /// `parseFirstOkIframe` : premier iframe ok.ru de la page (c'est le bon match).
 pub fn parse_first_ok_iframe(html: &str) -> Option<String> {
     ok_iframe_re().captures(html).map(|c| c[2].to_string())
@@ -712,13 +720,9 @@ impl Candidates {
             }
         }
         while let Some(server) = self.servers.pop_front() {
-            let Ok(url) = url::Url::parse(&self.entry_url).and_then(|b| b.join(&server.href))
-            else {
+            let Some(url) = server_url(&self.entry_url, &server.href) else {
                 continue;
             };
-            if url.scheme() != "https" && url.scheme() != "http" {
-                continue;
-            }
             // Serveur mort : on passe au suivant.
             let Ok(html) = bv.fetch(url.as_str()).await else {
                 continue;
@@ -752,6 +756,22 @@ impl Candidates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liens_server_hors_liste_refuses() {
+        let e = "https://basketball-video.com/2025-2026/x";
+        assert!(server_url(e, "/2025-2026/x/2/").is_some());
+        assert!(server_url(e, "https://ok.ru/videoembed/1").is_some());
+        for h in [
+            "http://127.0.0.1:11434/api/tags",
+            "https://127.0.0.1:11434/api/tags",
+            "//169.254.169.254/latest",
+            "https://evil.example/x",
+            "file:///etc/passwd",
+        ] {
+            assert!(server_url(e, h).is_none(), "{h}");
+        }
+    }
 
     #[test]
     fn jours_comme_date_parse() {

@@ -897,7 +897,13 @@ impl Video {
                 // Connexions persistantes vers ok.ru (30 s, comme l'agent dédié de Node).
                 .pool_idle_timeout(Duration::from_secs(30))
                 .redirect(if follow {
-                    reqwest::redirect::Policy::limited(20)
+                    // S2 : chaque saut validé sur la liste d'hôtes (en test, l'amont
+                    // simulé est local : redirections libres).
+                    if test.is_some() {
+                        reqwest::redirect::Policy::limited(20)
+                    } else {
+                        crate::egress::redirect_policy()
+                    }
                 } else {
                     reqwest::redirect::Policy::none()
                 });
@@ -1690,6 +1696,10 @@ impl Inner {
         url: &str,
         headers: &[(&'static str, String)],
     ) -> VResult<reqwest::RequestBuilder> {
+        // S2 : aucune requête sortante hors de la liste d'hôtes.
+        if !crate::egress::is_allowed_url(url) {
+            return Err(VErr::proxy(502, "hôte non autorisé"));
+        }
         let (target, host) = self.target(url)?;
         let mut b = client.get(target);
         for (k, v) in headers {
