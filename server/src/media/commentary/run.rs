@@ -1058,8 +1058,11 @@ impl RunCtx {
                 // La place du lot : rendue par la traduction avant ses reprises
                 // et ses phrases à part, qui en prennent chacune une (R18).
                 let mut lot_ctx = self.leftover_ctx.clone();
-                lot_ctx.held = Some(Arc::new(Mutex::new(Some(permit))));
+                let held = Arc::new(Mutex::new(Some(permit)));
+                lot_ctx.held = Some(held.clone());
                 let res = (self.deps.translate)(lines, context, self.cfg.clone(), lot_ctx).await?;
+                // La place reste tenue jusqu'ici, sauf si la traduction l'a rendue.
+                drop(held);
                 let written = {
                     // Écrit sous le verrou : deux lots (ou deux tronçons) qui
                     // finissent ensemble ne s'écrasent pas avec un état plus ancien.
