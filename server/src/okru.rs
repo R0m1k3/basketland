@@ -228,6 +228,13 @@ pub fn parse_ok_embed(html: &str, ok_id: &str) -> OkEmbedInfo {
             info.duration = Some(crate::api::js_number(&d[1]));
         }
     }
+    // S2 : manifestes tolérés seulement sur la liste d'hôtes (https).
+    info.hls_manifest_url = info
+        .hls_manifest_url
+        .filter(|u| crate::egress::is_allowed_url(u));
+    info.dash_manifest_url = info
+        .dash_manifest_url
+        .filter(|u| crate::egress::is_allowed_url(u));
     info
 }
 
@@ -316,32 +323,51 @@ pub fn mp4_height(name: &str) -> Option<u32> {
     })
 }
 
-/// Hôtes autorisés pour les médias (anti-SSRF) : `https` exigé, hôtes de
-/// média réellement servis par ok.ru.
+/// Hôtes autorisés pour les médias (anti-SSRF) : liste unique de [`crate::egress`].
 pub fn is_allowed_media_host(url: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
-    let Ok(u) = url::Url::parse(url) else {
-        return false;
-    };
-    if u.scheme() != "https" {
-        return false;
-    }
-    let host = match u.host() {
-        Some(url::Host::Domain(d)) => d.to_string(),
-        Some(h) => h.to_string(),
-        None => return false,
-    };
-    re(
-        &R,
-        r"(^|\.)(vkuser\.net|okcdn\.ru|mycdn\.me|ok\.ru|vk\.com|userapi\.com|vkuseraudio\.net|vkuservideo\.net)$",
-    )
-    .is_match(&host)
+    crate::egress::is_allowed_url(url)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn manifestes_hors_liste_refuses() {
+        let page = |hls: &str, dash: &str| {
+            let md = json!({"hlsManifestUrl": hls, "metadataUrl": dash,
+                "videos": [{"name": "sd", "url": "https://vd1.okcdn.ru/a.mp4"}]});
+            let opts = json!({"flashvars": {"metadata": md.to_string()}});
+            format!(
+                "<div data-options='{}'></div>",
+                opts.to_string().replace('\'', "&#39;")
+            )
+        };
+        let bad = parse_ok_embed(
+            &page(
+                "https://127.0.0.1:11434/api/tags",
+                "http://ok6-1.vkuser.net/d.mpd",
+            ),
+            "1",
+        );
+        assert_eq!(bad.hls_manifest_url, None);
+        assert_eq!(bad.dash_manifest_url, None);
+        let bad = parse_ok_embed(
+            &page("http://ok6-1.vkuser.net/v.m3u8", "https://evil.example/d"),
+            "1",
+        );
+        assert_eq!(bad.hls_manifest_url, None);
+        assert_eq!(bad.dash_manifest_url, None);
+        let good = parse_ok_embed(
+            &page(
+                "https://ok6-1.vkuser.net/v.m3u8?sig=A",
+                "https://ok6-1.vkuser.net/d?sig=A",
+            ),
+            "1",
+        );
+        assert!(good.hls_manifest_url.is_some() && good.dash_manifest_url.is_some());
+    }
 
     pub const OK_ID: &str = "16668708768428";
 

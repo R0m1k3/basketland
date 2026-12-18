@@ -8,6 +8,14 @@
 # plus que ces quelques couches, le NAS garde les couches lourdes.
 #
 # Cible `lite` (image `latest`) : Ollama, Parakeet et Whisper.
+#
+# Images de départ épinglées par empreinte (`@sha256:…`, D2) : une image amont
+# compromise ou modifiée ne change pas le build. Les correctifs arrivent par la
+# reconstruction mensuelle de la CI (sans cache, 1er du mois) et par une mise
+# à jour des empreintes quand on le décide :
+#   docker buildx imagetools inspect debian:bookworm-slim | head -3   # « Digest: »
+# puis remplacer l'empreinte dans ce fichier et dans Dockerfile. Renovate
+# (docker, regex ci-dessus) peut le faire par PR si on l'installe un jour.
 
 # ---------------------------------------------------------------- Ollama
 # Traduction des commentaires : binaire Ollama et ses bibliothèques CUDA,
@@ -15,8 +23,8 @@
 # CUDA 12 sont gardées (elles tournent avec tous les pilotes récents) : les
 # variantes CUDA 13 (doublon de CUDA 12, 0,9 Go), MLX CUDA 13 (2,9 Go,
 # moteur des modèles d'images, inutile ici), ROCm et Vulkan sont retirées.
-FROM ollama/ollama:0.40.24 AS ollama-src
-FROM debian:bookworm-slim AS ollama
+FROM ollama/ollama:0.40.24@sha256:f9a92abdf334d4b28a0f4549ba42b155382ed8cfb154e9a88411daa61fad8c60 AS ollama-src
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS ollama
 COPY --from=ollama-src /usr/bin/ollama /ollama/bin/ollama
 COPY --from=ollama-src /usr/lib/ollama /ollama/lib
 RUN find /ollama/lib -mindepth 1 -maxdepth 1 \( -iname 'rocm*' -o -iname 'vulkan*' -o -iname 'cuda_v13*' -o -iname 'mlx*' \) -exec rm -rf {} + \
@@ -39,7 +47,7 @@ RUN find /ollama/lib -mindepth 1 -maxdepth 1 \( -iname 'rocm*' -o -iname 'vulkan
 #   CUDA : bibliothèques du fournisseur CUDA d'ONNX Runtime. Environ
 #   +0,7 Go. Les poids (≈ 2,5 Go) se téléchargent au premier usage dans
 #   /data/models/whisper, jamais au build.
-FROM debian:bookworm-slim AS python
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS python
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-venv \
@@ -68,7 +76,7 @@ RUN python3 -m venv /opt/whisper \
 # `setpriv` (l'entrypoint lâche les privilèges root). `tini` : PID 1 qui
 # récupère les processus enfants terminés (Python, Ollama, ffmpeg) au lieu
 # de les laisser en zombies. `libtesseract5` : OCR natif du serveur Rust.
-FROM debian:bookworm-slim AS system
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS system
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg ca-certificates util-linux python3 libtesseract5 tzdata tini \
  && rm -rf /var/lib/apt/lists/* \

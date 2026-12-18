@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+  # D2 : le 1er de chaque mois, la base est reconstruite sans cache (correctifs
+  # de sécurité Debian, ffmpeg…), puis l'application sur cette nouvelle base.
+  schedule:
+    - cron: '0 3 1 * *'
 
 env:
   REGISTRY: git.vonrodbox.eu
@@ -29,10 +33,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -56,7 +60,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install libtesseract
         run: |
@@ -78,7 +82,7 @@ jobs:
       - name: Install Rust toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: server
 
@@ -127,25 +131,25 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Connexion aussi sur une pull request (même dépôt) : l'image de base est
       # lue dans le registre. Une PR ne publie jamais rien.
       - name: Log in to Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
           password: ${{ secrets.REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}
 
       # Image de base (Dockerfile.base, plusieurs Go) : étiquetée par
-      # l'empreinte de ses fichiers, construite seulement si elle n'existe
+      # l'empreinte de son fichier et le mois (`lite-<empreinte>-AAAAMM`), construite seulement si elle n'existe
       # pas encore. Ses couches restent identiques d'une version à l'autre de
       # l'application : le NAS ne les télécharge qu'une fois.
       - name: Base image tag
         id: base
         run: |
-          hash=$(sha256sum Dockerfile.base | cut -c1-16)
+          hash=$(sha256sum Dockerfile.base | cut -c1-16)-$(date -u +%Y%m)
           name="${REGISTRY}/$(echo "${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')-base"
           echo "image=${name}:lite-${hash}" >> "$GITHUB_OUTPUT"
           echo "moving=${name}:lite" >> "$GITHUB_OUTPUT"
@@ -159,12 +163,16 @@ jobs:
       # du Dockerfile pour un build local) ne bouge que depuis la branche principale.
       - name: Build and push base image
         if: steps.base.outputs.exists != 'true' && github.event_name != 'pull_request'
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
           context: .
           file: Dockerfile.base
           target: lite
           push: true
+          # Nouvelle étiquette = nouveau mois ou Dockerfile.base modifié : paquets
+          # Debian et pip repris à neuf (les images de départ sont épinglées).
+          no-cache: true
+          pull: true
           tags: |
             ${{ steps.base.outputs.image }}
             ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.base.outputs.moving || '' }}
@@ -175,7 +183,7 @@ jobs:
       # construite après le merge.
       - name: Build base image (pull request, not pushed)
         if: steps.base.outputs.exists != 'true' && github.event_name == 'pull_request'
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
           context: .
           file: Dockerfile.base
@@ -184,7 +192,7 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           # `sha-<commit>` : chaque version publiée reste disponible, pour
@@ -201,7 +209,7 @@ jobs:
       # erreur du Dockerfile est vue avant le merge, pas après.
       - name: Build and push Docker image
         if: steps.base.outputs.exists == 'true' || github.event_name != 'pull_request'
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
           context: .
           push: ${{ github.event_name != 'pull_request' }}

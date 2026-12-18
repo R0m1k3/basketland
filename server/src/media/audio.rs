@@ -216,6 +216,8 @@ pub async fn analyze_hls_audio(
             user_agent,
             "-headers",
             &format!("Referer: {referer}\r\n"),
+            "-protocol_whitelist",
+            crate::egress::FFMPEG_PROTOCOLS,
             "-i",
             playlist_url,
             "-vn",
@@ -360,6 +362,7 @@ async fn extract_chunk(
     if !exact {
         args.extend(seek.clone());
     }
+    args.extend(crate::egress::ffmpeg_protocol_args());
     args.extend(["-i".into(), source_url.into()]);
     if exact {
         args.extend(seek);

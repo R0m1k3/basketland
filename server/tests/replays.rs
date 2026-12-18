@@ -1885,3 +1885,35 @@ async fn b1b_video_supprimee_repasse_en_recherche() {
     assert_eq!(r.detail, "LAL@LAC: iframe ok.ru introuvable");
     assert_eq!(b.video(401)["ok_id"], Value::Null);
 }
+
+/// S2 : les liens « Server » mènent à des pages intermédiaires d'hôtes publics qui
+/// changent (nbaontv.com…) : acceptés ; adresses locales ou privées : jamais lues.
+#[tokio::test]
+async fn liens_server_hotes_publics_acceptes_adresses_locales_refusees() {
+    let h = replay_harness().await;
+    let blocked = [
+        "https://127.0.0.1:11434/api/tags",
+        "https://localhost/x",
+        "https://10.1.2.3/x",
+        "https://192.168.1.10/x",
+        "https://[::1]/x",
+        "http://nbaontv.com/clair",
+    ];
+    let mut servers = blocked.to_vec();
+    servers.push("https://nbaontv.com/nba-games-on-tv-today-december-1-2026/");
+    h.f.page(&entry_url(), match_page(&servers));
+    h.f.page(
+        "https://nbaontv.com/nba-games-on-tv-today-december-1-2026/",
+        target_page(&["111111"]),
+    );
+    h.f.embed("111111", mp4_only(6016));
+    let r = h.bv.find_replay(&the_match(), false).await.unwrap();
+    assert_eq!(r.ok_id.as_deref(), Some("111111"));
+    for u in blocked {
+        assert_eq!(h.f.count(u), 0, "{u} ne doit jamais être lu");
+    }
+    assert_eq!(
+        h.f.count("https://nbaontv.com/nba-games-on-tv-today-december-1-2026/"),
+        1
+    );
+}

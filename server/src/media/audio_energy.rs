@@ -163,6 +163,8 @@ pub async fn audio_envelope(
             "-hide_banner",
             "-loglevel",
             "error",
+            "-protocol_whitelist",
+            crate::egress::FFMPEG_PROTOCOLS,
             "-i",
             file,
             "-vn",

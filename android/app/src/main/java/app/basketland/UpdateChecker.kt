@@ -56,7 +56,9 @@ object UpdateChecker {
             var apk: String? = null
             for (j in 0 until assets.length()) {
                 val a = assets.getJSONObject(j)
-                if (a.optString("name").endsWith(".apk")) apk = a.optString("browser_download_url")
+                val u = a.optString("browser_download_url")
+                // Hôte des Releases seulement : un autre hôte est ignoré (jamais téléchargé).
+                if (a.optString("name").endsWith(".apk") && TrustedUrls.isApk(u, BuildConfig.RELEASES_API)) apk = u
             }
             val version = tag.removePrefix("android-v")
             if (apk != null && (best == null || compareVersions(version, best.version) > 0)) best = Release(version, apk)
@@ -86,6 +88,7 @@ object UpdateChecker {
     }
 
     private fun download(activity: MainActivity, r: Release) {
+        if (!TrustedUrls.isApk(r.apkUrl, BuildConfig.RELEASES_API)) return
         // Android 8+ : l'appli doit être autorisée à installer des applications.
         if (!activity.packageManager.canRequestPackageInstalls()) {
             runCatching {

@@ -11,7 +11,7 @@ ARG BASE_IMAGE=git.vonrodbox.eu/michael/basketland-base:lite
 # ---------------------------------------------------------------- interface
 # Export statique de Next (`out/`) : pages en fichiers statiques, servies par
 # le serveur Rust. Node ne sert qu'au build ; il n'est pas dans l'image finale.
-FROM node:22-bookworm-slim AS builder
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
 WORKDIR /app
 
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -29,7 +29,7 @@ RUN npm run build
 #
 # OCR du bandeau de score (analyse vidéo) : libtesseract 5 natif, lié par son
 # API C (fonction cargo `ocr`, voir server/src/media/tesseract.rs).
-FROM rust:1.96-slim-bookworm AS rust
+FROM rust:1.96-slim-bookworm@sha256:e18a79fc84dfcfc3ab5ba72290398a644c135c97eaa881447fddc354ee4701a3 AS rust
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libtesseract-dev libleptonica-dev \
  && rm -rf /var/lib/apt/lists/*
@@ -85,10 +85,13 @@ ENV OMP_THREAD_LIMIT=1
 COPY --from=rust /basketland-server /usr/local/bin/basketland-server
 
 # Interface : export statique de Next (précompressé), servi par le serveur Rust.
-COPY --from=rust --chown=node:node /out ./out
+# D8 : `out/` et le worker appartiennent à root (lecture seule pour `node`) : un
+# serveur compromis ne peut pas réécrire l'interface ni le script qu'il lance.
+COPY --from=rust /out ./out
 ENV BL_STATIC_DIR=/app/out
-COPY --chown=node:node scripts/whisper_worker.py ./scripts/
-# Récupération d'accès : docker exec -it basketland basketland-server reset-password <identifiant> <mot-de-passe>
+COPY scripts/whisper_worker.py ./scripts/
+RUN chmod -R go-w,a+rX /app/out /app/scripts
+# Récupération d'accès : docker exec -it basketland basketland-server reset-password <identifiant>  (mot de passe demandé)
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN mkdir -p /data && chown node:node /data
 VOLUME ["/data"]
