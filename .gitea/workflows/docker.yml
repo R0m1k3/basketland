@@ -110,9 +110,12 @@ jobs:
       # Fichiers temporaires (bases SQLite des tests) en mémoire : sur le disque du runner
       # de l'Unraid, les verrous SQLite font dépasser les délais des tests.
       # Seulement ici : /dev/shm est en noexec (rustup-init n'y démarre pas).
+      # /dev/shm ne fait que 64 Mo : contrôle d'espace disque coupé (le test du
+      # disque plein règle lui-même son seuil).
       - name: Tests
         env:
           TMPDIR: /dev/shm
+          DISK_MIN_FREE_MB: '0'
         run: cargo test --manifest-path server/Cargo.toml --locked --features ocr
 
   docker:
