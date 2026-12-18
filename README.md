@@ -342,6 +342,29 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   redéfinit le mot de passe (et crée le compte en administrateur s'il n'existe
   pas), puis ferme ses sessions ouvertes.
 
+## Sauvegarde, restauration et entretien
+
+- **Sauvegarde quotidienne** : le serveur copie la base (`VACUUM INTO`, copie cohérente
+  pendant que l'appli écrit, contrôlée par `integrity_check`) dans
+  `/data/backup/basketland-AAAA-MM-JJ.db`, une par jour, **7 jours gardés**. Elle part 10 min
+  après le démarrage puis est revérifiée toutes les 6 h. Dossier : `BACKUP_DIR` ;
+  `BACKUP_DAILY=0` la désactive. Le dossier est dans le volume `/data` : pour survivre à la
+  perte du disque, montez un second volume sur `/data/backup` (ex.
+  `-v /mnt/user/backups/basketland:/data/backup`).
+- **Restauration** : arrêter le conteneur, remplacer `/data/basketland.db` par la sauvegarde
+  choisie, supprimer `/data/basketland.db-wal` et `/data/basketland.db-shm`, redémarrer.
+- **Migrations** : la base porte un numéro de version (`PRAGMA user_version`). Chaque migration
+  est une transaction. Le serveur refuse de démarrer (code 1, message dans `docker logs`)
+  si une migration échoue ou si la base est plus récente que l'image : après un retour à
+  une ancienne image, restaurer une sauvegarde d'avant la mise à jour.
+- **Arrêt** : `docker stop` (SIGTERM) arrête le serveur en moins de 8 s ; la traduction en
+  cours est interrompue sans compter d'échec et reprend au démarrage.
+- **Purge quotidienne** : journal des jobs au-delà de 30 jours, caches `scoreboard:*` et
+  `espn-roster:*` non rafraîchis depuis 30 jours.
+- **Espace disque** : une traduction ne démarre pas s'il reste moins de `DISK_MIN_FREE_MB`
+  (1024 par défaut, `0` = pas de contrôle) Mo libres dans `/data` ; elle est reprise plus tard
+  (message « disque presque plein » dans l'état du match), sans compter comme un échec.
+
 ## Sécurité derrière un proxy HTTPS
 
 L'app est prévue derrière un proxy inverse HTTPS (Nginx Proxy Manager, Caddy,
