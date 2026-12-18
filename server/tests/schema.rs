@@ -305,3 +305,44 @@ fn base_plus_recente_que_le_binaire_refusee() {
     let e = ensure_schema(&file).unwrap_err();
     assert!(e.contains("plus récente"), "{e}");
 }
+
+/// Fournisseur OpenAI retiré : le moteur « openai » devient « local », la clé
+/// OpenAI est effacée, la clé MiniMax et la case MiniMax restent. Rejouable.
+#[test]
+fn reglages_openai_migres_sans_perdre_la_cle_minimax() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("basketland.db");
+    ensure_schema(&file).unwrap();
+    let c = Connection::open(&file).unwrap();
+    for (k, v) in [
+        ("translate_engine", "openai"),
+        ("openai_api_key", "sk-test-0123456789abcd"),
+        ("openai_model", "gpt-5.4-mini"),
+        ("minimax_api_key", "mm-key-0123456789abcdef"),
+        ("minimax_translate", "0"),
+        ("auto_translate", "1"),
+    ] {
+        c.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, 'x')",
+            [k, v],
+        )
+        .unwrap();
+    }
+    drop(c);
+    ensure_schema(&file).unwrap();
+    ensure_schema(&file).unwrap();
+    let c = Connection::open(&file).unwrap();
+    let get = |k: &str| -> Option<String> {
+        c.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get(0))
+            .ok()
+    };
+    assert_eq!(get("translate_engine").as_deref(), Some("local"));
+    assert_eq!(get("openai_api_key"), None);
+    assert_eq!(get("openai_model"), None);
+    assert_eq!(
+        get("minimax_api_key").as_deref(),
+        Some("mm-key-0123456789abcdef")
+    );
+    assert_eq!(get("minimax_translate").as_deref(), Some("0"));
+    assert_eq!(get("auto_translate").as_deref(), Some("1"));
+}

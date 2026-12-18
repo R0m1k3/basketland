@@ -57,7 +57,7 @@ export default function MiniMaxSettings({
         <p className="font-display text-lg font-bold uppercase tracking-wide text-paper">MiniMax</p>
         <p>
           Avec une clé enregistrée, la traduction des commentaires peut passer par un modèle texte MiniMax (interrupteur plus
-          bas) au lieu du modèle local ou d&apos;OpenAI : rien à télécharger, et la carte graphique reste libre pour la
+          bas) au lieu du modèle local : rien à télécharger, et la carte graphique reste libre pour la
           transcription.
         </p>
         <p className="text-paper-mute">
@@ -124,7 +124,7 @@ export default function MiniMaxSettings({
                 Traduction des commentaires par MiniMax
               </p>
               <p className="text-sm text-paper-mute">
-                La traduction passe par un modèle texte MiniMax (même clé) au lieu du modèle local ou d&apos;OpenAI. La transcription
+                La traduction passe par un modèle texte MiniMax (même clé) au lieu du modèle local. La transcription
                 (Whisper) reste locale.
               </p>
             </div>

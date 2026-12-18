@@ -3,7 +3,7 @@
  * exactement ce que calculaient les pages serveur. Les `Map` de Node
  * (`dayCounts`, `seasonRecords`) y sont des objets ; `undefined` y est `null`.
  */
-import type { Activity, DayCount, GameView, Linescore, MatchDto, MinimaxSettingsView, OpenAiSettingsView, PublicUser, StandingRow, TeamRecord, TvFr, UserRole } from '@/lib/dto';
+import type { Activity, DayCount, GameView, Linescore, MatchDto, MinimaxSettingsView, PublicUser, StandingRow, TeamRecord, TvFr, UserRole } from '@/lib/dto';
 import type { TeamInfo } from '@/lib/teams';
 import type { SpoilerMode } from '@/components/ui/spoiler-keys';
 import type { PlayLite, PlayPosition } from '@/components/MatchClient';
@@ -124,9 +124,9 @@ export type TranscribeEngine = 'parakeet' | 'whisper' | 'whisper-large';
 /** « Moteur de traduction » (Paramètres). */
 export type TranslateSettingsView = {
   /** Moteur réellement utilisé. */
-  engine: 'local' | 'minimax' | 'openai';
+  engine: 'local' | 'minimax';
   /** Choix enregistré ; null : automatique. */
-  choice: 'local' | 'minimax' | 'openai' | null;
+  choice: 'local' | 'minimax' | null;
   /** Modèle embarqué (Ollama). */
   localModel: string;
   models: { id: string; label: string }[];
@@ -156,8 +156,6 @@ export interface SettingsPage {
     /** Connexions simultanées vers ok.ru pour l'audio d'un tronçon (1 à 32). */
     fetch_parallel: number;
     minimax: MinimaxSettingsView;
-    openai: OpenAiSettingsView;
-    openai_model_placeholder: string;
     /** Réglages de vitesse de la traduction locale. */
     translate_tuning: TranslateTuningView;
     /** Bilans des derniers matchs traduits, le plus récent d'abord. */

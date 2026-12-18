@@ -7,8 +7,8 @@
 //! donne [`Settings::unreadable`] : chaque fonction se comporte alors comme
 //! son équivalent Node dans son `catch` (valeurs par défaut ou variables
 //! d'environnement). Écriture : [`setting_set`]. Les clés API ne repartent
-//! jamais en clair : seules les vues masquées ([`openai_settings_view`],
-//! [`minimax_settings_view`]) sont destinées au navigateur.
+//! jamais en clair : seule la vue masquée ([`minimax_settings_view`]) est
+//! destinée au navigateur.
 
 use crate::db::{col_text, Db};
 use crate::js;
@@ -18,8 +18,6 @@ use std::collections::HashMap;
 
 /// Clés connues de la table `settings` (`SETTING_KEYS`).
 pub mod keys {
-    pub const OPENAI_API_KEY: &str = "openai_api_key";
-    pub const OPENAI_MODEL: &str = "openai_model";
     /// « Traduction automatique » : '1' (activée) ou '0' (désactivée).
     pub const AUTO_TRANSLATE: &str = "auto_translate";
     /// Clé API MiniMax (traduction en ligne des commentaires).
@@ -44,9 +42,6 @@ pub mod keys {
     /// Modèle de secours (même fournisseur) pour les lignes mal traduites.
     pub const TRANSLATE_REPAIR_MODEL: &str = "translate_repair_model";
 }
-
-/// Modèle OpenAI proposé quand aucun n'est saisi (placeholder du formulaire).
-pub const OPENAI_MODEL_PLACEHOLDER: &str = "gpt-5.4-mini";
 
 // ---------------------------------------------------------------- catalogue MiniMax
 
@@ -215,7 +210,6 @@ pub fn translate_settings_view(s: &Settings) -> Value {
     let c = commentary_config(s);
     let engine = match c.translate_provider {
         TranslateProvider::Minimax => "minimax",
-        TranslateProvider::Openai => "openai",
         TranslateProvider::Ollama => "local",
     };
     let local_model = translate_local_model(s)
@@ -364,30 +358,8 @@ pub fn mask_api_key(key: &str) -> String {
     format!("{}…{}", utf16_range(key, 0, 3), utf16_range(key, n - 4, n))
 }
 
-/// `openAiSettingsView` : `{ keySet, keyMasked, model }`.
-pub fn openai_settings_view(s: &Settings) -> Value {
-    let key = s.get(keys::OPENAI_API_KEY).filter(|k| !k.is_empty());
-    json!({
-        "keySet": key.is_some(),
-        "keyMasked": key.map(mask_api_key),
-        "model": s.get(keys::OPENAI_MODEL),
-    })
-}
-
 fn visible_ascii(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(|b| (0x21..=0x7e).contains(&b))
-}
-
-/// `apiKeyError` : clé OpenAI saisie, un seul « mot » de caractères ASCII visibles.
-pub fn api_key_error(key: &str) -> Option<&'static str> {
-    let n = js::utf16_len(key);
-    if !(20..=400).contains(&n) {
-        return Some("La clé API semble invalide (longueur inattendue).");
-    }
-    if !visible_ascii(key) {
-        return Some("La clé API ne doit contenir ni espace ni caractère accentué.");
-    }
-    None
 }
 
 /// `modelError` : nom de modèle (ex. `gpt-5.4-mini`).
@@ -424,16 +396,16 @@ pub fn minimax_translate_model_error(model: &str) -> Option<&'static str> {
 
 pub fn translate_engine_choice(s: &Settings) -> Option<&'static str> {
     match s.get(keys::TRANSLATE_ENGINE) {
-        Some("local") => Some("local"),
         Some("minimax") => Some("minimax"),
-        Some("openai") => Some("openai"),
+        // Fournisseur OpenAI retiré : un ancien choix « openai » vaut « local ».
+        Some("local" | "openai") => Some("local"),
         _ => None,
     }
 }
 
 /// Valeur acceptée pour `translateEngine`.
 pub fn is_translate_engine(v: Option<&Value>) -> bool {
-    matches!(v, Some(Value::String(s)) if s == "local" || s == "minimax" || s == "openai")
+    matches!(v, Some(Value::String(s)) if s == "local" || s == "minimax")
 }
 
 /// Modèles de traduction embarqués proposés (id Ollama, libellé).
@@ -474,15 +446,13 @@ pub fn translate_local_model(s: &Settings) -> Option<String> {
 }
 
 /// `minimaxTranslateWanted` : moteur choisi (« Moteur de traduction »),
-/// sinon réglage de la page MiniMax, sinon `MINIMAX_TRANSLATE=1`.
+/// sinon case MiniMax de la page. Jamais une variable d'environnement :
+/// sans choix explicite, le moteur est le local.
 pub fn minimax_translate_wanted(s: &Settings) -> bool {
     if let Some(e) = translate_engine_choice(s) {
         return e == "minimax";
     }
-    match s.get(keys::MINIMAX_TRANSLATE) {
-        None => env("MINIMAX_TRANSLATE").map(|v| js::trim(&v).to_string()) == Some("1".into()),
-        Some(v) => v == "1",
-    }
+    s.get(keys::MINIMAX_TRANSLATE) == Some("1")
 }
 
 /// `minimaxTranslateModel` : réglage, sinon `MINIMAX_TRANSLATE_MODEL`, sinon défaut.
@@ -509,7 +479,6 @@ pub fn minimax_settings_view(s: &Settings) -> Value {
 /// Ce que `/api/admin/settings` renvoie (clés MASQUÉES).
 pub fn settings_view(s: &Settings) -> Value {
     json!({
-        "openai": openai_settings_view(s),
         "minimax": minimax_settings_view(s),
         "autoTranslate": auto_translate_enabled(s),
         "transcribeEngine": transcribe_engine(s),
@@ -530,9 +499,9 @@ mod tests {
     fn masque_et_validation() {
         assert_eq!(mask_api_key("court"), "••••");
         assert_eq!(mask_api_key("sk-test-0123456789abcd"), "sk-…abcd");
-        assert!(api_key_error("sk-0123456789abcdefghij").is_none());
-        assert!(api_key_error("sk-0123456789abcdefgh j").is_some());
-        assert!(api_key_error("x").is_some());
+        assert!(minimax_key_error("sk-0123456789abcdefghij").is_none());
+        assert!(minimax_key_error("sk-0123456789abcdefgh j").is_some());
+        assert!(minimax_key_error("x").is_some());
         assert!(model_error("gpt-5.4-mini").is_none());
         assert!(model_error("gpt 5").is_some());
         assert!(minimax_translate_model_error("MiniMax-M3").is_none());

@@ -25,7 +25,7 @@ use std::time::Duration;
 
 static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-const ENV_KEYS: [&str; 33] = [
+const ENV_KEYS: [&str; 32] = [
     "OLLAMA_CUDA_DEVICE",
     "WHISPER_CUDA_DEVICE",
     "OLLAMA_CONTEXT_LENGTH",
@@ -42,7 +42,6 @@ const ENV_KEYS: [&str; 33] = [
     "TRANSLATE_PROMPT_FILE",
     "COMMENTARY_DISABLED",
     "OPENAI_API_KEY",
-    "OPENAI_MODEL",
     "MINIMAX_API_KEY",
     "MINIMAX_API_URL",
     "MINIMAX_TRANSLATE",
@@ -313,25 +312,45 @@ async fn configuration_des_services() {
             "http://gpu.local:11434/v1"
         )
     );
-    // Clé OpenAI de la page Paramètres, puis MiniMax devant OpenAI.
-    let s = Settings::from_pairs([(keys::OPENAI_API_KEY, "sk-test-0123456789abcd")]);
-    let c = ai::commentary_config(&s);
+    // Réglages vides : le moteur est le local, même avec une clé OpenAI et
+    // MINIMAX_TRANSLATE=1 (et une clé MiniMax) dans l'environnement.
+    set("OPENAI_API_KEY", "sk-env-0123456789abcd");
+    set("MINIMAX_TRANSLATE", "1");
+    set("MINIMAX_API_KEY", "mm-env-0123456789abcdef");
+    let empty = Settings::from_pairs(Vec::<(&str, &str)>::new());
+    let c = ai::commentary_config(&empty);
+    assert_eq!(c.translate_provider, TranslateProvider::Ollama);
+    assert_eq!(c.translate_model, ai::DEFAULT_TRANSLATE_MODEL);
+    assert_eq!(c.translate_api_key, "");
     assert_eq!(
-        (
-            c.translate_provider,
-            c.translate_url.as_str(),
-            c.translate_model.as_str(),
-            c.parallel
-        ),
-        (
-            TranslateProvider::Openai,
-            "https://api.openai.com/v1",
-            "gpt-5.4-mini",
-            8
-        )
+        basketland_server::settings::translate_settings_view(&empty)["engine"],
+        "local"
     );
+    // Un ancien moteur « openai » vaut « local ».
+    let old = Settings::from_pairs([("translate_engine", "openai")]);
+    assert_eq!(
+        ai::commentary_config(&old).translate_provider,
+        TranslateProvider::Ollama
+    );
+    // La clé OpenAI de la page, ancienne, ne fait plus rien.
+    let legacy = Settings::from_pairs([("openai_api_key", "sk-test-0123456789abcd")]);
+    assert_eq!(
+        ai::commentary_config(&legacy).translate_provider,
+        TranslateProvider::Ollama
+    );
+    // MiniMax : seulement choisi (moteur, ou case de la page), avec sa clé.
+    let chosen = Settings::from_pairs([
+        ("translate_engine", "minimax"),
+        (keys::MINIMAX_API_KEY, "mm-key"),
+    ]);
+    assert_eq!(
+        ai::commentary_config(&chosen).translate_provider,
+        TranslateProvider::Minimax
+    );
+    std::env::remove_var("OPENAI_API_KEY");
+    std::env::remove_var("MINIMAX_TRANSLATE");
+    std::env::remove_var("MINIMAX_API_KEY");
     let s = Settings::from_pairs([
-        (keys::OPENAI_API_KEY, "sk"),
         (keys::MINIMAX_TRANSLATE, "1"),
         (keys::MINIMAX_API_KEY, "mm-key"),
     ]);
@@ -348,11 +367,10 @@ async fn configuration_des_services() {
             "mm-key"
         )
     );
-    // « Moteur de traduction » : l'embarqué l'emporte sur MiniMax et OpenAI,
+    // « Moteur de traduction » : l'embarqué l'emporte sur la case MiniMax,
     // avec le modèle choisi (prioritaire sur TRANSLATE_MODEL).
     set("TRANSLATE_MODEL", "gemma4:e4b");
     let s = Settings::from_pairs([
-        (keys::OPENAI_API_KEY, "sk"),
         (keys::MINIMAX_TRANSLATE, "1"),
         (keys::MINIMAX_API_KEY, "mm-key"),
         ("translate_engine", "local"),
@@ -389,12 +407,13 @@ async fn configuration_des_services() {
     let s = Settings::from_pairs([("translate_engine", "local")]);
     assert_eq!(ai::commentary_config(&s).translate_model, "gemma4:e4b");
     std::env::remove_var("TRANSLATE_MODEL");
-    // Base illisible : pas de MiniMax, même demandé par variable.
+    // Variables seules (MINIMAX_TRANSLATE, MINIMAX_API_KEY) : jamais MiniMax,
+    // il faut le choisir dans les Paramètres.
     set("MINIMAX_TRANSLATE", "1");
     set("MINIMAX_API_KEY", "mm-env");
     assert_eq!(
         ai::commentary_config(&Settings::default()).translate_provider,
-        TranslateProvider::Minimax
+        TranslateProvider::Ollama
     );
     assert_eq!(
         ai::commentary_config(&Settings::unreadable()).translate_provider,
@@ -943,50 +962,8 @@ async fn reponse_illisible_et_modele_absent() {
 }
 
 #[tokio::test]
-async fn api_openai_et_minimax() {
+async fn api_minimax() {
     let _g = clean_env().await;
-    let (base, log) = serve(Arc::new(|_, b| {
-        let t: Vec<Value> = requested_lines(b)
-            .iter()
-            .map(|(i, _)| json!({ "i": i, "fr": "Dedans !" }))
-            .collect();
-        chat_res(&json!({ "t": t }).to_string())
-    }))
-    .await;
-    let mut cfg = ai::commentary_config(&Settings::from_pairs([(
-        keys::OPENAI_API_KEY,
-        "sk-test-0123456789abcd",
-    )]));
-    cfg.translate_url = format!("{base}/v1");
-    let out = ai::translate_batch(&lines(&[(1, "Bang!")]), &[], &cfg, &ctx())
-        .await
-        .unwrap();
-    assert_eq!(out, vec![ok_line(1, "Dedans !")]);
-    let r = log.lock().unwrap()[0].clone();
-    assert_eq!(r.headers["authorization"], "Bearer sk-test-0123456789abcd");
-    let body: Value = serde_json::from_str(&r.body).unwrap();
-    assert_eq!(
-        (
-            body["reasoning_effort"].as_str(),
-            body.get("temperature"),
-            body.get("top_p")
-        ),
-        (Some("low"), None, None)
-    );
-
-    let (base, _) = serve(Arc::new(|_, _| {
-        (401, r#"{"error":{"message":"Incorrect API key"}}"#.into())
-    }))
-    .await;
-    cfg.translate_url = format!("{base}/v1");
-    let e = ai::translate_batch(&lines(&[(1, "Bang!")]), &[], &cfg, &ctx())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        e.message,
-        "API OpenAI : clé refusée (vérifier la clé dans les paramètres)"
-    );
-
     let s = Settings::from_pairs([
         (keys::MINIMAX_API_KEY, "mm-key-0123456789abcdef"),
         (keys::MINIMAX_TRANSLATE, "1"),

@@ -281,12 +281,12 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   service (commit et date de l'image). Un administrateur y gère aussi les
   comptes (ajout, rôle, réinitialisation du mot de passe, suppression — le
   dernier administrateur ne peut être ni supprimé ni rétrogradé).
-- **Traduction via OpenAI (option)** : dans Paramètres › « Traduction des
-  commentaires », un administrateur peut enregistrer une clé API OpenAI et un
-  modèle (ex. `gpt-5.4-mini`). La traduction passe alors par l'API OpenAI au lieu
-  d'Ollama ; la transcription (Whisper) reste locale. La clé se crée sur
-  platform.openai.com et est facturée à l'usage (ce n'est pas l'abonnement
-  ChatGPT) ; elle n'est jamais réaffichée en entier.
+- **Traduction en ligne (option)** : le moteur par défaut est le local
+  (Ollama, Whisper). Un administrateur peut choisir MiniMax (API compatible
+  OpenAI : clé et modèle dans Paramètres › « Traduction des commentaires ») ;
+  jamais activé par une variable d'environnement. Le fournisseur OpenAI dédié
+  est retiré : un ancien moteur « openai » passe en « local » au démarrage et
+  la clé OpenAI enregistrée est effacée (la clé MiniMax est conservée).
 - **Traduction d'un match** : lancée à la lecture (ou par « Sous-titrer ce
   match »), elle va jusqu'au bout, même si la vidéo est mise en pause ou la
   fiche fermée ; elle ne cède la place qu'à la lecture d'un autre match.
@@ -309,7 +309,7 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   « Whisper turbo » dans ce menu (ou `TRANSCRIBE_MODEL=deepdml/faster-whisper-large-v3-turbo-ct2`).
   Vaut pour les prochaines traductions (« Relancer la traduction » refait une piste).
 - **Moteur de traduction** : dans Paramètres › « Moteur de traduction »,
-  Embarqué (Ollama), MiniMax ou OpenAI, et le modèle embarqué :
+  Embarqué (Ollama, par défaut) ou MiniMax (seulement si on le choisit), et le modèle embarqué :
   **Hy-MT3 7B** de Tencent (défaut : `hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0`,
   8,7 Go ; version légère `:Q4_K_M`, 5,1 Go), TranslateGemma 12B
   (`translategemma:12b`, 8,1 Go), Gemma 4 E4B, ou tout autre modèle Ollama.
@@ -329,7 +329,7 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   `--models hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0,translategemma:12b` compare
   plusieurs modèles (téléchargés au besoin). À lancer quand aucune traduction
   ne tourne (même carte).
-- **Quota épuisé** (MiniMax, OpenAI) : la file de traduction se met en
+- **Quota épuisé** (MiniMax) : la file de traduction se met en
   pause `QUOTA_PAUSE_MIN` minutes (60) au lieu
   d'enchaîner les matchs ; la fiche l'indique, et un changement de clé, de
   modèle ou de moteur lève la pause.
@@ -677,7 +677,7 @@ sont chargés ensemble : une carte chacun (`OLLAMA_CUDA_DEVICE`,
 seul. Sur une seule carte de 12 Go : Hy-MT3 version légère (`:Q4_K_M`,
 ≈ 6,5 Go avec le contexte) ; `TRANSLATE_PARALLEL=1` réduit aussi la mémoire du
 contexte. Avec
-une clé OpenAI, Ollama n'est pas démarré du tout.
+MiniMax choisi, Ollama n'est pas démarré du tout.
 
 - **Un travail à la fois** (le GPU est partagé).
 - **Reprise** : tronçons audio, transcriptions et traductions déjà faites
@@ -736,7 +736,7 @@ une clé OpenAI, Ollama n'est pas démarré du tout.
 | `MODELS_DIR` | `/data/models` | Dossier des modèles Parakeet, Whisper (`whisper/`) et Ollama (`ollama/`). |
 | `TRANSLATE_MODEL` | `hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0` | Modèle Ollama de traduction quand aucun n'est choisi dans les Paramètres (téléchargé au premier usage par l'Ollama embarqué, `/api/pull` accepte les noms `hf.co/…`). Par défaut **Hy-MT3 7B** Q8_0 (8,7 Go, voir plus bas) ; `hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M` (5,1 Go) plus léger. Alternatives : `translategemma:12b` (défaut précédent), `gemma4:e4b`, `gemma4:12b`, `mistral-nemo:12b` ; `hf.co/mradermacher/MiLMMT-46-4B-v1.0-GGUF:Q8_0` reste possible (moteur `mt`). |
 | `TRANSLATE_ENGINE` | auto | `mt` (modèle de traduction pur : gabarit officiel, une phrase à la fois) ou `chat` (LLM généraliste : lots JSON + prompt système). Auto : `mt` si le nom du modèle contient « milmmt », « hy-mt » ou « hunyuan-mt », sinon `chat`. |
-| `TRANSLATE_PARALLEL` | `2` (`8` en ligne) | Lots (ou phrases en mode `mt`) traduits en même temps : 2 avec Ollama (embarqué ou externe), 8 avec une API en ligne (MiniMax, OpenAI ; 1 à 16). L'Ollama embarqué règle `OLLAMA_NUM_PARALLEL` pareil ; pour un Ollama externe, le régler soi-même. Avec Ollama, c'est aussi le nombre de lots en cours **tous tronçons confondus** (les autres attendent leur tour dans Basketland, pas dans la file d'Ollama où l'attente comptait dans `TRANSLATE_TIMEOUT_MS`). Sur une carte de 12 Go ou plus avec `gemma4:e4b`, `4` accélère encore nettement. La réflexion des modèles (Gemma 4, Qwen 3) est coupée (`think: false`) : inutile pour traduire, elle ajoutait des centaines de jetons cachés à chaque lot et pouvait tronquer la réponse (`num_predict`). |
+| `TRANSLATE_PARALLEL` | `2` (`8` en ligne) | Lots (ou phrases en mode `mt`) traduits en même temps : 2 avec Ollama (embarqué ou externe), 8 avec une API en ligne (MiniMax ; 1 à 16). L'Ollama embarqué règle `OLLAMA_NUM_PARALLEL` pareil ; pour un Ollama externe, le régler soi-même. Avec Ollama, c'est aussi le nombre de lots en cours **tous tronçons confondus** (les autres attendent leur tour dans Basketland, pas dans la file d'Ollama où l'attente comptait dans `TRANSLATE_TIMEOUT_MS`). Sur une carte de 12 Go ou plus avec `gemma4:e4b`, `4` accélère encore nettement. La réflexion des modèles (Gemma 4, Qwen 3) est coupée (`think: false`) : inutile pour traduire, elle ajoutait des centaines de jetons cachés à chaque lot et pouvait tronquer la réponse (`num_predict`). |
 | `OLLAMA_FLASH_ATTENTION` | `1` | Ollama embarqué : attention « flash » (moins de mémoire pour le contexte). |
 | `OLLAMA_KV_CACHE_TYPE` | `q8_0` | Ollama embarqué : cache du contexte en 8 bits, moitié moins de mémoire qu'en `f16` ; le modèle a moins de risque de déborder de la carte vers la RAM du NAS. Le journal `[ollama] … offloaded N/M layers to GPU` dit où il est chargé (N < M : une partie tourne sur le processeur, en RAM). |
 | `OLLAMA_MAX_LOADED_MODELS` | `1` | Ollama embarqué : un seul modèle en mémoire à la fois. |
@@ -764,8 +764,6 @@ une clé OpenAI, Ollama n'est pas démarré du tout.
 | `BACKGROUND_NICE` | `10` | Priorité processeur des tâches lourdes (ffmpeg, Whisper, Ollama, OCR) : 0 à 19, plus haut = plus discret. La lecture vidéo garde la main. |
 | `COMMENTARY_VIEWER_IDLE_MS` | `180000` (3 min) | Sans signe de vie de la fiche pendant ce délai, la traduction se met en pause et décharge les modèles. |
 | `COMMENTARY_VIEWER_GONE_MS` | `45000` (45 s) | Fiche d'un match en cours de traduction sans signe de vie pendant ce délai : sa traduction cède la place au match qu'on vient d'ouvrir (au lieu de le faire attendre jusqu'à 3 min). |
-| `OPENAI_API_KEY` | — | Clé API OpenAI : si définie (ou enregistrée dans la page Paramètres, prioritaire), la traduction passe par l'API OpenAI au lieu d'Ollama. La transcription reste locale. Facturée à l'usage par OpenAI (ce n'est pas l'abonnement ChatGPT). |
-| `OPENAI_MODEL` | `gpt-5.4-mini` | Modèle OpenAI de traduction. |
 | `COMMENTARY_TIMEOUT_MS` | `21600000` (6 h) | Durée max d'un travail complet : au-delà, il est interrompu et la file continue. |
 | `COMMENTARY_DISABLED` | — | `1` désactive la fonctionnalité. |
 

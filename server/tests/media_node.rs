@@ -35,6 +35,23 @@ fn root() -> String {
         .into_owned()
 }
 
+/// Cas enregistrés avec Node qui reposent sur un comportement retiré : le
+/// fournisseur OpenAI, ou MiniMax/OpenAI activés par l'environnement seul.
+fn retired_case(c: &Value) -> bool {
+    let i = &c["input"];
+    match s(&c["fn"]) {
+        "chatCompletion" => s(&i["cfg"]["translateProvider"]) == "openai",
+        "settingsView" => {
+            let no_setting = |k: &str| i["settings"].get(k).is_none();
+            s(&ok(c)["commentaryConfig"]["translateProvider"]) == "openai"
+                || (i["env"]["MINIMAX_TRANSLATE"].as_str().is_some()
+                    && no_setting("minimax_translate")
+                    && no_setting("translate_engine"))
+        }
+        _ => false,
+    }
+}
+
 fn cases() -> Vec<Value> {
     let path = format!(
         "{}/tests/fixtures/media.expected.json",
@@ -157,7 +174,6 @@ fn cfg_of(v: &Value) -> CommentaryConfig {
             TranslateEngine::Chat
         },
         translate_provider: match s(&v["translateProvider"]) {
-            "openai" => TranslateProvider::Openai,
             "minimax" => TranslateProvider::Minimax,
             _ => TranslateProvider::Ollama,
         },
@@ -274,6 +290,12 @@ fn fonctions_pures_comme_node() {
             s(&c["fn"]),
             input.to_string().chars().take(100).collect::<String>()
         );
+        // Comportements de Node retirés exprès (fournisseur OpenAI ; moteur
+        // choisi par `MINIMAX_TRANSLATE` ou `OPENAI_API_KEY` de l'environnement) :
+        // voir `retire_openai` dans `tests/media.rs`.
+        if retired_case(c) {
+            continue;
+        }
         let got: Value = match s(&c["fn"]) {
             "parseVerboseJson" => cues::parse_verbose_json(input).to_json(),
             "normText" => Value::from(cues::norm_text(s(input))),
@@ -475,18 +497,18 @@ fn fonctions_pures_comme_node() {
                         .as_object()
                         .unwrap()
                         .iter()
+                        .filter(|(k, _)| !k.starts_with("openai_"))
                         .map(|(k, v)| (k.as_str(), s(v))),
                 );
-                let env = input["env"].as_object().unwrap().clone();
+                let mut env = input["env"].as_object().unwrap().clone();
+                env.retain(|k, _| !k.starts_with("OPENAI_"));
                 let fixed = input["fixedEnv"].as_object().unwrap().clone();
                 set_env(&fixed);
                 set_env(&env);
                 let out = json!({
-                    "openai": st::openai_settings_view(&set),
                     "minimax": st::minimax_settings_view(&set),
                     "autoTranslate": st::auto_translate_enabled(&set),
                     "commentaryConfig": ai::commentary_config(&set).to_json(),
-                    "openAiConfig": ai::openai_config(&set).map_or(Value::Null, |(key, model)| json!({ "key": key, "model": model })),
                     "minimaxTranslateConfig": ai::minimax_translate_config(&set).map_or(Value::Null, |o| json!({ "url": o.url, "key": o.key, "model": o.model })),
                 });
                 clear_env(&env);
@@ -494,7 +516,6 @@ fn fonctions_pures_comme_node() {
                 out
             }
             "keyErrors" => json!([
-                opt_str(st::api_key_error(s(input))),
                 opt_str(st::minimax_key_error(s(input))),
                 st::mask_api_key(s(input))
             ]),
@@ -580,7 +601,20 @@ fn fonctions_pures_comme_node() {
             }
             other => panic!("cas inconnu : {other}"),
         };
-        same(&got, want, &what);
+        // Parties retirées de la sortie de Node : clé et modèle OpenAI.
+        let mut want = want.clone();
+        match s(&c["fn"]) {
+            "keyErrors" => {
+                want.as_array_mut().unwrap().remove(0);
+            }
+            "settingsView" => {
+                let o = want.as_object_mut().unwrap();
+                o.shift_remove("openai");
+                o.shift_remove("openAiConfig");
+            }
+            _ => {}
+        }
+        same(&got, &want, &what);
         n += 1;
     }
     assert!(n > 400, "{n} cas seulement");
@@ -928,6 +962,9 @@ async fn requetes_de_traduction_envoyees_comme_node() {
         let i = &c["input"];
         let mut cfg = cfg_of(&i["cfg"]);
         let want = &ok(c)["request"];
+        if retired_case(c) {
+            continue;
+        }
         let wurl = s(&want["url"]).to_string();
         // Même chemin, servi par le faux serveur.
         let path = url::Url::parse(&wurl).unwrap().path().to_string();
@@ -960,5 +997,5 @@ async fn requetes_de_traduction_envoyees_comme_node() {
         );
         n += 1;
     }
-    assert_eq!(n, 32);
+    assert_eq!(n, 24, "32 cas enregistrés, dont 8 du fournisseur OpenAI retiré");
 }

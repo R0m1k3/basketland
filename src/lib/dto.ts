@@ -160,15 +160,6 @@ export interface Activity {
   watching: boolean;
 }
 
-export interface OpenAiSettingsView {
-  /** Une clé est enregistrée. */
-  keySet: boolean;
-  /** Forme masquée de la clé (jamais la clé complète), ou null. */
-  keyMasked: string | null;
-  /** Modèle saisi, ou null (valeur par défaut côté traduction). */
-  model: string | null;
-}
-
 export interface MinimaxSettingsView {
   /** Une clé est enregistrée dans la page Paramètres. */
   keySet: boolean;
