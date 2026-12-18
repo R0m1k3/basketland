@@ -93,8 +93,8 @@ services:
 
 > **Contrôle de santé** : ne mettez pas de bloc `healthcheck:` dans le
 > compose, l'image a le sien (`basketland-server health`). L'ancien contrôle
-> `node -e "fetch(...)"` reste accepté : Node n'est plus dans l'image, mais
-> un faux `node` le redirige vers `basketland-server health`. Le compose manager d'Unraid garde sa
+> `node -e "fetch(...)"` n'est plus accepté : Node n'est plus dans l'image et le
+> faux `node` qui le redirigeait est retiré (le conteneur serait « unhealthy »). Le compose manager d'Unraid garde sa
 > propre copie du fichier (`/boot/config/plugins/compose.manager/projects/basketland/`) :
 > elle ne suit pas ce dépôt, mieux vaut y retirer le bloc dans **Docker → Compose →
 > basketland → Edit Stack**. Raison d'un échec :
@@ -281,12 +281,12 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   service (commit et date de l'image). Un administrateur y gère aussi les
   comptes (ajout, rôle, réinitialisation du mot de passe, suppression — le
   dernier administrateur ne peut être ni supprimé ni rétrogradé).
-- **Traduction via OpenAI (option)** : dans Paramètres › « Traduction des
-  commentaires », un administrateur peut enregistrer une clé API OpenAI et un
-  modèle (ex. `gpt-5.4-mini`). La traduction passe alors par l'API OpenAI au lieu
-  d'Ollama ; la transcription (Whisper) reste locale. La clé se crée sur
-  platform.openai.com et est facturée à l'usage (ce n'est pas l'abonnement
-  ChatGPT) ; elle n'est jamais réaffichée en entier.
+- **Traduction en ligne (option)** : le moteur par défaut est le local
+  (Ollama, Whisper). Un administrateur peut choisir MiniMax (API compatible
+  OpenAI : clé et modèle dans Paramètres › « Traduction des commentaires ») ;
+  jamais activé par une variable d'environnement. Le fournisseur OpenAI dédié
+  est retiré : un ancien moteur « openai » passe en « local » au démarrage et
+  la clé OpenAI enregistrée est effacée (la clé MiniMax est conservée).
 - **Traduction d'un match** : lancée à la lecture (ou par « Sous-titrer ce
   match »), elle va jusqu'au bout, même si la vidéo est mise en pause ou la
   fiche fermée ; elle ne cède la place qu'à la lecture d'un autre match.
@@ -309,7 +309,7 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   « Whisper turbo » dans ce menu (ou `TRANSCRIBE_MODEL=deepdml/faster-whisper-large-v3-turbo-ct2`).
   Vaut pour les prochaines traductions (« Relancer la traduction » refait une piste).
 - **Moteur de traduction** : dans Paramètres › « Moteur de traduction »,
-  Embarqué (Ollama), MiniMax ou OpenAI, et le modèle embarqué :
+  Embarqué (Ollama, par défaut) ou MiniMax (seulement si on le choisit), et le modèle embarqué :
   **Hy-MT3 7B** de Tencent (défaut : `hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0`,
   8,7 Go ; version légère `:Q4_K_M`, 5,1 Go), TranslateGemma 12B
   (`translategemma:12b`, 8,1 Go), Gemma 4 E4B, ou tout autre modèle Ollama.
@@ -329,7 +329,7 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   `--models hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0,translategemma:12b` compare
   plusieurs modèles (téléchargés au besoin). À lancer quand aucune traduction
   ne tourne (même carte).
-- **Quota épuisé** (MiniMax, OpenAI) : la file de traduction se met en
+- **Quota épuisé** (MiniMax) : la file de traduction se met en
   pause `QUOTA_PAUSE_MIN` minutes (60) au lieu
   d'enchaîner les matchs ; la fiche l'indique, et un changement de clé, de
   modèle ou de moteur lève la pause.
@@ -677,7 +677,7 @@ sont chargés ensemble : une carte chacun (`OLLAMA_CUDA_DEVICE`,
 seul. Sur une seule carte de 12 Go : Hy-MT3 version légère (`:Q4_K_M`,
 ≈ 6,5 Go avec le contexte) ; `TRANSLATE_PARALLEL=1` réduit aussi la mémoire du
 contexte. Avec
-une clé OpenAI, Ollama n'est pas démarré du tout.
+MiniMax choisi, Ollama n'est pas démarré du tout.
 
 - **Un travail à la fois** (le GPU est partagé).
 - **Reprise** : tronçons audio, transcriptions et traductions déjà faites
@@ -736,7 +736,7 @@ une clé OpenAI, Ollama n'est pas démarré du tout.
 | `MODELS_DIR` | `/data/models` | Dossier des modèles Parakeet, Whisper (`whisper/`) et Ollama (`ollama/`). |
 | `TRANSLATE_MODEL` | `hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0` | Modèle Ollama de traduction quand aucun n'est choisi dans les Paramètres (téléchargé au premier usage par l'Ollama embarqué, `/api/pull` accepte les noms `hf.co/…`). Par défaut **Hy-MT3 7B** Q8_0 (8,7 Go, voir plus bas) ; `hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M` (5,1 Go) plus léger. Alternatives : `translategemma:12b` (défaut précédent), `gemma4:e4b`, `gemma4:12b`, `mistral-nemo:12b` ; `hf.co/mradermacher/MiLMMT-46-4B-v1.0-GGUF:Q8_0` reste possible (moteur `mt`). |
 | `TRANSLATE_ENGINE` | auto | `mt` (modèle de traduction pur : gabarit officiel, une phrase à la fois) ou `chat` (LLM généraliste : lots JSON + prompt système). Auto : `mt` si le nom du modèle contient « milmmt », « hy-mt » ou « hunyuan-mt », sinon `chat`. |
-| `TRANSLATE_PARALLEL` | `2` (`8` en ligne) | Lots (ou phrases en mode `mt`) traduits en même temps : 2 avec Ollama (embarqué ou externe), 8 avec une API en ligne (MiniMax, OpenAI ; 1 à 16). L'Ollama embarqué règle `OLLAMA_NUM_PARALLEL` pareil ; pour un Ollama externe, le régler soi-même. Avec Ollama, c'est aussi le nombre de lots en cours **tous tronçons confondus** (les autres attendent leur tour dans Basketland, pas dans la file d'Ollama où l'attente comptait dans `TRANSLATE_TIMEOUT_MS`). Sur une carte de 12 Go ou plus avec `gemma4:e4b`, `4` accélère encore nettement. La réflexion des modèles (Gemma 4, Qwen 3) est coupée (`think: false`) : inutile pour traduire, elle ajoutait des centaines de jetons cachés à chaque lot et pouvait tronquer la réponse (`num_predict`). |
+| `TRANSLATE_PARALLEL` | `2` (`8` en ligne) | Lots (ou phrases en mode `mt`) traduits en même temps : 2 avec Ollama (embarqué ou externe), 8 avec une API en ligne (MiniMax ; 1 à 16). L'Ollama embarqué règle `OLLAMA_NUM_PARALLEL` pareil ; pour un Ollama externe, le régler soi-même. Avec Ollama, c'est aussi le nombre de lots en cours **tous tronçons confondus** (les autres attendent leur tour dans Basketland, pas dans la file d'Ollama où l'attente comptait dans `TRANSLATE_TIMEOUT_MS`). Sur une carte de 12 Go ou plus avec `gemma4:e4b`, `4` accélère encore nettement. La réflexion des modèles (Gemma 4, Qwen 3) est coupée (`think: false`) : inutile pour traduire, elle ajoutait des centaines de jetons cachés à chaque lot et pouvait tronquer la réponse (`num_predict`). |
 | `OLLAMA_FLASH_ATTENTION` | `1` | Ollama embarqué : attention « flash » (moins de mémoire pour le contexte). |
 | `OLLAMA_KV_CACHE_TYPE` | `q8_0` | Ollama embarqué : cache du contexte en 8 bits, moitié moins de mémoire qu'en `f16` ; le modèle a moins de risque de déborder de la carte vers la RAM du NAS. Le journal `[ollama] … offloaded N/M layers to GPU` dit où il est chargé (N < M : une partie tourne sur le processeur, en RAM). |
 | `OLLAMA_MAX_LOADED_MODELS` | `1` | Ollama embarqué : un seul modèle en mémoire à la fois. |
@@ -755,17 +755,13 @@ une clé OpenAI, Ollama n'est pas démarré du tout.
 | `COMMENTARY_OVERLAP` | `1` | Le tronçon suivant est transcrit pendant que le courant se traduit (la transcription n'attend plus le traducteur). `0` : l'un après l'autre. |
 | `TRANSLATE_REPAIR_MODEL` | `MiniMax-M3` (MiniMax) | Modèle qui reprend une à une les lignes que le modèle de traduction a laissées en anglais, avec des caractères chinois ou des mots collés (réglable dans Paramètres › MiniMax › « Reprise des lignes douteuses » ; `aucun` : le modèle de traduction reprend lui-même). Pour OpenAI, seulement par cette variable. |
 | `COMMENTARY_TRANSLATE_AHEAD` | `2` (Ollama embarqué), `3` sinon | Tronçons traduits en même temps (1 à 8) pendant que les suivants se transcrivent. Un traducteur en ligne (MiniMax-M3 : 1 à 4 min par tronçon) est bien plus lent que la transcription sur GPU (1 s) : un seul à la fois la faisait attendre. Avec l'Ollama embarqué, les lots de tous les tronçons se partagent ses places (`TRANSLATE_PARALLEL`) : à 3, chaque tronçon attendait les deux autres et sortait plus tard. Chaque tronçon est publié dès qu'il est traduit ; un échec arrête le travail. |
-| `COMMENTARY_PARALLEL_FETCH` | `1` | Audio de chaque tronçon téléchargé segment par segment sur plusieurs connexions en même temps (ok.ru bride chaque connexion à quelques centaines de kb/s : un seul ffmpeg extrayait moins vite que le temps réel), puis découpé sur place. Un segment qui cale est repris sur une connexion neuve. `0` : ancienne extraction par ffmpeg (et son complet, ci-dessous). |
+| `COMMENTARY_FETCH_SEGMENTS` | `1` | Audio de chaque tronçon téléchargé segment par segment sur plusieurs connexions en même temps (ok.ru bride chaque connexion à quelques centaines de kb/s : un seul ffmpeg extrayait moins vite que le temps réel), puis découpé sur place. Un segment qui cale est repris sur une connexion neuve. `0` : ffmpeg lit chaque tronçon sur une seule connexion (seul repli : le mode « son complet » est supprimé). Ancien nom : `COMMENTARY_PARALLEL_FETCH` (encore lu, avec un avertissement). |
 | — | — | Son de chaque tronçon pris d'abord dans le **son seul** d'ok.ru (manifeste DASH `metadataUrl`, piste AAC ≥ 48 kb/s : 5 à 7 fois moins de données que la vidéo HLS, horodatage juste à 20 ms près), fragments téléchargés en parallèle par plages d'octets ; flux vidéo HLS en secours (abandonné pour le travail après deux échecs du son seul). |
-| `COMMENTARY_FETCH_PARALLEL` | `16` | Connexions simultanées vers ok.ru par tronçon (1 à 32), quand rien n'est choisi dans Paramètres › Téléchargement de l'audio (le choix de la page l'emporte). |
+| `COMMENTARY_FETCH_CONNECTIONS` | `16` | Connexions simultanées vers ok.ru par tronçon (1 à 32), quand rien n'est choisi dans Paramètres › Téléchargement de l'audio (le choix de la page l'emporte). Ancien nom : `COMMENTARY_FETCH_PARALLEL` (encore lu, avec un avertissement). |
 | `COMMENTARY_FETCH_STALL_MS` | `6000` | Sans un octet pendant ce délai, un segment est repris sur une connexion neuve. |
-| `COMMENTARY_FULL_AUDIO` | `1` | Sans le téléchargement parallèle seulement (`COMMENTARY_PARALLEL_FETCH=0`) : le son de tout le match est extrait en une seule passe dès le début de la traduction ; la traduction en découpe ses tronçons sur place. `0` : extraction tronçon par tronçon. |
-| `COMMENTARY_AUDIO_READRATE` | — | Vitesse maximale de cette extraction, en multiple du temps réel (ffmpeg `-readrate`), si elle gêne la lecture. |
 | `BACKGROUND_NICE` | `10` | Priorité processeur des tâches lourdes (ffmpeg, Whisper, Ollama, OCR) : 0 à 19, plus haut = plus discret. La lecture vidéo garde la main. |
 | `COMMENTARY_VIEWER_IDLE_MS` | `180000` (3 min) | Sans signe de vie de la fiche pendant ce délai, la traduction se met en pause et décharge les modèles. |
 | `COMMENTARY_VIEWER_GONE_MS` | `45000` (45 s) | Fiche d'un match en cours de traduction sans signe de vie pendant ce délai : sa traduction cède la place au match qu'on vient d'ouvrir (au lieu de le faire attendre jusqu'à 3 min). |
-| `OPENAI_API_KEY` | — | Clé API OpenAI : si définie (ou enregistrée dans la page Paramètres, prioritaire), la traduction passe par l'API OpenAI au lieu d'Ollama. La transcription reste locale. Facturée à l'usage par OpenAI (ce n'est pas l'abonnement ChatGPT). |
-| `OPENAI_MODEL` | `gpt-5.4-mini` | Modèle OpenAI de traduction. |
 | `COMMENTARY_TIMEOUT_MS` | `21600000` (6 h) | Durée max d'un travail complet : au-delà, il est interrompu et la file continue. |
 | `COMMENTARY_DISABLED` | — | `1` désactive la fonctionnalité. |
 
@@ -851,13 +847,12 @@ Poids du réseau :
   remplacer le fichier. Les autres équipes (All-Star…) passent par le
   redimensionneur d'ESPN.
 
-Pour travailler sur l'interface avec le rechargement à chaud, lancer Next en
-mode développement sur le port interne et le serveur Rust devant lui, qui lui
-relaie tout ce qu'il ne sert pas lui-même (pages, fichiers de Next) :
+Pour travailler sur l'interface (ou `npm run dev` sur 3013, qui relaie `/api` au serveur sur 3012) : `npm run build` (export statique dans `out/`),
+puis le serveur Rust, qui le sert (`BL_STATIC_DIR` est obligatoire) :
 
 ```bash
-npm run dev          # next dev sur 127.0.0.1:3013
-BL_NODE_CMD= cargo run --manifest-path server/Cargo.toml   # http://localhost:3012
+npm run build
+BL_STATIC_DIR=out cargo run --manifest-path server/Cargo.toml   # http://localhost:3012
 ```
 
 ## Documentation

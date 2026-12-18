@@ -10,9 +10,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{named_params, params, Connection};
 use serde_json::{Map, Value};
 
-fn now_iso() -> String {
-    crate::time::iso_utc(chrono::Utc::now())
-}
+use crate::time::now_iso;
 
 /// `finalMatchesNeedingAnalysis` : matchs terminés récents avec replay HLS, sans ancre OCR.
 pub fn final_matches_needing_analysis(

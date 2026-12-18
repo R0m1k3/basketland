@@ -3,7 +3,6 @@
 use crate::db::Db;
 use crate::media::analysis::{Analysis, AnalysisDeps, AnalysisOptions};
 use crate::media::commentary::Commentary;
-use crate::proxy::Upstream;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 
@@ -48,37 +47,29 @@ impl Media {
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
-    /// Application Node, pour tout ce qui n'est pas encore servi par Rust.
-    pub upstream: Upstream,
     /// Proxy vidéo ok.ru (caches de flux, playlists et segments).
     pub video: crate::video::Video,
     /// Recherche des replays basketball-video (cache des listes, recherches en vol).
     pub replays: crate::replay::Replays,
     /// Files de traduction et d'analyse.
     pub media: Media,
-    /// Export statique de l'interface (`BL_STATIC_DIR`) : servi par Rust ;
-    /// sans lui, tout ce qui n'est pas routé est relayé à Node.
+    /// Export statique de l'interface (`BL_STATIC_DIR`, obligatoire au
+    /// démarrage du binaire) ; `None` seulement dans les tests.
     pub static_dir: Option<std::path::PathBuf>,
 }
 
 impl AppState {
     /// État complet ; la recherche des replays passe par le client du proxy vidéo.
-    pub fn new(db: Db, upstream: Upstream, video: crate::video::Video) -> Self {
+    pub fn new(db: Db, video: crate::video::Video) -> Self {
         let media = Media::new(db.clone(), video.clone());
-        AppState::with_media(db, upstream, video, media)
+        AppState::with_media(db, video, media)
     }
 
     /// État complet aux files médias données (tests).
-    pub fn with_media(
-        db: Db,
-        upstream: Upstream,
-        video: crate::video::Video,
-        media: Media,
-    ) -> Self {
+    pub fn with_media(db: Db, video: crate::video::Video, media: Media) -> Self {
         let replays = crate::replay::Replays::new(crate::bv::Bv::new(video.clone()));
         AppState {
             db,
-            upstream,
             video,
             replays,
             media,
@@ -112,25 +103,4 @@ pub fn ffmpeg_available() -> bool {
             .map(|s| s.success())
             .unwrap_or(false)
     })
-}
-
-/// Version de Node (`process.version`) de l'application relayée, si présente.
-pub fn node_version() -> Option<String> {
-    static V: OnceLock<Option<String>> = OnceLock::new();
-    V.get_or_init(|| {
-        let bin = std::env::var("BL_NODE_BIN")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "node".into());
-        let out = Command::new(bin)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    })
-    .clone()
 }

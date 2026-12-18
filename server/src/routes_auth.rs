@@ -33,51 +33,6 @@ async fn scrypt_slot() -> Result<accounts::ScryptPermit, Response> {
     })
 }
 
-/// `safeNextPath` : destination après connexion, chemin relatif du même site seulement.
-pub fn safe_next_path(raw: Option<&str>) -> String {
-    let Some(raw) = raw else { return "/".into() };
-    if !raw.starts_with('/')
-        || raw.starts_with("//")
-        || raw.contains('\\')
-        || raw.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
-    {
-        return "/".into();
-    }
-    let Ok(base) = url::Url::parse("http://basketland.invalid") else {
-        return "/".into();
-    };
-    let Ok(u) = base.join(raw) else {
-        return "/".into();
-    };
-    if u.origin() != base.origin() {
-        return "/".into();
-    }
-    let path = u.path();
-    let norm = if path.len() > 1 && path.ends_with('/') {
-        let t = path.trim_end_matches('/');
-        if t.is_empty() {
-            "/"
-        } else {
-            t
-        }
-    } else {
-        path
-    };
-    if norm == "/login" || norm == "/setup" || norm == "/api" || norm.starts_with("/api/") {
-        return "/".into();
-    }
-    let mut out = path.to_string();
-    if let Some(q) = u.query() {
-        out.push('?');
-        out.push_str(q);
-    }
-    if let Some(f) = u.fragment() {
-        out.push('#');
-        out.push_str(f);
-    }
-    out
-}
-
 fn with_session_cookie(
     mut res: Response,
     headers: &HeaderMap,
@@ -139,7 +94,7 @@ pub async fn login(State(st): State<AppState>, req: Request) -> Response {
     };
     let ip = client::client_ip(&parts.extensions);
     let (u, p) = (get(&body, "username"), get(&body, "password"));
-    let next = safe_next_path(body.get("next").and_then(Value::as_str));
+    let next = auth::safe_next_path(body.get("next").and_then(Value::as_str));
     // Déjà bloqué : réponse immédiate, sans attendre de place scrypt.
     let wait = accounts::login_wait(u.as_ref(), &ip, Utc::now().timestamp_millis());
     if wait > 0 {
@@ -582,7 +537,7 @@ pub async fn users_post(State(st): State<AppState>, uri: OriginalUri, req: Reque
 
 #[cfg(test)]
 mod tests {
-    use super::safe_next_path;
+    use crate::auth::safe_next_path;
 
     #[test]
     fn destination_comme_safenextpath() {

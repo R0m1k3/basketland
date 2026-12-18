@@ -171,7 +171,7 @@ async fn segments_en_parallele_meme_son_plus_vite() {
     if !has_ffmpeg() {
         return;
     }
-    std::env::set_var("COMMENTARY_FETCH_PARALLEL", "8");
+    std::env::set_var("COMMENTARY_FETCH_CONNECTIONS", "8");
     std::env::set_var("COMMENTARY_FETCH_STALL_MS", "1500");
     let dir = tempfile::tempdir().unwrap();
     let hls = dir.path().join("hls");

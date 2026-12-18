@@ -475,14 +475,8 @@ pub fn regenerate_subtitles(
 
 // ------------------------------------------------------------------ jeton /api/ingest
 
-/// Dossier des données (`dataDir()` de Node) : `DATA_DIR`, sinon `/data`, sinon `./data`.
-pub fn data_dir() -> std::path::PathBuf {
-    match std::env::var("DATA_DIR") {
-        Ok(d) if !d.is_empty() => d.into(),
-        _ if std::path::Path::new("/data").exists() => "/data".into(),
-        _ => std::env::current_dir().unwrap_or_default().join("data"),
-    }
-}
+/// Dossier des données : `DATA_DIR`, sinon `/data`, sinon `./data`.
+pub use crate::media::local_ai::data_dir;
 
 /// `ingestToken` : `INGEST_TOKEN`, sinon le fichier `ingest_token` (créé au besoin).
 pub fn ingest_token() -> Result<String, String> {

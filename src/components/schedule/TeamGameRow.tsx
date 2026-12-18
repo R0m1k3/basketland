@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import type { CSSProperties } from 'react';
-import type { GameView } from '@/lib/queries';
+import type { GameView } from '@/lib/dto';
 import { teamInfo } from '@/lib/teams';
 import TeamLogo from '@/components/ui/TeamLogo';
 import StatusPill from '@/components/ui/StatusPill';

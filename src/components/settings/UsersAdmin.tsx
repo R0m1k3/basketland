@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import type { PublicUser, UserRole } from '@/lib/db';
+import type { PublicUser, UserRole } from '@/lib/dto';
 import Field from '@/components/auth/Field';
 import { postJson } from '@/components/auth/client';
 

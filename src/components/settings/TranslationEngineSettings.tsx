@@ -5,7 +5,7 @@ import { postJson } from '@/components/auth/client';
 import type { TranslateSettingsView } from '@/components/page/types';
 
 type Msg = { ok: boolean; text: string } | null;
-type Engine = 'local' | 'minimax' | 'openai';
+type Engine = 'local' | 'minimax';
 
 const OPTIONS: { value: Engine; title: string; text: string }[] = [
   {
@@ -18,17 +18,12 @@ const OPTIONS: { value: Engine; title: string; text: string }[] = [
     title: 'MiniMax',
     text: 'Modèle texte MiniMax en ligne (clé et modèle réglés dans le panneau MiniMax) : consomme le forfait MiniMax.',
   },
-  {
-    value: 'openai',
-    title: 'OpenAI',
-    text: 'Modèle OpenAI en ligne (clé réglée dans le panneau OpenAI) : facturé à l’usage.',
-  },
 ];
 
 /**
  * « Moteur de traduction » (administrateurs) : qui traduit les commentaires
  * — un modèle embarqué (Ollama : Hy-MT3, TranslateGemma, Gemma 4…),
- * MiniMax ou OpenAI (POST /api/admin/settings { translateEngine,
+ * ou MiniMax, seulement si on le choisit (POST /api/admin/settings { translateEngine,
  * translateLocalModel }). Vaut pour les prochaines traductions.
  */
 export default function TranslationEngineSettings({ initial }: { initial: TranslateSettingsView }) {
@@ -66,7 +61,7 @@ export default function TranslationEngineSettings({ initial }: { initial: Transl
           </p>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           {OPTIONS.map((o) => {
             const checked = view.engine === o.value;
             return (

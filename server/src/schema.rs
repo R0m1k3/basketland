@@ -408,6 +408,31 @@ pub fn unique_video_ok_id(c: &Connection) -> usize {
     })
 }
 
+/// Fournisseur OpenAI retiré (traduction locale par défaut, MiniMax en option
+/// explicite) : le moteur `openai` devient `local` et la clé OpenAI enregistrée
+/// est effacée. Les réglages MiniMax (clé, modèle, case) ne bougent pas.
+/// Idempotent ; une erreur est journalisée sans empêcher le démarrage.
+pub fn retire_openai_settings(c: &Connection) {
+    let run = || -> rusqlite::Result<usize> {
+        let mut n = c.execute(
+            "UPDATE settings SET value = 'local' WHERE key = 'translate_engine' AND value = 'openai'",
+            [],
+        )?;
+        n += c.execute(
+            "DELETE FROM settings WHERE key IN ('openai_api_key', 'openai_model')",
+            [],
+        )?;
+        Ok(n)
+    };
+    match run() {
+        Ok(0) => {}
+        Ok(n) => println!(
+            "[schema] fournisseur OpenAI retiré : {n} réglage(s) migré(s) ou effacé(s) (moteur de traduction : local)"
+        ),
+        Err(e) => eprintln!("[schema] migration des réglages OpenAI : {e}"),
+    }
+}
+
 /// Crée la base au besoin et applique schéma et migrations (`openDatabase`).
 /// Erreurs : message de Node, avec le conseil sur les droits du volume.
 pub fn ensure_schema(file: &Path) -> Result<(), String> {
@@ -435,5 +460,6 @@ pub fn ensure_schema(file: &Path) -> Result<(), String> {
     run_migrations(&c, MIGRATIONS)
         .map_err(|e| format!("schéma de la base ({}) : {e}", file.display()))?;
     unique_video_ok_id(&c);
+    retire_openai_settings(&c);
     Ok(())
 }

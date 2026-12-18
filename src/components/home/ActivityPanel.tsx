@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import type { Activity, ActivityMatch, ActivityTask } from '@/lib/activity';
+import type { Activity, ActivityMatch, ActivityTask } from '@/lib/dto';
 import { isNbaTeam, teamInfo, teamLogoUrl } from '@/lib/teams';
 import TeamLogo from '@/components/ui/TeamLogo';
 import { apiFetch } from '@/lib/apiFetch';

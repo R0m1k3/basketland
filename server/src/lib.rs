@@ -1,9 +1,7 @@
 //! Serveur Basketland en Rust.
 //!
-//! Migration par étapes : ce binaire écoute sur le port public, sert
-//! lui-même les routes déjà portées (voir [`app`]) et relaie tout le reste à
-//! l'application Next.js, lancée en sous-processus sur un port interne
-//! (voir `docs/migration-rust.md`).
+//! Ce binaire écoute sur le port public et sert l'API (voir [`app`]) et
+//! l'export statique de l'interface Next.js (`BL_STATIC_DIR`).
 
 pub mod accounts;
 pub mod activity;
@@ -31,13 +29,11 @@ pub mod linescore;
 pub mod maintenance;
 pub mod media;
 pub mod mp4_proxy;
-pub mod node;
 pub mod okru;
 pub mod pages;
 pub mod precompress;
 pub mod present;
 pub mod prime_fr;
-pub mod proxy;
 pub mod queries;
 pub mod replay;
 pub mod reset_password;
@@ -68,49 +64,24 @@ pub mod video;
 pub mod writes;
 
 use axum::extract::{Request, State};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use tower_http::compression::predicate::{Predicate, SizeAbove};
 use tower_http::compression::CompressionLayer;
 
-/// Chemins internes de l'application Node (`/api/internal/…`), appelés par
-/// le serveur Rust seul (jeton d'ingestion) : jamais relayés depuis
-/// l'extérieur, quelle que soit leur écriture (casse, `%xx`, `//`).
-pub fn is_internal_path(path: &str) -> bool {
-    let decoded = percent_encoding::percent_decode_str(path)
-        .decode_utf8_lossy()
-        .to_ascii_lowercase()
-        .replace('\\', "/");
-    let mut p = String::with_capacity(decoded.len());
-    for c in decoded.chars() {
-        if !(c == '/' && p.ends_with('/')) {
-            p.push(c);
-        }
-    }
-    let p = p.trim_end_matches('/');
-    p == "/api/internal" || p.starts_with("/api/internal/")
-}
-
-/// Requête non routée : interface statique servie par Rust (`BL_STATIC_DIR`),
-/// sinon relais vers Node ; chemins internes toujours en 404.
+/// Requête non routée : interface statique (`BL_STATIC_DIR`), sinon 404.
+/// Les chemins internes (`/api/internal/…`) n'existent plus : toujours 404.
 async fn relay(st: State<state::AppState>, req: Request) -> Response {
-    if is_internal_path(req.uri().path()) {
-        return api::error(axum::http::StatusCode::NOT_FOUND, "introuvable");
-    }
     if let Some(root) = st.static_dir.clone() {
         return static_site::serve(&st, &root, req).await;
     }
-    proxy::forward(st, req).await
+    api::error(axum::http::StatusCode::NOT_FOUND, "introuvable")
 }
 
-/// Méthode non servie par une route portée : 405, ou la réponse de Node
-/// quand il sert encore l'interface.
-async fn method_fallback(st: State<state::AppState>, req: Request) -> Response {
-    if st.static_dir.is_some() {
-        return axum::http::StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-    proxy::forward(st, req).await
+/// Méthode non servie par une route portée : 405.
+async fn method_fallback() -> axum::http::StatusCode {
+    axum::http::StatusCode::METHOD_NOT_ALLOWED
 }
 
 /// Réponse de l'API à compresser : JSON ou texte (sous-titres), assez grande
@@ -135,7 +106,7 @@ fn api_compression() -> CompressionLayer<impl Predicate> {
     CompressionLayer::new().compress_when(SizeAbove::new(512).and(compressible_api_response))
 }
 
-/// Routes servies par Rust ; tout le reste part à Node.
+/// Routes de l'API ; tout le reste est l'interface statique.
 pub fn app(state: state::AppState) -> Router {
     // Vidéo (playlists, segments, MP4 en flux) : jamais compressée ni
     // tamponnée, donc hors de la couche de compression de l'API.
@@ -252,27 +223,4 @@ pub fn app(state: state::AppState) -> Router {
         .with_state(state)
         // Adresse du client et en-têtes de sécurité, pour toutes les réponses.
         .layer(axum::middleware::from_fn(security::layer))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_internal_path;
-
-    #[test]
-    fn chemins_internes_jamais_relayes() {
-        for p in [
-            "/api/internal/replays",
-            "/api/internal/replays/",
-            "/api/internal",
-            "/API/Internal/replays",
-            "//api//internal/replays",
-            "/api/%69nternal/replays",
-            "/api%2Finternal%2Freplays",
-        ] {
-            assert!(is_internal_path(p), "{p}");
-        }
-        for p in ["/api/internals", "/api/ingest", "/internal/replays"] {
-            assert!(!is_internal_path(p), "{p}");
-        }
-    }
 }

@@ -1,10 +1,10 @@
 //! Audio et ffmpeg (équivalent de `audio.ts`, plus les extractions ffmpeg de
-//! `commentary.ts` : `extractAudioChunk`, `extractFullAudio`, `cutAudio`).
+//! `commentary.ts` : `extractAudioChunk`).
 //!
 //! - [`RmsAccumulator`] / [`compute_rms_db`] : profil RMS (dBFS) par fenêtre d'1 s, en flux ;
 //! - [`detect_cuts`] : intervalles de très faible énergie = coupures (pubs, transitions) ;
 //! - [`analyze_hls_audio`] : décode l'audio d'un flux HLS via ffmpeg et calcule le profil ;
-//! - [`extract_audio_chunk`], [`extract_full_audio`], [`cut_audio`] : son
+//! - [`extract_audio_chunk`] : son
 //!   mono 16 kHz Opus 24 kb/s en Ogg, pour Whisper.
 
 use super::abort::{wait_aborted, AbortSignal};
@@ -13,7 +13,7 @@ use crate::js::{self, jsre};
 use crate::jsval::js_number_string;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 pub const SILENCE_FLOOR_DB: f64 = -90.0;
@@ -549,119 +549,6 @@ async fn cut_fetched(
         mb * 8000.0 / fetched.max(0.001),
         super::hls_fetch::fetch_parallel()
     ))
-}
-
-/// `cutAudio` : découpe sur place `length` s du son local `file` (coupe exacte, délai 2 min).
-pub async fn cut_audio(
-    file: &str,
-    start: f64,
-    length: f64,
-    out_file: &str,
-    signal: Option<AbortSignal>,
-) -> Result<(), String> {
-    let o = ExtractOptions {
-        signal,
-        timeout: Some(Duration::from_secs(120)),
-        ..Default::default()
-    };
-    extract_audio_chunk(file, start, length, out_file, &o).await
-}
-
-/// `extractFullAudio` : son de TOUT le match en une passe, écrit au fil de
-/// l'eau dans `out_file` ; `on_progress(s)` : secondes déjà extraites.
-/// `COMMENTARY_AUDIO_READRATE` : vitesse de lecture maximale (`-readrate`).
-/// Arrêtée sans progression pendant `idle` (2 min par défaut).
-pub async fn extract_full_audio(
-    source_url: &str,
-    out_file: &str,
-    o: &ExtractOptions,
-    on_progress: Option<&(dyn Fn(f64) + Send + Sync)>,
-    idle: Option<Duration>,
-) -> Result<(), String> {
-    let readrate = std::env::var("COMMENTARY_AUDIO_READRATE")
-        .ok()
-        .map_or(f64::NAN, |v| crate::api::js_number(&v));
-    let bin = ffmpeg_bin();
-    let mut args: Vec<String> = [
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostats",
-        "-progress",
-        "pipe:1",
-    ]
-    .map(String::from)
-    .to_vec();
-    args.extend(header_args(source_url, &o.headers));
-    if readrate.is_finite() && readrate > 0.0 {
-        args.extend(["-readrate".into(), js_number_string(readrate)]);
-    }
-    args.extend(["-i".into(), source_url.into()]);
-    // Chaque paquet écrit tout de suite sur le disque : le fichier est découpé
-    // PENDANT l'extraction dès que `out_time` couvre le tronçon ; sans ça,
-    // ffmpeg n'écrit que par blocs de 512 Ko (2 à 3 min) et la découpe sortait
-    // tronquée, sans erreur (même réglage que Node).
-    args.extend(["-flush_packets".into(), "1".into()]);
-    args.extend(OPUS_ARGS.map(String::from));
-    args.extend(["ogg".into(), "-y".into(), out_file.into()]);
-    let mut child = Command::new(&bin)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| spawn_error_text(&bin, &e))?;
-    lower_priority(child.id());
-    let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
-    let mut err_pipe = child.stderr.take().expect("stderr");
-    let idle = idle.unwrap_or(Duration::from_secs(120));
-    let mut tick = tokio::time::interval(idle.min(Duration::from_secs(5)));
-    tick.tick().await;
-    let mut last = tokio::time::Instant::now();
-    let mut err = String::new();
-    let mut buf = vec![0u8; 4096];
-    let (mut out_open, mut err_open, mut killed) = (true, true, false);
-    let status = loop {
-        tokio::select! {
-            l = lines.next_line(), if out_open => match l {
-                Ok(Some(l)) => {
-                    if let Some(m) = jsre!(r"^out_time_(?:us|ms)=(\d+)").captures(js::trim(&l)) {
-                        last = tokio::time::Instant::now();
-                        if let Some(f) = on_progress {
-                            f(crate::api::js_number(&m[1]) / 1e6);
-                        }
-                    }
-                }
-                _ => out_open = false,
-            },
-            r = err_pipe.read(&mut buf), if err_open => match r {
-                Ok(n) if n > 0 => keep_tail(&mut err, &String::from_utf8_lossy(&buf[..n]), 600),
-                _ => err_open = false,
-            },
-            _ = tick.tick() => {
-                if !killed && last.elapsed() > idle {
-                    err = format!("aucune progression depuis {} s {err}", js::round(idle.as_millis() as f64 / 1000.0));
-                    killed = true;
-                    let _ = child.start_kill();
-                }
-            }
-            st = child.wait() => break st.ok(),
-            _ = wait_aborted(o.signal.as_ref()), if !killed => { killed = true; let _ = child.start_kill(); }
-        }
-    };
-    let size = file_size(out_file);
-    let ok = status.as_ref().and_then(|s| s.code()) == Some(0);
-    if ok && size > 1024 {
-        Ok(())
-    } else {
-        Err(format!(
-            "ffmpeg son complet code {}{}: {}",
-            exit_code_text(status.as_ref()),
-            if size <= 1024 { ", aucun son lu" } else { "" },
-            squash(&err)
-        ))
-    }
 }
 
 #[cfg(test)]
