@@ -244,6 +244,26 @@ async fn un_match_regarde_interrompt_le_travail_de_fond() {
     assert!(t.svc.record(A).unwrap().ok);
 }
 
+/// Disque presque plein : le travail ne démarre pas, échec « service » (reprise
+/// espacée, pas d'abandon du match), message qui nomme le disque.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disque_plein_classe_a_part() {
+    let _g = LOCK.lock().await;
+    let t = setup(&[A]);
+    let g = Gated::default();
+    t.svc.set_runner(Some(g.runner(true, None)));
+    set_env("DISK_MIN_FREE_MB", "999999999999");
+    t.svc.enqueue(A, EnqueueOptions::default());
+    t.svc.idle().await;
+    unset_env("DISK_MIN_FREE_MB");
+    assert!(g.started().is_empty(), "aucun travail lancé");
+    let r = t.svc.record(A).expect("échec enregistré");
+    assert!(!r.ok);
+    assert_eq!(r.kind, Some(basketland_server::media::commentary::FailureKind::Service));
+    assert_eq!(r.failures, Some(0.0), "pas compté dans l'abandon");
+    assert!(r.reason.contains("disque presque plein"), "{}", r.reason);
+}
+
 /// O2 : l'arrêt du serveur interrompt le travail en cours, qui n'est pas un
 /// échec, et plus aucun travail ne démarre ensuite.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

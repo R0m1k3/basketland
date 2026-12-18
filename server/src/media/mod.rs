@@ -33,6 +33,7 @@ pub mod commentary;
 pub mod commentary_ai;
 pub mod commentary_cues;
 pub mod dash_audio;
+pub mod disk_guard;
 pub mod hls_fetch;
 pub mod local_ai;
 pub mod mem_guard;

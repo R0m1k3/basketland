@@ -1479,7 +1479,19 @@ impl Commentary {
             let signal = signal.clone();
             async move { crate::media::mem_guard::wait_for_room("traduction", &signal).await }
         };
+        // Disque presque plein : pas de travail (panne de service : reprise
+        // espacée, sans compter dans l'abandon du match).
+        let disk_full = crate::media::disk_guard::check(&crate::media::local_ai::data_dir()).err();
         let work: BoxFut<Result<CommentaryOutcome, CommentaryError>> = match gpu_wait {
+            _ if disk_full.is_some() => {
+                let why = disk_full.unwrap_or_default();
+                Box::pin(async move {
+                    Ok(CommentaryOutcome::failed(
+                        FailureKind::Service,
+                        format!("Traduction suspendue : {why}"),
+                    ))
+                })
+            }
             None => {
                 let run = runner(job.clone(), progress, signal.clone(), ctl);
                 Box::pin(async move {
@@ -1533,6 +1545,17 @@ impl Commentary {
                     "[commentaires] match {match_id} : le travail interrompu ne s'est pas arrêté en 15 s"
                 );
             }
+            // Disque plein en cours de travail (ENOSPC) : même classement que
+            // le contrôle avant démarrage, pas une erreur du match.
+            let res = match res {
+                Err(CommentaryError::Other(m)) if crate::media::disk_guard::is_disk_full(&m) => {
+                    Ok(CommentaryOutcome::failed(
+                        FailureKind::Service,
+                        format!("Traduction suspendue : disque plein ({m})"),
+                    ))
+                }
+                other => other,
+            };
             let res = res.unwrap_or_else(|e| match e {
                 CommentaryError::Service(s) => CommentaryOutcome::failed(
                     FailureKind::Service,
