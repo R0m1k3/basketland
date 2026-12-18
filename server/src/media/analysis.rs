@@ -31,6 +31,7 @@ use crate::analysis_db::{self as adb};
 use crate::db::{self, Db, MatchRow};
 use crate::ingest_db::{self, NewAnchor};
 use crate::js::jsre;
+use crate::media::abort::AbortSignal;
 use crate::media::audio::{detect_cuts, CutOptions};
 use crate::media::commentary::{
     analysis_sources, backoff_ms, network_backoff_ms, pick_audio_source, BoxFut, Clock, Commentary,
@@ -52,8 +53,9 @@ use serde_json::{Map, Value};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 // ---------------------------------------------------------------- balayage OCR
 
@@ -389,6 +391,30 @@ impl AnalysisOutcome {
     }
 }
 
+/// Pauses d'une analyse : cumul des pauses finies et début de la pause en cours.
+#[derive(Default)]
+struct Pauses {
+    done: Duration,
+    since: Option<Instant>,
+}
+
+impl Pauses {
+    fn begin(&mut self) {
+        self.since.get_or_insert_with(Instant::now);
+    }
+
+    fn end(&mut self) {
+        if let Some(t) = self.since.take() {
+            self.done += t.elapsed();
+        }
+    }
+
+    /// Temps de pause à déduire du délai, pause en cours comprise.
+    fn total(&self) -> Duration {
+        self.done + self.since.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+}
+
 /// Rappel d'avancement.
 pub type ProgressFn = Arc<dyn Fn(AnalysisProgress) + Send + Sync>;
 
@@ -397,6 +423,8 @@ pub type ProgressFn = Arc<dyn Fn(AnalysisProgress) + Send + Sync>;
 #[derive(Clone)]
 pub struct AnalysisHooks {
     pub gate: Arc<dyn Fn() -> BoxFut<()> + Send + Sync>,
+    /// Levé par le garde-fou (délai dépassé) : le travail doit s'arrêter.
+    pub signal: AbortSignal,
 }
 
 /// Exécuteur d'une analyse (`AnalysisRunner`) ; `Err` : exception (message).
@@ -1077,7 +1105,9 @@ impl Analysis {
             .db
             .with(|c| ingest_db::log_ingest_start(c, &format!("analyse-{match_id}")))
             .ok();
-        let paused_ms = Arc::new(AtomicU64::new(0));
+        // Pauses (analyse de fond pendant une lecture) : cumul des pauses
+        // finies et début de celle en cours, toutes deux déduites du délai.
+        let pauses = Arc::new(Mutex::new(Pauses::default()));
         let w = self.weak();
         let progress: ProgressFn = Arc::new(move |p: AnalysisProgress| {
             if let Some(inner) = w.upgrade() {
@@ -1089,9 +1119,10 @@ impl Analysis {
             }
         });
         let w = self.weak();
-        let paused = paused_ms.clone();
+        let signal = AbortSignal::new();
+        let (paused, sig) = (pauses.clone(), signal.clone());
         let gate: Arc<dyn Fn() -> BoxFut<()> + Send + Sync> = Arc::new(move || {
-            let (w, paused) = (w.clone(), paused.clone());
+            let (w, paused, sig) = (w.clone(), paused.clone(), sig.clone());
             Box::pin(async move {
                 let Some(a) = w.upgrade().map(Analysis) else {
                     return;
@@ -1100,17 +1131,25 @@ impl Analysis {
                     return;
                 }
                 let saved = a.set_phase(id, None);
-                let p0 = Instant::now();
-                while a.someone_watching() {
+                paused.lock().unwrap_or_else(|e| e.into_inner()).begin();
+                while a.someone_watching() && !sig.is_aborted() {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                 }
-                paused.fetch_add(p0.elapsed().as_millis() as u64, Ordering::SeqCst);
+                paused.lock().unwrap_or_else(|e| e.into_inner()).end();
                 a.set_phase(id, saved);
             })
         });
-        // Le travail tourne à part : comme sous Node, le garde-fou fait
-        // échouer l'analyse et libère la file, sans arrêter le travail.
-        let work = runner(job, progress, AnalysisHooks { gate });
+        // Le travail tourne à part : au délai dépassé, le garde-fou fait
+        // échouer l'analyse et libère la file, lève le signal d'arrêt et,
+        // faute d'arrêt en 15 s, interrompt le travail.
+        let work = runner(
+            job,
+            progress,
+            AnalysisHooks {
+                gate,
+                signal: signal.clone(),
+            },
+        );
         let this = self.clone();
         tokio::spawn(async move {
             let mut handle = tokio::spawn(work);
@@ -1122,8 +1161,8 @@ impl Analysis {
                     tokio::time::interval_at(tokio::time::Instant::now() + period, period);
                 loop {
                     tick.tick().await;
-                    let elapsed =
-                        t0.elapsed().as_millis() as f64 - paused_ms.load(Ordering::SeqCst) as f64;
+                    let paused = pauses.lock().unwrap_or_else(|e| e.into_inner()).total();
+                    let elapsed = t0.elapsed().saturating_sub(paused).as_millis() as f64;
                     if elapsed > analysis_timeout_ms() {
                         return format!(
                             "délai dépassé ({} min)",
@@ -1139,6 +1178,22 @@ impl Analysis {
                 r = &mut handle => r.unwrap_or_else(|e| Err(e.to_string())),
                 e = watchdog => Err(e),
             };
+            if !handle.is_finished() {
+                // Travail abandonné : signal d'arrêt, puis interruption à part
+                // (la file n'attend pas).
+                signal.abort();
+                tokio::spawn(async move {
+                    if tokio::time::timeout(Duration::from_secs(15), &mut handle)
+                        .await
+                        .is_err()
+                    {
+                        handle.abort();
+                        eprintln!(
+                            "[analyse] match {match_id} : le travail abandonné ne s'est pas arrêté en 15 s"
+                        );
+                    }
+                });
+            }
             let res = res.unwrap_or_else(|e| {
                 AnalysisOutcome::failed(
                     Some(AnalysisFailureKind::Erreur),

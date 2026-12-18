@@ -1280,3 +1280,84 @@ async fn analyse_de_fond_en_pause_pendant_une_lecture() {
         r#"{"running":[],"queued":[]}"#
     );
 }
+
+// ------------------------------------------------------------------ chien de garde (B7)
+
+/// Une analyse de fond en pause depuis 100 min (délai : 90 min) n'est pas
+/// déclarée en dépassement : la pause EN COURS est déduite.
+#[tokio::test(start_paused = true)]
+async fn pause_en_cours_deduite_du_delai() {
+    let _l = LOCK.lock().await;
+    let t = setup_with(deps_unused());
+    insert(&t.db, 1, Some(""), 24, None);
+    t.svc.set_runner(Some(Arc::new(|_job, _progress, hooks| {
+        Box::pin(async move {
+            (hooks.gate)().await;
+            Ok(AnalysisOutcome::ok(2.0, "ok"))
+        })
+    })));
+    let r = t.svc.enqueue(
+        1,
+        EnqueueOptions {
+            background: true,
+            ..Default::default()
+        },
+    );
+    assert!(r.started);
+    // Quelqu'un se met à regarder avant la première image : pause.
+    t.viewers.touch_at(4, Some(10.0), t.clock.now());
+    tokio::time::sleep(Duration::from_secs(100 * 60)).await;
+    t.viewers.touch_at(4, Some(10.0), t.clock.now());
+    assert!(
+        matches!(t.svc.status(1), AnalysisStatus::Running(_)),
+        "{:?}",
+        t.svc.status(1)
+    );
+    t.viewers.clear();
+    tokio::time::timeout(Duration::from_secs(60), t.svc.idle())
+        .await
+        .unwrap();
+    assert!(t.svc.record(1).unwrap().ok);
+}
+
+/// Délai dépassé : le travail abandonné reçoit le signal d'arrêt, puis est
+/// interrompu s'il ne s'arrête pas de lui-même.
+#[tokio::test(start_paused = true)]
+async fn delai_depasse_arrete_le_travail() {
+    let _l = LOCK.lock().await;
+    let t = setup_with(deps_unused());
+    insert(&t.db, 1, Some(""), 24, None);
+    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signal: Arc<Mutex<Option<basketland_server::media::abort::AbortSignal>>> = Arc::default();
+    let (d, s) = (dropped.clone(), signal.clone());
+    t.svc
+        .set_runner(Some(Arc::new(move |_job, _progress, hooks| {
+            *s.lock().unwrap() = Some(hooks.signal.clone());
+            let guard = Dropped(d.clone());
+            Box::pin(async move {
+                let _guard = guard;
+                // Travail sourd au signal : ne finit jamais.
+                std::future::pending::<()>().await;
+                Ok(AnalysisOutcome::ok(0.0, "jamais"))
+            })
+        })));
+    t.svc.enqueue(1, Default::default());
+    tokio::time::sleep(Duration::from_secs(91 * 60)).await;
+    let sig = signal.lock().unwrap().clone().expect("travail lancé");
+    assert!(sig.is_aborted(), "signal d'arrêt non levé");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(
+        dropped.load(std::sync::atomic::Ordering::SeqCst),
+        "travail non interrompu"
+    );
+    match t.svc.status(1) {
+        AnalysisStatus::Failed(r) => assert!(r.contains("délai dépassé (90 min)"), "{r}"),
+        s => panic!("{s:?}"),
+    }
+}
