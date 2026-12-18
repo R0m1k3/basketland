@@ -220,16 +220,38 @@ fn is_nba(text: &str) -> bool {
 /// Lit le guide XMLTV (texte brut) : programmes NBA des chaînes beIN SPORTS
 /// et période couverte par ces chaînes.
 pub fn parse_guide<R: Read>(r: R) -> std::io::Result<Guide> {
+    parse_guide_limited(r, MAX_GUIDE_BYTES)
+}
+
+/// Taille maximale du guide téléchargé (octets, compressé ou non).
+pub const MAX_GUIDE_DOWNLOAD: usize = 100 << 20;
+/// Taille maximale du guide décompressé : au-delà, c'est une erreur (bombe gzip, mauvais fichier).
+pub const MAX_GUIDE_BYTES: u64 = 600 << 20;
+
+/// Comme [`parse_guide`], avec une limite sur les octets lus. Le texte est lu en
+/// OCTETS puis converti sans échec (un caractère mal encodé dans un titre ne doit
+/// pas faire échouer tout le guide).
+pub fn parse_guide_limited<R: Read>(r: R, max: u64) -> std::io::Result<Guide> {
     let mut g = Guide::default();
-    let mut reader = BufReader::new(r);
-    let mut line = String::new();
+    let mut reader = BufReader::new(r.take(max.saturating_add(1)));
+    let mut bytes = Vec::new();
+    let mut read = 0u64;
     let mut block = String::new();
     let mut inside = false;
     loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        bytes.clear();
+        let n = reader.read_until(b'\n', &mut bytes)?;
+        if n == 0 {
             break;
         }
+        read += n as u64;
+        if read > max {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("guide trop gros (plus de {max} octets)"),
+            ));
+        }
+        let line = String::from_utf8_lossy(&bytes);
         let mut rest: &str = &line;
         loop {
             if !inside {
@@ -603,6 +625,18 @@ async fn sync_euro(db: &Db, guide: Arc<Guide>) -> Result<String, String> {
     .await
 }
 
+/// Corps de la réponse lu par morceaux ; erreur au-delà de `max` octets.
+async fn read_capped(mut res: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while let Some(c) = res.chunk().await.map_err(|e| e.to_string())? {
+        if out.len() + c.len() > max {
+            return Err(format!("guide TV trop gros (plus de {max} octets)"));
+        }
+        out.extend_from_slice(&c);
+    }
+    Ok(out)
+}
+
 /// Client du guide : fichier de plusieurs Mo, délai plus long que l'API.
 fn client() -> &'static reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
@@ -632,7 +666,7 @@ pub async fn sync_tv_fr(db: &Db) -> JobResult {
         if !res.status().is_success() {
             return Err(format!("HTTP {} pour {url}", res.status().as_u16()));
         }
-        let bytes = res.bytes().await.map_err(|e| e.to_string())?;
+        let bytes = read_capped(res, MAX_GUIDE_DOWNLOAD).await?;
         let guide = tokio::task::spawn_blocking(move || parse_guide_bytes(&bytes))
             .await
             .map_err(|e| e.to_string())?
@@ -843,6 +877,23 @@ mod tests {
             fold("Fenerbahçe Dubaï İstanbul München Žalgiris"),
             "fenerbahce dubai istanbul munchen zalgiris"
         );
+    }
+
+    #[test]
+    fn guide_octets_invalides_et_limite_de_taille() {
+        // Un octet 0xE9 (Latin-1) dans un titre ne fait plus échouer tout le guide.
+        let mut raw = GUIDE.as_bytes().to_vec();
+        let at = raw.windows(4).position(|w| w == b"Bask").unwrap();
+        raw.insert(at, 0xE9);
+        let g = parse_guide(raw.as_slice()).unwrap();
+        assert_eq!(
+            g.programmes,
+            parse_guide(GUIDE.as_bytes()).unwrap().programmes
+        );
+        // Au-delà de la limite : erreur, pas de lecture sans fin.
+        let e = parse_guide_limited(GUIDE.as_bytes(), 100).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+        assert!(parse_guide_limited(GUIDE.as_bytes(), GUIDE.len() as u64).is_ok());
     }
 
     #[test]
