@@ -39,6 +39,12 @@ RUN find /ollama/lib -mindepth 1 -maxdepth 1 \( -iname 'rocm*' -o -iname 'vulkan
 #   CUDA : bibliothèques du fournisseur CUDA d'ONNX Runtime. Environ
 #   +0,7 Go. Les poids (≈ 2,5 Go) se téléchargent au premier usage dans
 #   /data/models/whisper, jamais au build.
+FROM debian:bookworm-slim AS python
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+
 FROM python AS whisper
 RUN python3 -m venv /opt/whisper \
  && /opt/whisper/bin/pip install \
