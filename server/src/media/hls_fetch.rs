@@ -27,7 +27,7 @@ pub struct Segment {
 }
 
 /// Segments d'une playlist média (`#EXTINF` puis l'URI, relative à `base`).
-/// Chiffrement, `#EXT-X-BYTERANGE` ou `#EXT-X-MAP` : refusé (l'appelant
+/// Chiffrement, `#EXT-X-BYTERANGE`, `#EXT-X-MAP` ou `#EXT-X-DISCONTINUITY` : refusé (l'appelant
 /// retombe sur ffmpeg, qui sait les lire).
 pub fn parse_media_playlist(text: &str, base: &str) -> Result<Vec<Segment>, String> {
     if !text.trim_start().starts_with("#EXTM3U") {
@@ -46,6 +46,11 @@ pub fn parse_media_playlist(text: &str, base: &str) -> Result<Vec<Segment>, Stri
                     .filter(|d| d.is_finite() && *d >= 0.0)
                     .ok_or_else(|| format!("durée de segment invalide : {d}"))?,
             );
+        } else if l.starts_with("#EXT-X-DISCONTINUITY") {
+            // Horodatages qui repartent : les segments recollés donneraient un
+            // décalage au `-ss` exact (sous-titres décalés). ffmpeg lit la playlist
+            // lui-même et sait enchaîner les discontinuités : l'appelant retombe dessus.
+            return Err("playlist avec discontinuité (#EXT-X-DISCONTINUITY)".into());
         } else if l.starts_with("#EXT-X-STREAM-INF") {
             return Err("playlist maîtresse, pas une playlist média".into());
         } else if l.starts_with("#EXT-X-BYTERANGE")
@@ -368,6 +373,13 @@ mod tests {
 
     const PL: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n\
         #EXTINF:4.000,\nLOW00000.ts\n#EXTINF:4.0,\nLOW00001.ts\n#EXTINF:2.5,\nLOW00002.ts\n#EXT-X-ENDLIST\n";
+
+    #[test]
+    fn discontinuite_refusee_pour_que_ffmpeg_la_lise() {
+        let pl = PL.replace("#EXTINF:2.5", "#EXT-X-DISCONTINUITY\n#EXTINF:2.5");
+        let e = parse_media_playlist(&pl, "https://h.example/v/x/index.m3u8").unwrap_err();
+        assert!(e.contains("DISCONTINUITY"), "{e}");
+    }
 
     #[test]
     fn playlist_et_plage() {
