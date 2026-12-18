@@ -539,15 +539,16 @@ pub struct ReplayRecheckWindow {
     pub recheck_before: String,
 }
 
-/// `finalMatchesNeedingVideo` : matchs terminés sans replay (ou en MP4 seul)
-/// dont la dernière vérification est assez ancienne, les plus récents d'abord.
+/// `finalMatchesNeedingVideo` : matchs terminés sans replay (ou en MP4 seul,
+/// ou retenu en repli « provisoire ») dont la dernière vérification est
+/// assez ancienne, les plus récents d'abord.
 pub fn final_matches_needing_video(
     c: &Connection,
     w: &ReplayRecheckWindow,
     limit: i64,
 ) -> rusqlite::Result<Vec<MatchRow>> {
     let mut st = c.prepare(
-        "SELECT * FROM matches WHERE status = 'final' AND (video_available = 0 OR video_kind = 'mp4') AND date_utc >= :since
+        "SELECT * FROM matches WHERE status = 'final' AND (video_available = 0 OR video_kind = 'mp4' OR video_provisional = 1) AND date_utc >= :since
        AND (video_checked_at IS NULL OR video_checked_at < :recheck
             OR (video_available = 0 AND date_utc >= :recentSince AND video_checked_at < :recentRecheck))
      ORDER BY date_utc DESC LIMIT :limit",
@@ -566,31 +567,71 @@ pub fn final_matches_needing_video(
 }
 
 /// Replay à enregistrer (`setVideo`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct VideoUpdate {
     pub slug: Option<String>,
     pub ok_id: Option<String>,
     pub duration: Option<f64>,
     pub available: bool,
     pub kind: Option<&'static str>,
+    /// Candidat de repli (iframe secondaire) : réexaminé par le job vidéo.
+    pub provisional: bool,
 }
 
 /// `setVideo` : pas de type sans replay lisible (`hls` par défaut sinon).
+/// Passage à une autre vidéo : les données liées à l'ancienne sont effacées
+/// ([`purge_video_links`]). Une vidéo retenue en repli par un AUTRE match
+/// lui est reprise s'il s'agit ici d'un candidat sûr.
 pub fn set_video(c: &Connection, match_id: i64, v: &VideoUpdate) -> rusqlite::Result<()> {
-    c.execute(
-        "UPDATE matches SET slug = :slug, video_ok_id = :okId, video_duration = :duration, video_available = :available,
-       video_kind = :kind, video_checked_at = :now, updated_at = :now WHERE id = :id",
-        named_params! {
-            ":id": match_id,
-            ":slug": v.slug,
-            ":okId": v.ok_id,
-            ":duration": opt_num(v.duration),
-            ":available": num(if v.available { 1.0 } else { 0.0 }),
-            ":kind": if v.available { Some(v.kind.unwrap_or("hls")) } else { None },
-            ":now": now_iso(),
-        },
-    )
-    .map(|_| ())
+    tx(c, || {
+        let prev: Option<String> = c
+            .query_row(
+                "SELECT video_ok_id FROM matches WHERE id = ?1",
+                [match_id],
+                |r| r.get(0),
+            )
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
+        let new = v.ok_id.as_deref().filter(|s| !s.is_empty());
+        // Autre vidéo (pas un simple retrait : voir `dissociate_video`).
+        if let (Some(p), Some(n)) = (prev.as_deref().filter(|p| !p.is_empty()), new) {
+            if p != n {
+                purge_video_links(c, match_id)?;
+            }
+        }
+        if let (Some(ok), false) = (new, v.provisional) {
+            let holders: Vec<i64> = {
+                let mut st = c.prepare(
+                    "SELECT id FROM matches WHERE video_ok_id = ?1 AND id <> ?2 AND video_provisional = 1",
+                )?;
+                let rows = st.query_map(params![ok, match_id], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for other in holders {
+                eprintln!(
+                    "[replay] ok.ru/{ok} repris au match {other} (repli) pour le match {match_id}"
+                );
+                dissociate_video(c, other, false)?;
+            }
+        }
+        c.execute(
+            "UPDATE matches SET slug = :slug, video_ok_id = :okId, video_duration = :duration, video_available = :available,
+           video_kind = :kind, video_provisional = :provisional, video_checked_at = :now, updated_at = :now WHERE id = :id",
+            named_params! {
+                ":id": match_id,
+                ":slug": v.slug,
+                ":okId": v.ok_id,
+                ":duration": opt_num(v.duration),
+                ":available": num(if v.available { 1.0 } else { 0.0 }),
+                ":kind": if v.available { Some(v.kind.unwrap_or("hls")) } else { None },
+                ":provisional": i64::from(v.provisional),
+                ":now": now_iso(),
+            },
+        )
+        .map(|_| ())
+    })
 }
 
 /// `markVideoChecked`.
@@ -600,4 +641,134 @@ pub fn mark_video_checked(c: &Connection, match_id: i64) -> rusqlite::Result<()>
         params![now_iso(), match_id],
     )
     .map(|_| ())
+}
+
+/// Efface ce qui dépend de la vidéo d'un match (changement ou retrait
+/// d'`ok_id`) : ancres (manuelles, OCR, audio), réglages de calage, profil
+/// audio, pistes de traduction (sous-titres, tronçons).
+pub fn purge_video_links(c: &Connection, match_id: i64) -> rusqlite::Result<()> {
+    tx(c, || {
+        for sql in [
+            "DELETE FROM sync_anchors WHERE match_id = ?1",
+            "DELETE FROM sync_settings WHERE match_id = ?1",
+            "DELETE FROM audio_profiles WHERE match_id = ?1",
+            "DELETE FROM commentary_cues WHERE match_id = ?1",
+            "DELETE FROM commentary_chunks WHERE match_id = ?1",
+            "DELETE FROM commentary_tracks WHERE match_id = ?1",
+        ] {
+            c.execute(sql, [match_id])?;
+        }
+        Ok(())
+    })
+}
+
+/// Clé `kv_cache` des vidéos refusées pour un match (dissociées par un
+/// administrateur ou supprimées d'ok.ru) : liste JSON d'identifiants.
+pub fn rejected_key(match_id: i64) -> String {
+    format!("replay-rejected:{match_id}")
+}
+
+/// Vidéos refusées pour ce match (jamais reprises par la recherche).
+pub fn rejected_ok_ids(c: &Connection, match_id: i64) -> rusqlite::Result<Vec<String>> {
+    let v: Option<String> = c
+        .query_row(
+            "SELECT value FROM kv_cache WHERE key = ?1",
+            [rejected_key(match_id)],
+            |r| r.get(0),
+        )
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })?;
+    Ok(v.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default())
+}
+
+/// Retire le replay d'un match et le remet en recherche : vidéo, type,
+/// durée et date de vérification effacés, données liées purgées.
+/// `reject` : la vidéo retirée ne sera plus jamais proposée pour ce match.
+/// Rend l'identifiant retiré.
+pub fn dissociate_video(
+    c: &Connection,
+    match_id: i64,
+    reject: bool,
+) -> rusqlite::Result<Option<String>> {
+    tx(c, || {
+        let prev: Option<String> = c
+            .query_row(
+                "SELECT video_ok_id FROM matches WHERE id = ?1",
+                [match_id],
+                |r| r.get(0),
+            )
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
+        let prev = prev.filter(|s| !s.is_empty());
+        if let (Some(ok), true) = (&prev, reject) {
+            let mut list = rejected_ok_ids(c, match_id)?;
+            if !list.contains(ok) {
+                list.push(ok.clone());
+            }
+            c.execute(
+                "INSERT OR REPLACE INTO kv_cache (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                params![
+                    rejected_key(match_id),
+                    Value::from(list).to_string(),
+                    now_iso()
+                ],
+            )?;
+        }
+        purge_video_links(c, match_id)?;
+        c.execute(
+            "UPDATE matches SET slug = NULL, video_ok_id = NULL, video_duration = NULL, video_available = 0,
+               video_kind = NULL, video_provisional = 0, video_checked_at = NULL, updated_at = ?1 WHERE id = ?2",
+            params![now_iso(), match_id],
+        )?;
+        Ok(prev)
+    })
+}
+
+/// Vidéos déjà associées aux AUTRES matchs : `(sûres, en repli)`. Une vidéo
+/// sûre n'est jamais proposée à un autre match ; une vidéo en repli ne l'est
+/// qu'à un candidat sûr (qui la reprend).
+pub fn taken_ok_ids(c: &Connection, match_id: i64) -> rusqlite::Result<(Vec<String>, Vec<String>)> {
+    let mut st = c.prepare(
+        "SELECT video_ok_id, video_provisional FROM matches WHERE id <> ?1 AND video_ok_id IS NOT NULL AND video_ok_id <> ''",
+    )?;
+    let rows = st.query_map([match_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+        ))
+    })?;
+    let (mut firm, mut provisional) = (Vec::new(), Vec::new());
+    for row in rows {
+        let (id, p) = row?;
+        if p == 0 {
+            firm.push(id);
+        } else {
+            provisional.push(id);
+        }
+    }
+    Ok((firm, provisional))
+}
+
+/// Coups d'envoi (UTC) des AUTRES matchs entre les deux mêmes équipes, à
+/// 3 jours au plus (`date_utc` ISO comparées en texte, marge d'un jour).
+pub fn same_pair_dates(c: &Connection, m: &MatchRow) -> rusqlite::Result<Vec<String>> {
+    let Some(d) = crate::time::parse_instant(&m.date_utc) else {
+        return Ok(Vec::new());
+    };
+    let from = crate::time::iso_utc(d - chrono::Duration::days(4));
+    let to = crate::time::iso_utc(d + chrono::Duration::days(4));
+    let mut st = c.prepare(
+        "SELECT date_utc FROM matches WHERE id <> ?1 AND league = ?2 AND date_utc >= ?3 AND date_utc <= ?4
+           AND ((home_abbr = ?5 AND away_abbr = ?6) OR (home_abbr = ?6 AND away_abbr = ?5))",
+    )?;
+    let rows = st.query_map(
+        params![m.id, m.league, from, to, m.home_abbr, m.away_abbr],
+        |r| r.get(0),
+    )?;
+    rows.collect()
 }

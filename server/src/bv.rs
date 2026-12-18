@@ -210,6 +210,18 @@ pub fn parse_listing(html: &str) -> Result<(Vec<ListingEntry>, f64), String> {
     Ok((entries.into_values().collect(), max_page))
 }
 
+/// Garde-fou du scraping : une page de liste sans aucune entrée veut dire
+/// que le HTML du site a changé (ou une page d'erreur) — une erreur visible
+/// dans le journal, pas « pas de replay ».
+fn empty_listing_guard(entries: &[ListingEntry], url: &str) -> Result<(), String> {
+    if entries.is_empty() {
+        let e = format!("page de liste sans aucun replay ({url}) : HTML du site modifié ?");
+        eprintln!("[bv] {e}");
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// `teamSlug` : nom d'équipe ESPN → slug du site ('LA Clippers' → 'la-clippers').
 pub fn team_slug(name: &str) -> String {
     let nfd: String = name
@@ -262,15 +274,26 @@ fn day_diff(a: &str, b: &str) -> f64 {
 }
 
 /// Match cherché (`MatchLike & { season }`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReplayMatch {
     pub home_name: String,
     pub away_name: String,
     pub date_utc: String,
     pub season: f64,
+    /// Coups d'envoi (UTC) des autres matchs entre ces deux équipes à ±3 jours :
+    /// s'il y en a, seule une entrée du même jour US est acceptée.
+    pub other_dates_utc: Vec<String>,
+    /// Vidéos jamais proposées (associées à un autre match, ou refusées).
+    pub excluded_ok_ids: Vec<String>,
+    /// Vidéos retenues en repli par un autre match : refusées aux seuls
+    /// candidats de repli (un candidat sûr les reprend).
+    pub provisional_ok_ids: Vec<String>,
 }
 
-/// `matchListingEntry` : entrée correspondant à un match (équipes + date ± 1 j).
+/// `matchListingEntry` : entrée correspondant à un match. Une entrée sans
+/// date est ignorée. Même jour US, sinon J±1 seulement s'il n'existe aucun
+/// autre match entre ces deux équipes à ±3 jours (sinon l'entrée de l'un
+/// serait prise pour l'autre).
 pub fn match_listing_entry(
     entries: &[ListingEntry],
     m: &ReplayMatch,
@@ -278,12 +301,21 @@ pub fn match_listing_entry(
     let home = team_slug(&m.home_name);
     let away = team_slug(&m.away_name);
     let date = us_date_key(&m.date_utc)?;
+    let neighbours = m
+        .other_dates_utc
+        .iter()
+        .filter_map(|d| us_date_key(d).ok())
+        .any(|d| day_diff(&d, &date) <= 3.0);
+    let tolerance = if neighbours { 0.0 } else { 1.0 };
     let mut candidates: Vec<&ListingEntry> = entries
         .iter()
         .filter(|e| {
             let teams_ok = (e.home_slug == home && e.away_slug == away)
                 || (e.home_slug == away && e.away_slug == home);
-            teams_ok && e.date.as_deref().is_none_or(|d| day_diff(d, &date) <= 1.0)
+            teams_ok
+                && e.date
+                    .as_deref()
+                    .is_some_and(|d| day_diff(d, &date) <= tolerance)
         })
         .collect();
     let key = |e: &ListingEntry| e.date.as_deref().map_or(2.0, |d| day_diff(d, &date));
@@ -323,6 +355,9 @@ pub struct ReplayLookup {
     /// Flux lisible retenu : HLS (traitement ok.ru terminé) ou MP4 progressif seul.
     pub kind: Option<&'static str>,
     pub reason: Option<String>,
+    /// Candidat de repli (iframe secondaire d'une page, peut-être un autre
+    /// match) : enregistré comme provisoire et réexaminé.
+    pub provisional: bool,
 }
 
 impl ReplayLookup {
@@ -337,6 +372,9 @@ impl ReplayLookup {
         if let Some(r) = &self.reason {
             v["reason"] = Value::from(r.as_str());
         }
+        if self.provisional {
+            v["provisional"] = Value::from(true);
+        }
         v
     }
 
@@ -348,6 +386,7 @@ impl ReplayLookup {
             available: false,
             kind: None,
             reason: Some(reason.into()),
+            provisional: false,
         }
     }
 }
@@ -467,7 +506,9 @@ impl Bv {
             }
             // 1re page seule : les entrées déjà connues (repoussées en page 2
             // par les nouvelles) restent en cache ; `at` n'est pas rafraîchi.
-            let (fresh, _) = parse_listing(&self.fetch(&season_page_url(season, 1.0)).await?)?;
+            let url = season_page_url(season, 1.0);
+            let (fresh, _) = parse_listing(&self.fetch(&url).await?)?;
+            empty_listing_guard(&fresh, &url)?;
             let mut merged: IndexMap<String, ListingEntry> =
                 fresh.into_iter().map(|e| (e.slug.clone(), e)).collect();
             for e in c.entries.iter() {
@@ -493,8 +534,10 @@ impl Bv {
         let mut oldest_covered = String::new();
         let mut page = 1.0f64;
         while page <= crate::js::min(max_page, max_pages) {
-            let html = self.fetch(&season_page_url(season, page)).await?;
+            let url = season_page_url(season, page);
+            let html = self.fetch(&url).await?;
             let (entries, mp) = parse_listing(&html)?;
+            empty_listing_guard(&entries, &url)?;
             max_page = crate::js::max(max_page, mp);
             let dates: Vec<String> = entries.iter().filter_map(|e| e.date.clone()).collect();
             for e in entries {
@@ -562,13 +605,24 @@ impl Bv {
             return Ok(ReplayLookup::missing(None, "replay non listé"));
         };
         // Premier candidat rencontré : rapporté (okId, durée, raison) si aucun n'est lisible.
-        let mut first: Option<(String, Option<f64>, String)> = None;
+        let mut first: Option<(String, Option<f64>, String, bool)> = None;
         let mut cands = Candidates::new(entry.url.clone());
-        while let Some(ok_id) = cands.next(self).await? {
+        while let Some((ok_id, provisional)) = cands.next(self).await? {
+            // Vidéo d'un autre match (ou refusée) : jamais reprise.
+            if m.excluded_ok_ids.contains(&ok_id)
+                || (provisional && m.provisional_ok_ids.contains(&ok_id))
+            {
+                continue;
+            }
             let embed = match self.0.video.fetch_ok_embed(&ok_id).await {
                 Ok(e) => e,
                 Err(e) => {
-                    first.get_or_insert((ok_id, None, format!("embed ok.ru illisible ({e})")));
+                    first.get_or_insert((
+                        ok_id,
+                        None,
+                        format!("embed ok.ru illisible ({e})"),
+                        provisional,
+                    ));
                     continue;
                 }
             };
@@ -582,6 +636,7 @@ impl Bv {
                     available: true,
                     kind,
                     reason: None,
+                    provisional,
                 });
             }
             let teaser = duration.is_some_and(|d| d != 0.0 && !d.is_nan() && d < FULL_GAME_MIN_SEC);
@@ -593,17 +648,19 @@ impl Bv {
                 } else {
                     "flux indisponible".into()
                 },
+                provisional,
             ));
         }
         Ok(match first {
             None => ReplayLookup::missing(Some(entry.slug), "iframe ok.ru introuvable"),
-            Some((ok_id, duration, reason)) => ReplayLookup {
+            Some((ok_id, duration, reason, provisional)) => ReplayLookup {
                 slug: Some(entry.slug),
                 ok_id: Some(ok_id),
                 duration,
                 available: false,
                 kind: None,
                 reason: Some(reason),
+                provisional,
             },
         })
     }
@@ -612,7 +669,8 @@ impl Bv {
 /// `replayCandidates` : identifiants ok.ru candidats d'une page de match, du
 /// plus sûr au moins sûr — le PREMIER iframe de chaque serveur (Server #1,
 /// #2, …), puis les iframes suivants de ces pages et ceux de la page de
-/// match (sur une page cible partagée, ils peuvent être un autre match).
+/// match (sur une page cible partagée, ils peuvent être un autre match :
+/// ces derniers sont rendus « de repli », `true`).
 ///
 /// Paresseux comme le générateur de Node : une page cible n'est téléchargée
 /// (au rythme du limiteur) que si les candidats précédents ont échoué.
@@ -639,7 +697,7 @@ impl Candidates {
         }
     }
 
-    async fn next(&mut self, bv: &Bv) -> Result<Option<String>, String> {
+    async fn next(&mut self, bv: &Bv) -> Result<Option<(String, bool)>, String> {
         if !self.started {
             self.started = true;
             let page = bv.fetch(&self.entry_url).await?;
@@ -649,7 +707,7 @@ impl Candidates {
             if self.servers.is_empty() {
                 if let Some(id) = self.direct.first().cloned() {
                     self.seen.insert(id.clone());
-                    return Ok(Some(id));
+                    return Ok(Some((id, false)));
                 }
             }
         }
@@ -672,7 +730,7 @@ impl Candidates {
             self.later.extend(ids);
             if let Some(id) = first {
                 self.seen.insert(id.clone());
-                return Ok(Some(id));
+                return Ok(Some((id, false)));
             }
         }
         let tail = self.tail.get_or_insert_with(|| {
@@ -684,7 +742,7 @@ impl Candidates {
         });
         while let Some(id) = tail.pop_front() {
             if self.seen.insert(id.clone()) {
-                return Ok(Some(id));
+                return Ok(Some((id, true)));
             }
         }
         Ok(None)

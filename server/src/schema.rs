@@ -249,6 +249,24 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     if !cols.iter().any(|n| n == "tv_fr") {
         c.execute_batch("ALTER TABLE matches ADD COLUMN tv_fr TEXT DEFAULT ''")?;
     }
+    // Replay retenu en repli (iframe secondaire, peut-être un autre match) :
+    // réexaminé par le job vidéo, jamais figé.
+    if !cols.iter().any(|n| n == "video_provisional") {
+        c.execute_batch(
+            "ALTER TABLE matches ADD COLUMN video_provisional INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    // Stats ESPN : essais faits et prochain essai permis (délai croissant).
+    if !cols.iter().any(|n| n == "stats_attempts") {
+        c.execute_batch(
+            "ALTER TABLE matches ADD COLUMN stats_attempts INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    if !cols.iter().any(|n| n == "stats_next_at") {
+        c.execute_batch("ALTER TABLE matches ADD COLUMN stats_next_at TEXT")?;
+    }
+    // Une vidéo ok.ru = un seul match : doublons existants réglés, puis index unique.
+    unique_video_ok_id(c);
     let track = columns(c, "commentary_tracks")?;
     // Piste complète (1) ou publication partielle (0) ; les pistes
     // antérieures, écrites d'un bloc, sont complètes.
@@ -287,6 +305,56 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     }
     // Doublage français retiré : ses tables (pistes et tronçons doublés) disparaissent.
     c.execute_batch("DROP TABLE IF EXISTS dub_chunks; DROP TABLE IF EXISTS dub_tracks;")
+}
+
+/// Index unique partiel : une vidéo ok.ru n'est associée qu'à un seul match.
+pub const VIDEO_OK_ID_INDEX: &str = "CREATE UNIQUE INDEX idx_matches_video_ok_id ON matches(video_ok_id) WHERE video_ok_id IS NOT NULL AND video_ok_id <> ''";
+
+/// Règle les doublons de `video_ok_id` puis crée l'index unique, dans une
+/// transaction. Pour chaque vidéo associée à plusieurs matchs, le match
+/// gardé est le plus fiable : ancres manuelles ou OCR posées dessus, sinon le
+/// plus ancien (coup d'envoi, puis id). Les autres repassent en recherche
+/// (replay et données liées effacés, voir [`crate::ingest_db::dissociate_video`]).
+///
+/// Ne fait jamais échouer le démarrage : une erreur est journalisée et la
+/// base reste utilisable sans l'index (nouvel essai au démarrage suivant).
+/// Rend le nombre de matchs remis en recherche.
+pub fn unique_video_ok_id(c: &Connection) -> usize {
+    let run = || -> rusqlite::Result<usize> {
+        let exists: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_matches_video_ok_id')",
+            [],
+            |r| r.get(0),
+        )?;
+        if exists {
+            return Ok(0);
+        }
+        let t = c.unchecked_transaction()?;
+        let losers: Vec<(i64, String)> = {
+            let mut st = c.prepare(
+                "SELECT id, video_ok_id FROM (
+                   SELECT m.id, m.video_ok_id, ROW_NUMBER() OVER (
+                     PARTITION BY m.video_ok_id
+                     ORDER BY EXISTS(SELECT 1 FROM sync_anchors a WHERE a.match_id = m.id AND a.method IN ('manual', 'ocr')) DESC,
+                              m.date_utc, m.id) AS rang
+                   FROM matches m WHERE m.video_ok_id IS NOT NULL AND m.video_ok_id <> '')
+                 WHERE rang > 1 ORDER BY id",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, ok_id) in &losers {
+            eprintln!("[schema] replay ok.ru/{ok_id} associé à plusieurs matchs : match {id} remis en recherche");
+            crate::ingest_db::dissociate_video(c, *id, false)?;
+        }
+        c.execute_batch(VIDEO_OK_ID_INDEX)?;
+        t.commit()?;
+        Ok(losers.len())
+    };
+    run().unwrap_or_else(|e| {
+        eprintln!("[schema] index unique des replays non créé : {e}");
+        0
+    })
 }
 
 /// Crée la base au besoin et applique schéma et migrations (`openDatabase`).

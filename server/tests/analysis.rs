@@ -254,6 +254,7 @@ fn insert(db: &Db, id: i64, ok_id: Option<&str>, hours_ago: i64, duration: Optio
                     duration: Some(duration.unwrap_or(7480.0)),
                     available: true,
                     kind: None,
+                    provisional: false,
                 },
             )?;
         }

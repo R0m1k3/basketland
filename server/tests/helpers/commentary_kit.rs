@@ -113,6 +113,8 @@ pub fn fresh_db(dir: &Path) -> Db {
     for sql in fixture()["schema"].as_array().unwrap() {
         c.execute_batch(sql.as_str().unwrap()).unwrap();
     }
+    // Colonnes ajoutées depuis Node (replay de repli, essais des stats…).
+    basketland_server::schema::migrate(&c).unwrap();
     Db::new(path)
 }
 
@@ -154,6 +156,7 @@ pub fn insert_match(db: &Db, id: i64, duration: Option<f64>) {
                 duration,
                 available: true,
                 kind: None,
+                provisional: false,
             },
         )
     })
