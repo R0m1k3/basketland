@@ -71,18 +71,33 @@ pub fn embedded_whisper_available() -> bool {
 }
 
 /// Modèles des moteurs retirés (doublage : Qwen3-TTS, Fish S2 Pro, empreintes
-/// et genre des voix ; transcription : NVIDIA Parakeet) restés dans
+/// et genre des voix ; transcription : l'ancien NVIDIA Parakeet v2) restés dans
 /// `models` (`/data/models`) : effacés, avec le cache de téléchargement
 /// Hugging Face (`hf/xet`, refait au besoin). Les modèles de Whisper
-/// (`whisper/`) et d'Ollama (`ollama/`) ne sont pas touchés. Rend les
+/// et de Parakeet v3 (moteur actuel, `whisper/istupakov--parakeet-tdt-0.6b-v3-onnx`)
+/// et d'Ollama (`ollama/`) ne sont pas touchés. Rend les
 /// dossiers effacés et la place libérée (octets).
+///
+/// Traduction : les manifestes Ollama de Hunyuan-MT 7B (2025, retiré du menu
+/// au profit de Hy-MT3) sont effacés, sauf si `TRANSLATE_MODEL` le demande
+/// encore ; Ollama efface ensuite à son démarrage les poids (blobs) que plus
+/// aucun manifeste ne cite.
 pub fn purge_retired_models(models: &Path) -> (Vec<PathBuf>, u64) {
+    let keep_hunyuan =
+        std::env::var("TRANSLATE_MODEL").is_ok_and(|m| m.to_lowercase().contains("hunyuan-mt"));
+    purge_retired_models_with(models, keep_hunyuan)
+}
+
+fn purge_retired_models_with(models: &Path, keep_hunyuan: bool) -> (Vec<PathBuf>, u64) {
     let hf = models.join("hf");
     let mut targets = vec![
         models.join("omni-home"),
         hf.join("speechbrain"),
         hf.join("xet"),
     ];
+    if !keep_hunyuan {
+        targets.push(models.join("ollama/manifests/hf.co/mradermacher/Hunyuan-MT-7B-GGUF"));
+    }
     if let Ok(rd) = std::fs::read_dir(hf.join("hub")) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_lowercase();
@@ -91,11 +106,11 @@ pub fn purge_retired_models(models: &Path) -> (Vec<PathBuf>, u64) {
                 "models--qwen--qwen3-tts",
                 "models--jaesunghuh--",
                 "models--speechbrain--",
-                "models--istupakov--",
+                "models--istupakov--parakeet-tdt-0.6b-v2",
+                "models--nvidia--parakeet",
             ]
             .iter()
-            .any(|p| name.starts_with(p))
-                || (name.starts_with("models--") && name.contains("parakeet"));
+            .any(|p| name.starts_with(p));
             if retired {
                 targets.push(e.path());
             }
@@ -195,7 +210,16 @@ pub fn whisper_library_path(python: &str) -> String {
     libs.sort();
     let mut out = Vec::new();
     for py in libs {
-        for pkg in ["cublas", "cudnn", "cuda_nvrtc", "cuda_runtime"] {
+        // cuFFT et cuRAND : ONNX Runtime (Parakeet) en plus de CTranslate2.
+        for pkg in [
+            "cublas",
+            "cudnn",
+            "cuda_nvrtc",
+            "cuda_runtime",
+            "cufft",
+            "curand",
+            "nvjitlink",
+        ] {
             let dir = venv
                 .join("lib")
                 .join(&py)
@@ -235,11 +259,30 @@ pub fn voices_enabled() -> bool {
     std::env::var("COMMENTARY_VOICES").map_or(true, |v| js::trim(&v) != "0")
 }
 
-/// Une session de transcription : un processus Python, un modèle chargé.
+/// Une session de transcription : un processus Python, un modèle chargé
+/// (Whisper, ou Parakeet pour un modèle « parakeet »).
 #[derive(Clone)]
 pub struct WhisperSession {
     worker: JsonWorker,
     closed: Arc<AtomicBool>,
+    model: String,
+}
+
+/// Dernier repli de Parakeet sur Whisper turbo (raison), pour les
+/// Paramètres ; effacé dès que Parakeet se charge de nouveau.
+static ASR_FALLBACK: Mutex<Option<String>> = Mutex::new(None);
+
+/// Pourquoi la dernière transcription a dû se replier sur Whisper turbo
+/// (Parakeet impossible à charger), `None` sinon.
+pub fn asr_fallback() -> Option<String> {
+    ASR_FALLBACK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn set_asr_fallback(v: Option<String>) {
+    *ASR_FALLBACK.lock().unwrap_or_else(|e| e.into_inner()) = v;
 }
 
 /// Échec d'une transcription embarquée. `service` : panne de Whisper (délai
@@ -387,11 +430,13 @@ impl WhisperSession {
         signal: Option<&AbortSignal>,
     ) -> Result<WhisperSession, String> {
         let p = embedded_paths();
-        let (python, worker, name) = (p.python.clone(), p.worker.clone(), "Whisper");
+        let parakeet = super::commentary_ai::is_parakeet_model(model);
+        let (python, worker) = (p.python.clone(), p.worker.clone());
+        let name = if parakeet { "Parakeet" } else { "Whisper" };
         let models = models_dir();
         std::fs::create_dir_all(&models).map_err(|e| e.to_string())?;
         let env = worker_env(&models);
-        let args = vec![
+        let mut args = vec![
             worker,
             "--model".into(),
             model.into(),
@@ -407,7 +452,12 @@ impl WhisperSession {
             "--beam-size".into(),
             whisper_beam_size().to_string(),
         ];
-        let tag = "[whisper]";
+        // Même script, moteur Parakeet (onnx-asr) ; modèle dans le cache
+        // Hugging Face (`HF_HOME`), téléchargé au premier usage.
+        if parakeet {
+            args.extend(["--engine".into(), "parakeet".into()]);
+        }
+        let tag = if parakeet { "[parakeet]" } else { "[whisper]" };
         let spec = WorkerSpec {
             program: python.clone(),
             args,
@@ -437,6 +487,7 @@ impl WhisperSession {
         let s = WhisperSession {
             worker,
             closed: Arc::new(AtomicBool::new(false)),
+            model: model.to_string(),
         };
         let timeout = timeout.unwrap_or_else(|| {
             let n = std::env::var("WHISPER_LOAD_TIMEOUT_MS")
@@ -476,7 +527,7 @@ impl WhisperSession {
                 let card = cuda_device("WHISPER_CUDA_DEVICE")
                     .map(|d| format!(", carte {d}"))
                     .unwrap_or_default();
-                println!("[commentaires] Whisper embarqué prêt ({model}, {device}{card})");
+                println!("[commentaires] {name} embarqué prêt ({model}, {device}{card})");
                 Ok(s)
             }
             Err(e) => {
@@ -484,6 +535,42 @@ impl WhisperSession {
                 Err(e)
             }
         }
+    }
+
+    /// Ouvre la transcription embarquée avec `model` ; si c'est Parakeet et
+    /// qu'il ne se charge pas (dépendance manquante, modèle introuvable,
+    /// erreur CUDA…), repli sur Whisper turbo pour ce travail, avec une ligne
+    /// au journal et la raison gardée pour les Paramètres ([`asr_fallback`]) :
+    /// le match n'y est pour rien, aucun échec ne lui est compté.
+    pub async fn open_with_fallback(
+        model: &str,
+        timeout: Option<Duration>,
+        signal: Option<&AbortSignal>,
+    ) -> Result<WhisperSession, String> {
+        let parakeet = super::commentary_ai::is_parakeet_model(model);
+        match Self::open_with(model, timeout, signal).await {
+            Ok(s) => {
+                if parakeet {
+                    set_asr_fallback(None);
+                }
+                Ok(s)
+            }
+            Err(e) if parakeet && !is_aborted(signal) => {
+                let fallback = super::commentary_ai::DEFAULT_TRANSCRIBE_MODEL;
+                let why = short(&e);
+                println!(
+                    "[commentaires] Parakeet indisponible ({why}) : repli sur Whisper turbo ({fallback}) pour ce travail"
+                );
+                set_asr_fallback(Some(why));
+                Self::open_with(fallback, timeout, signal).await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Modèle réellement chargé (Whisper turbo après un repli de Parakeet).
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     /// Transcrit un fichier (`prompt` : prompt initial ; `hotwords` : noms à
@@ -1111,22 +1198,41 @@ mod tests {
             "whisper/models--deepdml--faster-whisper-large-v3-turbo-ct2",
             "ollama/blobs",
             "hf/hub/models--Systran--faster-whisper-large-v3",
+            // Parakeet v3 : moteur de transcription actuel.
+            "hf/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx",
+            "whisper/istupakov--parakeet-tdt-0.6b-v3-onnx",
+            "ollama/manifests/registry.ollama.ai/library/translategemma",
+            // Hunyuan-MT 2025 : retiré du menu de traduction.
+            "ollama/manifests/hf.co/mradermacher/Hunyuan-MT-7B-GGUF",
         ] {
             mk(rel);
         }
-        let (removed, freed) = purge_retired_models(m);
+        // Encore demandé par TRANSLATE_MODEL : gardé.
+        let (removed, _) = purge_retired_models_with(m, true);
         assert_eq!(removed.len(), 8, "{removed:?}");
-        assert_eq!(freed, 8000);
+        assert!(m
+            .join("ollama/manifests/hf.co/mradermacher/Hunyuan-MT-7B-GGUF")
+            .exists());
+        mk("hf/xet/chunk-cache");
+        let (removed, freed) = purge_retired_models_with(m, false);
+        assert_eq!(removed.len(), 2, "{removed:?}");
+        assert_eq!(freed, 2000);
+        assert!(!m
+            .join("ollama/manifests/hf.co/mradermacher/Hunyuan-MT-7B-GGUF")
+            .exists());
         for kept in [
             "whisper/models--deepdml--faster-whisper-large-v3-turbo-ct2",
             "ollama/blobs",
             "hf/hub/models--Systran--faster-whisper-large-v3",
+            "hf/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx",
+            "whisper/istupakov--parakeet-tdt-0.6b-v3-onnx",
+            "ollama/manifests/registry.ollama.ai/library/translategemma",
         ] {
             assert!(m.join(kept).join("poids.bin").exists(), "{kept}");
         }
         assert!(!m.join("omni-home").exists() && !m.join("hf/xet").exists());
         // Rien de plus à effacer ensuite.
-        assert_eq!(purge_retired_models(m), (vec![], 0));
+        assert_eq!(purge_retired_models_with(m, false), (vec![], 0));
         assert_eq!(purge_retired_models(&m.join("absent")), (vec![], 0));
     }
 

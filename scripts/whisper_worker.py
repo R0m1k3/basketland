@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
 """
-Transcription Whisper embarquée dans le conteneur BasketLand (faster-whisper).
+Transcription embarquée dans le conteneur BasketLand : faster-whisper
+(Whisper, moteur par défaut du script) ou NVIDIA Parakeet TDT 0.6B v3
+(`--engine parakeet`, exécuté par ONNX Runtime via onnx-asr, sans NeMo ni
+PyTorch).
 
-Processus de travail piloté par Node (src/lib/localAi.ts) via stdin/stdout,
-une requête JSON par ligne :
-  → {"id": 1, "file": "/data/…/chunk-000.ogg", "language": "en", "prompt": "…"}
+Processus de travail piloté par le serveur (server/src/media/local_ai.rs)
+via stdin/stdout, une requête JSON par ligne :
+  → {"id": 1, "file": "/data/…/chunk-000.ogg", "language": "en", "prompt": "…", "hotwords": "…"}
   ← {"id": 1, "ok": true, "result": { verbose_json façon API OpenAI }}
 Avec `"voices": true`, le résultat porte aussi `voices` : l'empreinte de la
 voix de chaque prise de parole (voir `voice_turns`), pour reconnaître les
 commentateurs et donner une couleur à chacun.
-Le modèle n'est chargé qu'une fois pour tout le match ; Node arrête le
+Le modèle n'est chargé qu'une fois pour tout le match ; le serveur arrête le
 processus à la fin de la transcription, ce qui libère la mémoire du GPU pour
 la traduction.
+
+Parakeet rend le même résultat que Whisper (segments, mots horodatés,
+empreintes de voix), avec le même découpage par la détection de parole
+(Silero VAD de faster-whisper, mêmes réglages `WHISPER_VAD_*`). `prompt` et
+`hotwords` n'ont pas d'équivalent chez Parakeet (onnx-asr n'a ni amorce ni
+biais de mots) : ils sont ignorés, les noms des joueurs sont corrigés après
+coup par le serveur (correction par l'effectif).
 
 stdout ne porte QUE le protocole ; les journaux vont sur stderr.
 """
@@ -21,14 +31,24 @@ import os
 import sys
 import traceback
 
+# Canal du protocole : une copie de stdout, prise avant que stdout ne soit
+# renvoyé sur stderr (ONNX Runtime écrit certaines erreurs de fournisseur sur
+# stdout, ce qui casserait le protocole).
+_PROTO = os.fdopen(os.dup(1), "w", encoding="utf-8")
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+
+
+TAG = "[whisper]"
+
 
 def log(msg: str) -> None:
-    print(f"[whisper] {msg}", file=sys.stderr, flush=True)
+    print(f"{TAG} {msg}", file=sys.stderr, flush=True)
 
 
 def send(obj: dict) -> None:
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    _PROTO.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    _PROTO.flush()
 
 
 def load_model(name: str, device: str, compute_type: str, download_root: str):
@@ -265,14 +285,210 @@ def to_verbose(segments, info) -> dict:
     }
 
 
+# ---------------------------------------------------------------- Parakeet
+# NVIDIA Parakeet TDT 0.6B v3 : transducteur FastConformer-TDT de 0,6
+# milliard de paramètres (25 langues européennes, langue détectée seule),
+# export ONNX `istupakov/parakeet-tdt-0.6b-v3-onnx` (révision figée), nom
+# onnx-asr `nemo-parakeet-tdt-0.6b-v3`. Téléchargé au premier usage à côté des
+# modèles Whisper (`--download-root`, /data/models/whisper), jamais dans
+# l'image : dans un dossier ordinaire et non dans le cache Hugging Face, dont
+# les liens symboliques font refuser par ONNX Runtime 1.24 à 1.31 les poids
+# séparés (`encoder-model.onnx.data`) du modèle d'origine. Seuls les fichiers
+# de la précision utilisée sont téléchargés. Sur carte NVIDIA : modèle
+# d'origine (fp32, ≈ 2,5 Go) ; sur processeur : int8 (≈ 0,7 Go).
+PARAKEET_REPO = "istupakov/parakeet-tdt-0.6b-v3-onnx"
+PARAKEET_REVISION = "12905fe4f1766394867ef901b8ef4673a1f4fe2b"
+
+# Passage de parole le plus long transcrit d'un bloc (s) : le VAD coupe
+# au-delà, au silence le plus marqué.
+PARAKEET_MAX_SPEECH_S = 20.0
+
+
+def cuda_device_count() -> int:
+    """Cartes NVIDIA visibles (CTranslate2, déjà là pour Whisper) ; 0 sans pilote."""
+    try:
+        import ctranslate2
+
+        return ctranslate2.get_cuda_device_count()
+    except Exception:
+        return 0
+
+
+def parakeet_providers(device: str):
+    """Fournisseurs ONNX Runtime : carte NVIDIA si possible, sinon processeur.
+    (onnxruntime-gpu annonce le fournisseur CUDA même sans carte : le nombre
+    de cartes visibles décide.)"""
+    import onnxruntime as rt
+
+    if device in ("auto", "cuda"):
+        if cuda_device_count() > 0:
+            # cuBLAS, cuDNN, cuFFT, cuRAND et cudart viennent des paquets pip
+            # nvidia-* de l'environnement : chargés avant la création des sessions.
+            try:
+                rt.preload_dlls(directory="")
+            except Exception as e:  # bibliothèques absentes : le fournisseur CUDA échouera
+                log(f"préchargement des bibliothèques CUDA impossible ({e})")
+            if "CUDAExecutionProvider" in rt.get_available_providers():
+                return ["CUDAExecutionProvider", "CPUExecutionProvider"], "cuda"
+            log("fournisseur CUDA d'ONNX Runtime absent : repli sur le processeur")
+        elif device == "cuda":
+            log("aucun GPU CUDA visible : repli sur le processeur")
+    return ["CPUExecutionProvider"], "cpu"
+
+
+def parakeet_files(download_root: str, q) -> str:
+    """Dossier local du modèle, complété au besoin (fichiers de la précision
+    `q` seulement). Hors ligne avec les fichiers déjà là : on continue."""
+    from huggingface_hub import snapshot_download
+
+    base = download_root or os.path.join(os.environ.get("HF_HOME") or os.path.expanduser("~/.cache"), "parakeet")
+    local = os.path.join(base, PARAKEET_REPO.replace("/", "--"))
+    sfx = f".{q}" if q else ""
+    patterns = ["config.json", "vocab.txt", f"encoder-model{sfx}.onnx*", f"decoder_joint-model{sfx}.onnx"]
+    try:
+        snapshot_download(PARAKEET_REPO, revision=PARAKEET_REVISION, local_dir=local, allow_patterns=patterns)
+    except Exception as e:
+        if not os.path.exists(os.path.join(local, f"encoder-model{sfx}.onnx")):
+            raise
+        log(f"vérification du modèle en ligne impossible ({e}) : fichiers locaux utilisés")
+    return local
+
+
+def parakeet_quantization(dev: str):
+    """`PARAKEET_QUANTIZATION` : `auto` (fp32 sur carte NVIDIA, int8 sur
+    processeur), `fp32`, `fp16` ou `int8`. `None` : fichiers d'origine (fp32)."""
+    q = (os.environ.get("PARAKEET_QUANTIZATION") or "auto").strip().lower()
+    if q == "auto":
+        return "int8" if dev == "cpu" else None
+    if q in ("fp16", "int8"):
+        return q
+    if q != "fp32":
+        log(f"PARAKEET_QUANTIZATION invalide ({q}) : fp32")
+    return None
+
+
+def parakeet_batch_size() -> int:
+    """Passages de parole transcrits ensemble (`PARAKEET_BATCH_SIZE`, 8)."""
+    try:
+        return max(1, min(64, int(os.environ.get("PARAKEET_BATCH_SIZE") or "8")))
+    except ValueError:
+        return 8
+
+
+def parakeet_words(seg) -> list:
+    """Mots d'un passage d'après ses jetons (SentencePiece) : un jeton qui
+    commence par une espace ouvre un mot. Horodatages des jetons relatifs au
+    passage ; fin d'un mot = fin de son dernier jeton si le modèle la donne,
+    sinon début du mot suivant (ou fin du passage)."""
+    tokens = list(seg.tokens or [])
+    starts = list(seg.timestamps or [])
+    ends = list(getattr(seg, "end_timestamps", None) or [])
+    words = []
+    for k, (tok, ts) in enumerate(zip(tokens, starts)):
+        t0 = seg.start + float(ts)
+        t1 = seg.start + float(ends[k]) if k < len(ends) and ends[k] is not None else None
+        if not tok:
+            continue
+        if not words or tok.startswith(" "):
+            words.append({"word": tok if tok.startswith(" ") else " " + tok, "start": t0, "end": t1})
+        else:
+            words[-1]["word"] += tok
+            if t1 is not None:
+                words[-1]["end"] = t1
+    for i, w in enumerate(words):
+        nxt = words[i + 1]["start"] if i + 1 < len(words) else seg.end
+        end = w["end"] if w["end"] is not None else nxt
+        w["end"] = round(max(w["start"], min(end, seg.end)), 3)
+        w["start"] = round(w["start"], 3)
+    return [w for w in words if w["word"].strip()]
+
+
+def parakeet_verbose(segments, duration: float) -> dict:
+    """Résultat façon verbose_json de Whisper (mêmes champs que `to_verbose`)."""
+    segs, words, texts = [], [], []
+    for s in segments:
+        text = (s.text or "").strip()
+        if not text:
+            continue
+        seg = {"id": len(segs), "start": round(s.start, 3), "end": round(s.end, 3), "text": " " + text}
+        lp = [float(x) for x in (getattr(s, "logprobs", None) or [])]
+        if lp:
+            seg["avg_logprob"] = round(sum(lp) / len(lp), 4)
+        segs.append(seg)
+        texts.append(text)
+        words.extend(parakeet_words(s))
+    return {
+        "task": "transcribe",
+        "language": "en",
+        "duration": duration,
+        "text": " ".join(texts),
+        "segments": segs,
+        "words": words,
+    }
+
+
+class ParakeetEngine:
+    """Parakeet par onnx-asr, passages de parole découpés par le VAD de faster-whisper."""
+
+    def __init__(self, name: str, device: str, download_root: str):
+        import numpy as np
+        import onnx_asr
+
+        providers, dev = parakeet_providers(device)
+        q = parakeet_quantization(dev)
+        os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        log(f"chargement de {name} ({q or 'fp32'}, {dev}) ; premier usage : téléchargement depuis Hugging Face")
+        path = parakeet_files(download_root, q)
+        self.asr = onnx_asr.load_model(name, path, quantization=q, providers=providers).with_timestamps()
+        self.device = dev
+        self.precision = q or "fp32"
+        self.batch = parakeet_batch_size()
+        # Essai à vide : une carte ou des bibliothèques CUDA inutilisables
+        # échouent ici, au chargement (le serveur se replie alors sur
+        # Whisper), et pas au premier tronçon du match.
+        noise = (np.random.default_rng(0).standard_normal(SR) * 0.01).astype(np.float32)
+        list(self.asr.recognize_segments(noise, [(0.0, 1.0)], batch_size=1))
+        self._hotwords_logged = False
+
+    def transcribe(self, audio, req: dict) -> dict:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        if req.get("hotwords") and not self._hotwords_logged:
+            self._hotwords_logged = True
+            log("effectif du match non transmis à Parakeet (pas de « hotwords ») : noms corrigés après coup par le serveur")
+        opts = VadOptions(max_speech_duration_s=PARAKEET_MAX_SPEECH_S, **vad_parameters())
+        total = len(audio) / SR
+        spans = []
+        for s in get_speech_timestamps(audio, opts, sampling_rate=SR):
+            a, b = s["start"] / SR, min(s["end"] / SR, total)
+            if b - a >= 0.05:
+                spans.append((a, b))
+        results = list(self.asr.recognize_segments(audio, spans, batch_size=self.batch)) if spans else []
+        return parakeet_verbose(results, total)
+
+
 def main() -> int:
+    global TAG
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--device", default="auto")
     ap.add_argument("--compute-type", default="auto")
     ap.add_argument("--download-root", default="")
     ap.add_argument("--beam-size", type=int, default=5)
+    ap.add_argument("--engine", default="whisper", choices=["whisper", "parakeet"])
     args = ap.parse_args()
+
+    if args.engine == "parakeet":
+        TAG = "[parakeet]"
+        try:
+            parakeet = ParakeetEngine(args.model, args.device, args.download_root)
+        except Exception as e:
+            send({"event": "error", "error": f"chargement de Parakeet ({args.model}) impossible : {e}"})
+            traceback.print_exc()
+            return 1
+        send({"event": "ready", "device": parakeet.device, "model": args.model, "engine": "parakeet"})
+        log(f"modèle {args.model} prêt sur {parakeet.device} ({parakeet.precision}), par lots de {parakeet.batch}")
+        return serve(lambda audio, req: parakeet.transcribe(audio, req))
 
     try:
         model, device = load_model(args.model, args.device, args.compute_type, args.download_root)
@@ -292,6 +508,33 @@ def main() -> int:
         + (f", par lots de {batch_size}" if batch_size > 0 else ", séquentiel")
     )
 
+    def whisper(audio, req: dict) -> dict:
+        extra = {"batch_size": batch_size} if batch_size > 0 else {}
+        segments, info = engine.transcribe(
+            audio,
+            language=req.get("language") or "en",
+            initial_prompt=req.get("prompt") or None,
+            # Effectif du match : les noms des joueurs sont bien mieux
+            # reconnus (banc d'essai : noms justes 61 % -> 79 %).
+            hotwords=req.get("hotwords") or None,
+            word_timestamps=True,
+            vad_filter=True,
+            vad_parameters=vad_parameters(),
+            beam_size=args.beam_size,
+            # Évite qu'une hallucination se propage d'un segment au suivant.
+            condition_on_previous_text=False,
+            # Saute les silences de plus de 2 s où Whisper « invente »
+            # (« Thank you », « I don't see you » pendant les pauses).
+            hallucination_silence_threshold=2.0,
+            **extra,
+        )
+        return to_verbose(list(segments), info)
+
+    return serve(whisper)
+
+
+def serve(transcribe) -> int:
+    """Boucle du protocole : une requête par ligne de stdin, une réponse par ligne."""
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -300,31 +543,12 @@ def main() -> int:
         try:
             req = json.loads(line)
             req_id = req.get("id")
-            extra = {"batch_size": batch_size} if batch_size > 0 else {}
             # Son décodé une seule fois (16 kHz mono, comme le fait
             # faster-whisper) : il sert aussi aux empreintes de voix.
             from faster_whisper.audio import decode_audio
 
             audio = decode_audio(req["file"], sampling_rate=SR)
-            segments, info = engine.transcribe(
-                audio,
-                language=req.get("language") or "en",
-                initial_prompt=req.get("prompt") or None,
-                # Effectif du match : les noms des joueurs sont bien mieux
-                # reconnus (banc d'essai : noms justes 61 % -> 79 %).
-                hotwords=req.get("hotwords") or None,
-                word_timestamps=True,
-                vad_filter=True,
-                vad_parameters=vad_parameters(),
-                beam_size=args.beam_size,
-                # Évite qu'une hallucination se propage d'un segment au suivant.
-                condition_on_previous_text=False,
-                # Saute les silences de plus de 2 s où Whisper « invente »
-                # (« Thank you », « I don't see you » pendant les pauses).
-                hallucination_silence_threshold=2.0,
-                **extra,
-            )
-            result = to_verbose(list(segments), info)
+            result = transcribe(audio, req)
             if req.get("voices"):
                 try:
                     result["voices"] = voice_turns(audio, result["words"])

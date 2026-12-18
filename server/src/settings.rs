@@ -27,7 +27,7 @@ pub mod keys {
     /// Traduction des commentaires par MiniMax : '1' (activée) ; modèle texte.
     pub const MINIMAX_TRANSLATE: &str = "minimax_translate";
     pub const MINIMAX_TRANSLATE_MODEL: &str = "minimax_translate_model";
-    /// Moteur de transcription embarqué : 'whisper' (défaut) ou 'whisper-large'.
+    /// Moteur de transcription embarqué : 'parakeet' (défaut), 'whisper' ou 'whisper-large'.
     pub const TRANSCRIBE_ENGINE: &str = "transcribe_engine";
     pub const TRANSLATE_ENGINE: &str = "translate_engine";
     pub const TRANSLATE_LOCAL_MODEL: &str = "translate_local_model";
@@ -186,22 +186,25 @@ pub fn auto_translate_enabled(s: &Settings) -> bool {
     s.get(keys::AUTO_TRANSLATE) != Some("0")
 }
 
-/// Moteurs de transcription embarqués proposés dans les Paramètres :
-/// Whisper large-v3-turbo (défaut) et Whisper large-v3 complet (plus précis).
-pub const TRANSCRIBE_ENGINES: [&str; 2] = ["whisper", "whisper-large"];
+/// Moteurs de transcription embarqués proposés dans les Paramètres : NVIDIA
+/// Parakeet TDT 0.6B v3 (défaut), Whisper large-v3-turbo et Whisper large-v3
+/// complet (plus précis).
+pub const TRANSCRIBE_ENGINES: [&str; 3] = ["parakeet", "whisper", "whisper-large"];
 
 /// Valeur acceptée pour `transcribeEngine`.
 pub fn is_transcribe_engine(v: Option<&Value>) -> bool {
     matches!(v, Some(Value::String(s)) if TRANSCRIBE_ENGINES.contains(&s.as_str()))
 }
 
-/// Moteur de transcription embarqué : 'whisper-large' (Whisper large-v3
-/// complet), sinon 'whisper' (large-v3-turbo, défaut ; aussi pour l'ancien
-/// choix 'nvidia', Parakeet ayant été retiré).
+/// Moteur de transcription embarqué : 'whisper' (large-v3-turbo) ou
+/// 'whisper-large' (large-v3 complet) quand ils sont choisis, sinon
+/// 'parakeet' (défaut ; aussi pour l'ancien choix 'nvidia', qui était déjà
+/// Parakeet, et pour une valeur inconnue).
 pub fn transcribe_engine(s: &Settings) -> &'static str {
     match s.get(keys::TRANSCRIBE_ENGINE) {
+        Some("whisper") => "whisper",
         Some("whisper-large") => "whisper-large",
-        _ => "whisper",
+        _ => "parakeet",
     }
 }
 
@@ -436,25 +439,38 @@ pub fn is_translate_engine(v: Option<&Value>) -> bool {
 /// Modèles de traduction embarqués proposés (id Ollama, libellé).
 pub const LOCAL_TRANSLATE_MODELS: [(&str, &str); 4] = [
     (
-        "translategemma:12b",
-        "TranslateGemma 12B (Google) — par défaut",
+        "hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0",
+        "Hy-MT3 7B (Tencent) — par défaut, spécialiste de la traduction",
     ),
+    (
+        "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M",
+        "Hy-MT3 7B (Tencent), version légère",
+    ),
+    ("translategemma:12b", "TranslateGemma 12B (Google)"),
     ("gemma4:e4b", "Gemma 4 E4B (Google)"),
-    (
-        "hf.co/mradermacher/Hunyuan-MT-7B-GGUF:Q8_0",
-        "Hunyuan-MT 7B (Tencent) — spécialiste de la traduction",
-    ),
-    (
-        "hf.co/mradermacher/Hunyuan-MT-7B-GGUF:Q4_K_M",
-        "Hunyuan-MT 7B (Tencent), version légère",
-    ),
 ];
 
-/// Modèle de traduction embarqué choisi dans les Paramètres (prioritaire sur `TRANSLATE_MODEL`).
+/// Modèles retirés du menu (Hunyuan-MT 7B de 2025, remplacé par Hy-MT3) :
+/// un réglage enregistré qui en désigne un est ignoré, la traduction prend
+/// `TRANSLATE_MODEL` ou le modèle par défaut.
+pub const RETIRED_TRANSLATE_MODELS: [&str; 2] = [
+    "hf.co/mradermacher/Hunyuan-MT-7B-GGUF:Q8_0",
+    "hf.co/mradermacher/Hunyuan-MT-7B-GGUF:Q4_K_M",
+];
+
+/// Modèle retiré du menu ([`RETIRED_TRANSLATE_MODELS`], casse ignorée).
+pub fn is_retired_translate_model(model: &str) -> bool {
+    RETIRED_TRANSLATE_MODELS
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(js::trim(model)))
+}
+
+/// Modèle de traduction embarqué choisi dans les Paramètres (prioritaire sur
+/// `TRANSLATE_MODEL`) ; un modèle retiré du menu ne compte pas.
 pub fn translate_local_model(s: &Settings) -> Option<String> {
     s.get(keys::TRANSLATE_LOCAL_MODEL)
         .map(|m| js::trim(m).to_string())
-        .filter(|m| !m.is_empty())
+        .filter(|m| !m.is_empty() && !is_retired_translate_model(m))
 }
 
 /// `minimaxTranslateWanted` : moteur choisi (« Moteur de traduction »),
@@ -521,6 +537,53 @@ mod tests {
         assert!(model_error("gpt 5").is_some());
         assert!(minimax_translate_model_error("MiniMax-M3").is_none());
         assert!(minimax_translate_model_error("x").is_some());
+    }
+
+    /// Hunyuan-MT 7B (2025) retiré du menu : un réglage enregistré qui le
+    /// désigne retombe sur le défaut (Hy-MT3 7B), un autre modèle reste choisi.
+    #[test]
+    fn modele_de_traduction_retire_retombe_sur_le_defaut() {
+        use crate::media::commentary_ai::{
+            DEFAULT_TRANSLATE_MODEL, HY_MT3_LIGHT_MODEL, TRANSLATEGEMMA_MODEL,
+        };
+        assert_eq!(LOCAL_TRANSLATE_MODELS[0].0, DEFAULT_TRANSLATE_MODEL);
+        assert_eq!(LOCAL_TRANSLATE_MODELS[1].0, HY_MT3_LIGHT_MODEL);
+        assert!(LOCAL_TRANSLATE_MODELS
+            .iter()
+            .all(|(id, _)| !is_retired_translate_model(id)));
+        for old in RETIRED_TRANSLATE_MODELS
+            .iter()
+            .copied()
+            .chain([" hf.co/mradermacher/hunyuan-mt-7b-gguf:q8_0 "])
+        {
+            let s = Settings::from_pairs([(keys::TRANSLATE_LOCAL_MODEL, old)]);
+            assert_eq!(translate_local_model(&s), None, "{old}");
+            assert_eq!(
+                translate_settings_view(&s)["localModel"],
+                DEFAULT_TRANSLATE_MODEL
+            );
+        }
+        let s = Settings::from_pairs([(keys::TRANSLATE_LOCAL_MODEL, TRANSLATEGEMMA_MODEL)]);
+        assert_eq!(
+            translate_local_model(&s).as_deref(),
+            Some(TRANSLATEGEMMA_MODEL)
+        );
+    }
+
+    /// Parakeet par défaut ; Whisper turbo et large-v3 gardés au choix ;
+    /// l'ancien choix « nvidia » (Parakeet d'avant) redevient Parakeet.
+    #[test]
+    fn moteur_de_transcription_par_defaut() {
+        let s = |v: Option<&str>| Settings::from_pairs(v.map(|v| (keys::TRANSCRIBE_ENGINE, v)));
+        assert_eq!(transcribe_engine(&s(None)), "parakeet");
+        assert_eq!(transcribe_engine(&s(Some("nvidia"))), "parakeet");
+        assert_eq!(transcribe_engine(&s(Some("whisper"))), "whisper");
+        assert_eq!(
+            transcribe_engine(&s(Some("whisper-large"))),
+            "whisper-large"
+        );
+        assert!(is_transcribe_engine(Some(&json!("parakeet"))));
+        assert!(!is_transcribe_engine(Some(&json!("nvidia"))));
     }
 
     #[test]

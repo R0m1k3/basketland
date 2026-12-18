@@ -467,7 +467,7 @@ fn fonctions_pures_comme_node() {
             }
             "mtComplete" => {
                 let cfg = cfg_of(&input["cfg"]);
-                json!({ "fr": "ok", "request": { "url": format!("{}/api/generate", ai::ollama_base(&cfg.translate_url)), "method": "POST", "headers": { "content-type": "application/json" }, "body": ai::mt_body(s(&input["en"]), &cfg) } })
+                json!({ "fr": "ok", "request": { "url": format!("{}/api/generate", ai::ollama_base(&cfg.translate_url)), "method": "POST", "headers": { "content-type": "application/json" }, "body": ai::mt_body(s(&input["en"]), &cfg, &[]) } })
             }
             "settingsView" => {
                 let set = Settings::from_pairs(

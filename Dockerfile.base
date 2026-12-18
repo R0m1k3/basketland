@@ -7,7 +7,7 @@
 # l'interface et les scripts (~100 Mo) : une mise à jour ne retélécharge
 # plus que ces quelques couches, le NAS garde les couches lourdes.
 #
-# Cible `lite` (image `latest`) : Ollama et Whisper.
+# Cible `lite` (image `latest`) : Ollama, Parakeet et Whisper.
 
 # ---------------------------------------------------------------- Ollama
 # Traduction des commentaires : binaire Ollama et ses bibliothèques CUDA,
@@ -15,7 +15,7 @@
 # CUDA 12 sont gardées (elles tournent avec tous les pilotes récents) : les
 # variantes CUDA 13 (doublon de CUDA 12, 0,9 Go), MLX CUDA 13 (2,9 Go,
 # moteur des modèles d'images, inutile ici), ROCm et Vulkan sont retirées.
-FROM ollama/ollama:0.40.5 AS ollama-src
+FROM ollama/ollama:0.40.24 AS ollama-src
 FROM debian:bookworm-slim AS ollama
 COPY --from=ollama-src /usr/bin/ollama /ollama/bin/ollama
 COPY --from=ollama-src /usr/lib/ollama /ollama/lib
@@ -24,22 +24,31 @@ RUN find /ollama/lib -mindepth 1 -maxdepth 1 \( -iname 'rocm*' -o -iname 'vulkan
  && du -sh /ollama/lib
 
 # ---------------------------------------------------------------- Whisper
-# Transcription des commentaires : faster-whisper (CTranslate2) dans un
-# environnement Python dédié, avec cuBLAS et cuDNN installés par pip — pas
-# besoin d'image CUDA de base, le pilote est fourni par l'hôte (runtime
-# NVIDIA). Versions figées : PyAV 18+ casse faster-whisper 1.2.1
-# (« open() got an unexpected keyword argument 'metadata_errors' »).
-FROM debian:bookworm-slim AS python
-ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv \
- && rm -rf /var/lib/apt/lists/*
-
+# Transcription des commentaires : un seul environnement Python dédié pour
+# les deux moteurs du worker (scripts/whisper_worker.py), avec les
+# bibliothèques CUDA 12 installées par pip — pas besoin d'image CUDA de
+# base, le pilote est fourni par l'hôte (runtime NVIDIA).
+# - Whisper : faster-whisper (CTranslate2 4.9, CUDA 12 + cuDNN 9).
+#   PyAV figé en 17 : PyAV 18+ casse faster-whisper 1.2.1 (« open() got an
+#   unexpected keyword argument 'metadata_errors' ») et PyAV 19 exige
+#   Python 3.12 (Bookworm : 3.11).
+# - Parakeet (moteur par défaut) : onnx-asr sur ONNX Runtime GPU. 1.26.0 est
+#   la dernière version CUDA 12 sur PyPI (1.27+ : CUDA 13) ; elle remplace
+#   le paquet `onnxruntime` (CPU) tiré par faster-whisper (même module
+#   Python, utilisé aussi par le VAD Silero). cuFFT, cuRAND et le runtime
+#   CUDA : bibliothèques du fournisseur CUDA d'ONNX Runtime. Environ
+#   +0,7 Go. Les poids (≈ 2,5 Go) se téléchargent au premier usage dans
+#   /data/models/whisper, jamais au build.
 FROM python AS whisper
 RUN python3 -m venv /opt/whisper \
  && /opt/whisper/bin/pip install \
-      faster-whisper==1.2.1 ctranslate2==4.8.2 av==17.1.0 \
-      nvidia-cublas-cu12==12.9.2.10 nvidia-cudnn-cu12==9.26.1.1
+      faster-whisper==1.2.1 ctranslate2==4.9.4 av==17.1.0 \
+      nvidia-cublas-cu12==12.9.3.13 nvidia-cudnn-cu12==9.29.0.40 \
+ && /opt/whisper/bin/pip uninstall -y onnxruntime \
+ && /opt/whisper/bin/pip install \
+      "onnx-asr[hub]==0.13.0" onnxruntime-gpu==1.26.0 \
+      nvidia-cufft-cu12==11.4.1.4 nvidia-curand-cu12==10.3.10.19 nvidia-cuda-runtime-cu12==12.9.79 \
+ && /opt/whisper/bin/python -c "import onnxruntime as o, onnx_asr, faster_whisper; assert 'CUDAExecutionProvider' in o.get_available_providers(), o.get_available_providers()"
 
 # ---------------------------------------------------------------- système commun
 # Debian seule (la même glibc et le même Python que les environnements

@@ -126,7 +126,7 @@ async fn pages_comme_node() {
                         assert!(
                             matches!(
                                 e.as_ref().and_then(Value::as_str),
-                                Some("whisper" | "whisper-large" | "nvidia")
+                                Some("parakeet" | "whisper" | "whisper-large")
                             ),
                             "{e:?}"
                         );

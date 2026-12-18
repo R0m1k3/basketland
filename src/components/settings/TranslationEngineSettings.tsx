@@ -27,7 +27,7 @@ const OPTIONS: { value: Engine; title: string; text: string }[] = [
 
 /**
  * « Moteur de traduction » (administrateurs) : qui traduit les commentaires
- * — un modèle embarqué (Ollama : TranslateGemma, Gemma 4, Hunyuan-MT…),
+ * — un modèle embarqué (Ollama : Hy-MT3, TranslateGemma, Gemma 4…),
  * MiniMax ou OpenAI (POST /api/admin/settings { translateEngine,
  * translateLocalModel }). Vaut pour les prochaines traductions.
  */
@@ -133,8 +133,9 @@ export default function TranslationEngineSettings({ initial }: { initial: Transl
             </button>
           </div>
           <p className="field-hint">
-            Téléchargé au premier usage (plusieurs Go). Gemma 4 et TranslateGemma reçoivent les consignes basket et la liste des
-            joueurs ; Hunyuan-MT, spécialiste de la traduction, traduit phrase par phrase sans ces consignes. Un changement de
+            Téléchargé au premier usage (Hy-MT3 : 8,7 Go, 5,1 Go en version légère). Hy-MT3, spécialiste de la traduction, traduit
+            phrase par phrase et reçoit les noms des joueurs cités ; Gemma 4 et TranslateGemma reçoivent les consignes basket et la
+            liste des joueurs. Un changement de
             modèle vaut pour les prochaines traductions (« Relancer la traduction » refait un match).
           </p>
         </div>

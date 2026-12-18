@@ -65,7 +65,9 @@ fn plan_updates(body: &Map<String, Value>) -> Result<Vec<(&'static str, Option<S
     if body.contains_key("transcribeEngine")
         && !s::is_transcribe_engine(body.get("transcribeEngine"))
     {
-        return Err("transcribeEngine invalide (attendu : 'whisper' ou 'whisper-large')".into());
+        return Err(
+            "transcribeEngine invalide (attendu : 'parakeet', 'whisper' ou 'whisper-large')".into(),
+        );
     }
     if body.contains_key("fetchParallel") && !s::is_fetch_parallel(body.get("fetchParallel")) {
         return Err("fetchParallel invalide (attendu : un entier de 1 à 32, ou null)".into());
@@ -280,36 +282,38 @@ mod tests {
     #[test]
     fn moteur_de_transcription() {
         for bad in [
-            json!({"transcribeEngine": "parakeet"}),
             json!({"transcribeEngine": "nvidia"}),
+            json!({"transcribeEngine": "x"}),
             json!({"transcribeEngine": null}),
         ] {
             assert_eq!(
                 plan(bad),
-                Err("transcribeEngine invalide (attendu : 'whisper' ou 'whisper-large')".into())
+                Err("transcribeEngine invalide (attendu : 'parakeet', 'whisper' ou 'whisper-large')".into())
             );
         }
         let s = |v: Option<&str>| {
             crate::settings::Settings::from_pairs(v.map(|v| ("transcribe_engine", v)))
         };
-        assert_eq!(crate::settings::transcribe_engine(&s(None)), "whisper");
-        // Ancien choix Parakeet (retiré) : Whisper turbo.
+        // Parakeet par défaut (et pour l'ancien choix « nvidia », déjà Parakeet).
+        assert_eq!(crate::settings::transcribe_engine(&s(None)), "parakeet");
         assert_eq!(
             crate::settings::transcribe_engine(&s(Some("nvidia"))),
-            "whisper"
-        );
-        assert_eq!(crate::settings::transcribe_engine(&s(Some("x"))), "whisper");
-        assert_eq!(
-            plan(json!({"transcribeEngine": "whisper-large"})),
-            Ok(vec![("transcribe_engine", Some("whisper-large".into()))])
+            "parakeet"
         );
         assert_eq!(
-            crate::settings::transcribe_engine(&s(Some("whisper-large"))),
-            "whisper-large"
+            crate::settings::transcribe_engine(&s(Some("x"))),
+            "parakeet"
         );
+        for e in ["parakeet", "whisper", "whisper-large"] {
+            assert_eq!(
+                plan(json!({ "transcribeEngine": e })),
+                Ok(vec![("transcribe_engine", Some(e.into()))])
+            );
+            assert_eq!(crate::settings::transcribe_engine(&s(Some(e))), e);
+        }
         assert_eq!(
             crate::settings::settings_view(&s(Some("nvidia")))["transcribeEngine"],
-            "whisper"
+            "parakeet"
         );
     }
 
