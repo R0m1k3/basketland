@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Fragment, type CSSProperties } from 'react';
-import type { StandingRow } from '@/lib/espn';
+import type { StandingRow } from '@/lib/dto';
 import { teamInfo } from '@/lib/teams';
 import TeamLogo from '@/components/ui/TeamLogo';
 import { PageData } from '@/components/page/pageData';

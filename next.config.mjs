@@ -9,9 +9,10 @@
  * `_.txt`), que Rust sert pour tout identifiant ; la page lit le vrai dans
  * l'URL.
  *
- * En développement (`next dev` derrière Rust), pas d'export : les routes
+ * En développement (`npm run dev`, port 3013), pas d'export : les routes
  * dynamiques acceptent alors tout identifiant (l'export n'accepte que ceux de
- * `generateStaticParams`, et Rust n'y est pas là pour servir la page `_`).
+ * `generateStaticParams`, et Rust n'y est pas là pour servir la page `_`), et
+ * `/api/*` est relayé au serveur Rust (3012, `BL_STATIC_DIR=out` suffit).
  *
  * @type {import('next').NextConfig}
  */
@@ -23,6 +24,9 @@ const nextConfig = {
   images: { unoptimized: true },
   // Version de l'interface : clé du cache local des pages (V4). Chaque build
   // a la sienne, les données gardées par une version précédente sont ignorées.
+  ...(process.env.NODE_ENV === 'development'
+    ? { rewrites: async () => [{ source: '/api/:path*', destination: 'http://127.0.0.1:3012/api/:path*' }] }
+    : {}),
   env: { NEXT_PUBLIC_APP_BUILD: process.env.GIT_SHA || Date.now().toString(36) },
 };
 

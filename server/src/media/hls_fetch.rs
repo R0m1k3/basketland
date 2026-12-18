@@ -5,7 +5,7 @@
 //! nets) : ffmpeg, qui lit les segments un par un sur une seule connexion,
 //! extrayait l'audio moins vite que le temps réel. Ici, les segments d'un
 //! tronçon partent en même temps sur plusieurs connexions (Paramètres, sinon
-//! `COMMENTARY_FETCH_PARALLEL`, 16 par défaut), chacun repris sur une
+//! `COMMENTARY_FETCH_CONNECTIONS`, 16 par défaut), chacun repris sur une
 //! connexion neuve s'il cale ; ils sont recollés dans l'ordre (MPEG-TS se
 //! concatène tel quel) puis découpés localement par ffmpeg.
 
@@ -27,7 +27,7 @@ pub struct Segment {
 }
 
 /// Segments d'une playlist média (`#EXTINF` puis l'URI, relative à `base`).
-/// Chiffrement, `#EXT-X-BYTERANGE` ou `#EXT-X-MAP` : refusé (l'appelant
+/// Chiffrement, `#EXT-X-BYTERANGE`, `#EXT-X-MAP` ou `#EXT-X-DISCONTINUITY` : refusé (l'appelant
 /// retombe sur ffmpeg, qui sait les lire).
 pub fn parse_media_playlist(text: &str, base: &str) -> Result<Vec<Segment>, String> {
     if !text.trim_start().starts_with("#EXTM3U") {
@@ -46,6 +46,11 @@ pub fn parse_media_playlist(text: &str, base: &str) -> Result<Vec<Segment>, Stri
                     .filter(|d| d.is_finite() && *d >= 0.0)
                     .ok_or_else(|| format!("durée de segment invalide : {d}"))?,
             );
+        } else if l.starts_with("#EXT-X-DISCONTINUITY") {
+            // Horodatages qui repartent : les segments recollés donneraient un
+            // décalage au `-ss` exact (sous-titres décalés). ffmpeg lit la playlist
+            // lui-même et sait enchaîner les discontinuités : l'appelant retombe dessus.
+            return Err("playlist avec discontinuité (#EXT-X-DISCONTINUITY)".into());
         } else if l.starts_with("#EXT-X-STREAM-INF") {
             return Err("playlist maîtresse, pas une playlist média".into());
         } else if l.starts_with("#EXT-X-BYTERANGE")
@@ -99,10 +104,10 @@ pub fn set_fetch_parallel(n: Option<usize>) {
     CHOSEN.store(n.map_or(0, |n| n.clamp(1, 32)), Ordering::SeqCst);
 }
 
-/// Sans choix dans les Paramètres : `COMMENTARY_FETCH_PARALLEL`, sinon 16 (1 à 32).
+/// Sans choix dans les Paramètres : `COMMENTARY_FETCH_CONNECTIONS` (ancien nom
+/// `COMMENTARY_FETCH_PARALLEL`, lu en repli), sinon 16 (1 à 32).
 pub fn fetch_parallel_default() -> usize {
-    std::env::var("COMMENTARY_FETCH_PARALLEL")
-        .ok()
+    crate::settings::env_renamed("COMMENTARY_FETCH_CONNECTIONS", "COMMENTARY_FETCH_PARALLEL")
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n > 0)
         .map_or(16, |n| n.min(32))
@@ -117,9 +122,13 @@ pub fn fetch_parallel() -> usize {
     }
 }
 
-/// Téléchargement parallèle activé (`COMMENTARY_PARALLEL_FETCH`, sauf `0`).
+/// Téléchargement parallèle des segments activé (`COMMENTARY_FETCH_SEGMENTS`,
+/// ancien nom `COMMENTARY_PARALLEL_FETCH`, sauf `0`). Désactivé : ffmpeg lit
+/// chaque tronçon sur une seule connexion.
 pub fn parallel_fetch_enabled() -> bool {
-    std::env::var("COMMENTARY_PARALLEL_FETCH").ok().as_deref() != Some("0")
+    crate::settings::env_renamed("COMMENTARY_FETCH_SEGMENTS", "COMMENTARY_PARALLEL_FETCH")
+        .as_deref()
+        != Some("0")
 }
 
 /// Sans un octet pendant ce délai (`COMMENTARY_FETCH_STALL_MS`, 6 s par
@@ -371,6 +380,13 @@ mod tests {
 
     const PL: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n\
         #EXTINF:4.000,\nLOW00000.ts\n#EXTINF:4.0,\nLOW00001.ts\n#EXTINF:2.5,\nLOW00002.ts\n#EXT-X-ENDLIST\n";
+
+    #[test]
+    fn discontinuite_refusee_pour_que_ffmpeg_la_lise() {
+        let pl = PL.replace("#EXTINF:2.5", "#EXT-X-DISCONTINUITY\n#EXTINF:2.5");
+        let e = parse_media_playlist(&pl, "https://h.example/v/x/index.m3u8").unwrap_err();
+        assert!(e.contains("DISCONTINUITY"), "{e}");
+    }
 
     #[test]
     fn playlist_et_plage() {

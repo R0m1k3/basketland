@@ -252,10 +252,14 @@ async fn disque_plein_classe_a_part() {
     let t = setup(&[A]);
     let g = Gated::default();
     t.svc.set_runner(Some(g.runner(true, None)));
+    let avant = std::env::var("DISK_MIN_FREE_MB").ok();
     set_env("DISK_MIN_FREE_MB", "999999999999");
     t.svc.enqueue(A, EnqueueOptions::default());
     t.svc.idle().await;
-    unset_env("DISK_MIN_FREE_MB");
+    match avant {
+        Some(v) => set_env("DISK_MIN_FREE_MB", &v),
+        None => unset_env("DISK_MIN_FREE_MB"),
+    }
     assert!(g.started().is_empty(), "aucun travail lancé");
     let r = t.svc.record(A).expect("échec enregistré");
     assert!(!r.ok);
@@ -1290,153 +1294,6 @@ async fn travail_de_fond_dans_la_fenetre_tout_le_match() {
     t.db.with(|c| basketland_server::settings::setting_set(c, "auto_translate", Some("0")))
         .unwrap();
     assert!(!t.svc.in_night_window());
-}
-
-// ------------------------------------------------------------------ son complet (ffmpeg réel)
-
-fn has_ffmpeg() -> bool {
-    let ok = |b: &str| {
-        std::process::Command::new(b)
-            .arg("-version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    ok("ffmpeg") && ok("ffprobe")
-}
-
-fn probe(f: &std::path::Path) -> f64 {
-    let o = std::process::Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(f)
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&o.stdout).trim().parse().unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn son_complet_reel_decoupe_pour_le_doublage_puis_efface() {
-    if !has_ffmpeg() {
-        eprintln!("ffmpeg absent : test sauté");
-        return;
-    }
-    let _g = LOCK.lock().await;
-    let t = ondemand();
-    let okd = ok_id(&t.db, D);
-    // Pas encore de son complet : le doublage lira le flux.
-    let out = t._dir.path().join("cut.ogg");
-    assert!(
-        !t.svc
-            .slice_full_audio(&okd, 5.0, 8.0, &out.to_string_lossy(), None)
-            .await
-    );
-    let src = t._dir.path().join("match.wav");
-    let st = std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=300:duration=20:sample_rate=16000",
-            "-ac",
-            "1",
-        ])
-        .arg(&src)
-        .status()
-        .unwrap();
-    assert!(st.success());
-    let full = cm::full_audio_file(&okd);
-    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-    basketland_server::media::audio::extract_full_audio(
-        &src.to_string_lossy(),
-        &full.to_string_lossy(),
-        &Default::default(),
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(
-        t.svc
-            .slice_full_audio(&okd, 5.0, 8.0, &out.to_string_lossy(), None)
-            .await
-    );
-    assert!((probe(&out) - 8.0).abs() < 0.5);
-    assert!(t.svc.full_audio_state(&okd).unwrap().complete);
-    t.svc.drop_full_audio(&okd);
-    assert!(!full.exists());
-    assert!(t.svc.full_audio_state(&okd).is_none());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn son_complet_reel_pendant_un_travail() {
-    if !has_ffmpeg() {
-        eprintln!("ffmpeg absent : test sauté");
-        return;
-    }
-    let _g = LOCK.lock().await;
-    let t = ondemand();
-    set_env("COMMENTARY_FULL_AUDIO_POLL_MS", "5");
-    // Son complet : la voie sans téléchargement parallèle des segments.
-    set_env("COMMENTARY_PARALLEL_FETCH", "0");
-    set_env("COMMENTARY_CHUNK_SEC", "120"); // premier tronçon à moins de 10 min de l'extraction : on l'attend
-    let src = t._dir.path().join("match.wav");
-    let st = std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=300:duration=1300:sample_rate=16000",
-            "-ac",
-            "1",
-        ])
-        .arg(&src)
-        .status()
-        .unwrap();
-    assert!(st.success());
-    // Vraies extraction complète et découpe (ffmpeg), sur le fichier local.
-    let video = basketland_server::video::Video::new();
-    let real = CommentaryDeps::defaults(video);
-    let (mut deps, calls) = fake_deps(Fake::default());
-    let src_s = src.to_string_lossy().into_owned();
-    deps.resolve_stream = Arc::new(move |_, _| {
-        let url = src_s.clone();
-        Box::pin(async move {
-            Ok(cm::StreamInfo {
-                dash_url: None,
-                variants: vec![basketland_server::okru::Variant {
-                    key: "low".into(),
-                    bandwidth: 1.0,
-                    resolution: String::new(),
-                    url,
-                }],
-                mp4: vec![],
-                duration: Some(DURATION),
-            })
-        })
-    });
-    deps.extract_full = real.extract_full.clone();
-    deps.cut = real.cut.clone();
-    let (r, _) = run(&t.svc, D, false, &deps, CommentaryControl::run_to_end()).await;
-    assert!(r.unwrap().ok);
-    assert!(calls.lock().unwrap().extract.is_empty()); // aucun tronçon lu dans le flux
-    let dir = cm::work_dir(&ok_id(&t.db, D));
-    let files: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    // Son effacé à la fin ; seules les transcriptions restent.
-    assert!(files.iter().all(|f| f.ends_with(".json")), "{files:?}");
 }
 
 #[test]

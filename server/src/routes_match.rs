@@ -76,7 +76,17 @@ pub async fn stats(
             );
         }
         if !synced {
-            if let Err(e) = crate::ingest::ingest_match_details(&st.db, &m).await {
+            // Plusieurs lecteurs ouvrent la fiche en même temps : un seul appel ESPN.
+            static INGEST: crate::http::SingleFlight<Result<String, String>> =
+                crate::http::SingleFlight::new();
+            let (db, mm) = (st.db.clone(), m.clone());
+            let r = INGEST
+                .run(&format!("details:{id}"), move || async move {
+                    crate::ingest::ingest_match_details(&db, &mm).await
+                })
+                .await
+                .unwrap_or_else(|| Err("récupération interrompue".into()));
+            if let Err(e) = r {
                 return json_response(
                     StatusCode::BAD_GATEWAY,
                     &json!({ "available": false, "status": m.status, "reason": format!("Récupération ESPN impossible : {e}") }),
@@ -179,6 +189,16 @@ pub async fn clips_post(
     .await
 }
 
+/// Classement ESPN : un seul appel pour les demandes simultanées.
+async fn fetched_standings() -> Result<serde_json::Value, String> {
+    static FETCH: crate::http::SingleFlight<Result<serde_json::Value, String>> =
+        crate::http::SingleFlight::new();
+    FETCH
+        .run("standings:nba", || crate::espn::fetch_standings("nba"))
+        .await
+        .unwrap_or_else(|| Err("classement interrompu".into()))
+}
+
 /// Classements NBA : cache de 30 min, cache périmé si ESPN ne répond pas.
 pub async fn standings(
     State(st): State<AppState>,
@@ -193,7 +213,7 @@ pub async fn standings(
         };
         let data = match cached {
             Some(v) => v,
-            None => match crate::espn::fetch_standings("nba").await {
+            None => match fetched_standings().await {
                 Ok(v) => {
                     let v2 = v.clone();
                     if let Err(e) = st.db.run(move |c| db::kv_set(c, KEY, &v2)).await {

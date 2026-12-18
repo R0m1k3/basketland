@@ -4,7 +4,6 @@ import AccountPanel from '@/components/settings/AccountPanel';
 import DevicesPanel from '@/components/settings/DevicesPanel';
 import AutoTranslateSettings from '@/components/settings/AutoTranslateSettings';
 import MiniMaxSettings from '@/components/settings/MiniMaxSettings';
-import OpenAiSettings from '@/components/settings/OpenAiSettings';
 import SubtitleSettings from '@/components/settings/SubtitleSettings';
 import UsersAdmin from '@/components/settings/UsersAdmin';
 import TranscribeEngineSettings from '@/components/settings/TranscribeEngineSettings';
@@ -73,8 +72,8 @@ function Settings({ d }: { d: SettingsData }) {
       )}
 
       {a && (
-        <section aria-labelledby="s-openai" className="space-y-5">
-          <SectionTitle id="s-openai" kicker="Administration">
+        <section aria-labelledby="s-traduction" className="space-y-5">
+          <SectionTitle id="s-traduction" kicker="Administration">
             Traduction des commentaires
           </SectionTitle>
           <AutoTranslateSettings initial={a.auto_translate} />
@@ -84,7 +83,6 @@ function Settings({ d }: { d: SettingsData }) {
           {a.translate_tuning && <TranslateSpeedSettings initial={a.translate_tuning} runs={a.translate_runs ?? []} />}
           <FetchParallelSettings initial={a.fetch_parallel} />
           <MiniMaxSettings initial={a.minimax} initialRepair={a.translate_repair_model} />
-          <OpenAiSettings initial={a.openai} placeholderModel={a.openai_model_placeholder} />
         </section>
       )}
 

@@ -48,13 +48,11 @@ pub use plan::{
     SourceKind, StreamInfo, CHUNK_OVERLAP_SEC, MAX_AUTO_FAILURES,
 };
 pub use run::{
-    CloseFn, CommentaryDeps, CutFn, EnvelopeFn, ExtractFn, ExtractRequest, OpenTranscriberFn,
+    CloseFn, CommentaryDeps, EnvelopeFn, ExtractFn, ExtractRequest, OpenTranscriberFn,
     OpenTranslatorFn, ResolveStreamFn, SessionTranscribeFn, TranscribeFn, Transcriber, TranslateFn,
     TranslatorSession,
 };
-pub use workdir::{
-    full_audio_file, full_audio_wanted, prune_work_dirs, work_dir, ExtractFullFn, FullAudioState,
-};
+pub use workdir::{prune_work_dirs, work_dir};
 
 use crate::commentary_db::{self as cdb, CommentaryCueRow, CommentaryTrackRow};
 use crate::db::{self, Db, MatchRow};
@@ -678,7 +676,6 @@ pub(crate) struct Inner {
     opts: CommentaryOptions,
     pub(crate) deps: CommentaryDeps,
     state: Mutex<QueueState>,
-    pub(crate) full_audio: Mutex<HashMap<String, workdir::FullAudio>>,
     hooks: Mutex<Hooks>,
     runner: Mutex<Option<Runner>>,
     repump: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -724,7 +721,6 @@ impl Commentary {
             opts,
             deps,
             state: Mutex::new(QueueState::default()),
-            full_audio: Mutex::new(HashMap::new()),
             hooks: Mutex::new(Hooks::default()),
             runner: Mutex::new(None),
             repump: Mutex::new(None),

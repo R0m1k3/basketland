@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{header, StatusCode};
 use basketland_server::routes_media::{to_web_vtt, vtt_timestamp, VttCue};
 use basketland_server::state::{AppState, Media};
-use basketland_server::{app, auth, db, proxy, scheduler, settings};
+use basketland_server::{app, auth, db, scheduler, settings};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use rusqlite::Connection;
@@ -104,12 +104,7 @@ fn setup() -> T {
     let dbh = db::Db::new(path.clone());
     let video = basketland_server::video::Video::new();
     let media = media_kit::test_media(&dbh, &video);
-    let r = app(AppState::with_media(
-        dbh,
-        proxy::Upstream::new("http://127.0.0.1:9"),
-        video,
-        media.clone(),
-    ));
+    let r = app(AppState::with_media(dbh, video, media.clone()));
     T {
         _dir: dir,
         path,

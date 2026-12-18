@@ -5,8 +5,8 @@
 //!   `POST {TRANSCRIBE_URL}/audio/transcriptions` (multipart), réponse
 //!   `verbose_json` ; ou Whisper embarqué ([`super::local_ai::WhisperSession`]).
 //! - Traduction : Ollama (API native `/api/chat` ou `/api/generate` pour
-//!   l'Ollama embarqué, `/chat/completions` pour un serveur externe), API
-//!   OpenAI si une clé est configurée, ou MiniMax si demandé.
+//!   l'Ollama embarqué, `/chat/completions` pour un serveur externe) par défaut ;
+//!   MiniMax (API compatible OpenAI) seulement si on le choisit.
 //!
 //! Deux natures d'échec : [`ServiceError`] (serveur injoignable, HTTP 5xx,
 //! modèle absent… — le travail s'arrête et sera repris plus tard), et
@@ -27,7 +27,7 @@ use super::roster_names::{name_rendered, roster_names_in, RosterIndex};
 use crate::api::js_num_value;
 use crate::js::{self, jsre};
 use crate::jsval::{js_parse, js_string};
-use crate::settings::{self, env, env_trim, keys, Settings};
+use crate::settings::{self, env, env_trim, Settings};
 use futures_util::StreamExt;
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
@@ -64,9 +64,6 @@ pub const HY_MT3_LIGHT_MODEL: &str = "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M";
 pub const TRANSLATEGEMMA_MODEL: &str = "translategemma:12b";
 /// Lignes précédentes données au modèle pour le sens (non traduites).
 pub const CONTEXT_LINES: usize = 5;
-/// Modèle OpenAI par défaut.
-pub const DEFAULT_OPENAI_MODEL: &str = "gpt-5.4-mini";
-pub const OPENAI_URL: &str = "https://api.openai.com/v1";
 
 /// Pilotage du modèle : `Mt` (modèle de traduction pur, complétion brute,
 /// une phrase à la fois) ou `Chat` (lots de lignes en JSON).
@@ -87,7 +84,6 @@ pub enum ServiceMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranslateProvider {
     Ollama,
-    Openai,
     Minimax,
 }
 
@@ -113,7 +109,6 @@ impl TranslateProvider {
     pub fn as_str(self) -> &'static str {
         match self {
             TranslateProvider::Ollama => "ollama",
-            TranslateProvider::Openai => "openai",
             TranslateProvider::Minimax => "minimax",
         }
     }
@@ -130,7 +125,7 @@ pub struct CommentaryConfig {
     pub translate_model: String,
     pub translate_engine: TranslateEngine,
     pub translate_provider: TranslateProvider,
-    /// Jeton `Bearer` du serveur de traduction (clé OpenAI/MiniMax, ou TRANSLATE_API_KEY).
+    /// Jeton `Bearer` du serveur de traduction (clé MiniMax, ou TRANSLATE_API_KEY).
     pub translate_api_key: String,
     /// Sous-titres par requête de traduction.
     pub batch: usize,
@@ -182,7 +177,6 @@ impl CommentaryConfig {
         };
         let mt = match self.translate_provider {
             TranslateProvider::Minimax => "MiniMax",
-            TranslateProvider::Openai => "OpenAI",
             TranslateProvider::Ollama if self.translate_mode == ServiceMode::Remote => {
                 "serveur externe"
             }
@@ -297,23 +291,6 @@ pub struct OnlineTranslator {
     pub model: String,
 }
 
-/// `openAiConfig` : clé et modèle OpenAI (réglages de la page, prioritaires,
-/// sinon OPENAI_API_KEY / OPENAI_MODEL) ; `None` sans clé.
-pub fn openai_config(s: &Settings) -> Option<(String, String)> {
-    let key = s
-        .get(keys::OPENAI_API_KEY)
-        .map(|k| js::trim(k).to_string())
-        .filter(|k| !k.is_empty())
-        .or_else(|| env_trim("OPENAI_API_KEY"))?;
-    let model = s
-        .get(keys::OPENAI_MODEL)
-        .map(|k| js::trim(k).to_string())
-        .filter(|k| !k.is_empty())
-        .or_else(|| env_trim("OPENAI_MODEL"))
-        .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.into());
-    Some((key, model))
-}
-
 /// `minimaxTranslateConfig` : traduction par MiniMax demandée ET une clé
 /// MiniMax présente ; `None` sinon (et si les réglages sont illisibles).
 pub fn minimax_translate_config(s: &Settings) -> Option<OnlineTranslator> {
@@ -330,23 +307,9 @@ pub fn minimax_translate_config(s: &Settings) -> Option<OnlineTranslator> {
 /// `commentaryConfig`.
 pub fn commentary_config(s: &Settings) -> CommentaryConfig {
     let minimax = minimax_translate_config(s);
-    // « Moteur de traduction » choisi : l'embarqué ou MiniMax écartent OpenAI.
-    let openai = if minimax.is_some()
-        || matches!(
-            settings::translate_engine_choice(s),
-            Some("local" | "minimax")
-        ) {
-        None
-    } else {
-        openai_config(s)
-    };
-    let online = minimax.clone().or_else(|| {
-        openai.as_ref().map(|(key, model)| OnlineTranslator {
-            url: OPENAI_URL.into(),
-            key: key.clone(),
-            model: model.clone(),
-        })
-    });
+    // Seule voie en ligne : MiniMax (API compatible OpenAI), jamais sans choix
+    // explicite (« Moteur de traduction » ou case MiniMax des Paramètres).
+    let online = minimax.clone();
     let translate_model = match &online {
         Some(o) => o.model.clone(),
         None => settings::translate_local_model(s)
@@ -405,8 +368,6 @@ pub fn commentary_config(s: &Settings) -> CommentaryConfig {
         translate_model,
         translate_provider: if minimax.is_some() {
             TranslateProvider::Minimax
-        } else if openai.is_some() {
-            TranslateProvider::Openai
         } else {
             TranslateProvider::Ollama
         },
@@ -416,26 +377,23 @@ pub fn commentary_config(s: &Settings) -> CommentaryConfig {
         },
         batch: int_env("TRANSLATE_BATCH", 14.0, 1.0, 60.0) as usize,
         parallel: if online.is_some() {
-            // API en ligne (MiniMax, OpenAI) : 8 lots à la fois par défaut, comme Node.
+            // API en ligne (MiniMax) : 8 lots à la fois par défaut, comme Node.
             int_env("TRANSLATE_PARALLEL", 8.0, 1.0, 16.0) as usize
         } else {
             translate_parallel()
         },
         chunk_sec: int_env("COMMENTARY_CHUNK_SEC", 120.0, 30.0, 3600.0) as u32,
         disabled_reason: disabled_reason.map(String::from),
-        // Secours : réglable pour MiniMax (Paramètres) ; pour OpenAI, par
-        // `TRANSLATE_REPAIR_MODEL` seulement (jamais un nom de modèle MiniMax).
+        // Secours : réglable pour MiniMax (Paramètres), jamais en local.
         repair_model: if minimax.is_some() {
             settings::translate_repair_model(s)
-        } else if openai.is_some() {
-            env_trim("TRANSLATE_REPAIR_MODEL")
         } else {
             None
         },
     }
 }
 
-/// Quota ou crédit d'un service en ligne épuisé (MiniMax, OpenAI) : rien ne
+/// Quota ou crédit d'un service en ligne épuisé (MiniMax) : rien ne
 /// sert de réessayer tout de suite, ni d'enchaîner d'autres matchs.
 pub fn is_quota_error(msg: &str) -> bool {
     let m = msg.to_lowercase();
@@ -1661,17 +1619,6 @@ pub fn chat_body_for(
             "options".into(),
             json!({ "temperature": t, "top_p": 0.9, "num_ctx": ollama_num_ctx(), "num_predict": 1200 }),
         );
-    } else if cfg.translate_provider == TranslateProvider::Openai {
-        b.insert("messages".into(), messages);
-        b.insert("stream".into(), Value::Bool(false));
-        if json_mode {
-            b.insert("response_format".into(), json!({ "type": "json_object" }));
-        }
-        if jsre!(r"^(gpt-5|o\d)", "i").is_match(&cfg.translate_model) {
-            b.insert("reasoning_effort".into(), Value::from("low"));
-        } else {
-            b.insert("temperature".into(), t);
-        }
     } else if cfg.translate_provider == TranslateProvider::Minimax {
         b.insert("messages".into(), messages);
         b.insert("stream".into(), Value::Bool(false));
@@ -1773,7 +1720,7 @@ pub async fn chat_completion_for(
     let mut body = chat_body_for(system, user, cfg, temperature, json_mode, ids);
     let signal = o.signal.as_ref();
     let minimax = cfg.translate_provider == TranslateProvider::Minimax;
-    let online = minimax || cfg.translate_provider == TranslateProvider::Openai;
+    let online = minimax;
     let mut last = String::new();
     let mut attempt = 0;
     while attempt < 2 {
@@ -1894,7 +1841,7 @@ pub async fn chat_completion_for(
             attempt -= 1;
             continue;
         }
-        let api = if minimax { "API MiniMax" } else { "API OpenAI" };
+        let api = "API MiniMax";
         last = if online {
             match status {
                 401 => format!("{api} : clé refusée (vérifier la clé dans les paramètres)"),
@@ -2773,7 +2720,6 @@ mod tests {
             "API MiniMax : quota du forfait atteint (code 2056)",
             "MiniMax : Token Plan usage limit reached: Upgrade your Token Plan (code 2056)",
             "API MiniMax : crédit épuisé",
-            "API OpenAI : quota ou crédit épuisé (HTTP 429)",
         ] {
             assert!(is_quota_error(m), "{m}");
         }

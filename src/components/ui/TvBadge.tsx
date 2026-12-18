@@ -1,4 +1,4 @@
-import type { CupInfo, TvFr } from '@/lib/present';
+import type { CupInfo, TvFr } from '@/lib/dto';
 
 type Size = 'sm' | 'md';
 

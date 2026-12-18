@@ -41,7 +41,11 @@ export function parseClock(input: string): number | null {
   return null;
 }
 
-export { periodName } from '@/lib/linescore';
+/** Libellé lisible : « Q1 » … « Q4 », « Prol. », « Prol. 2 ». */
+export function periodName(period: number): string {
+  if (period <= 4) return `Q${period}`;
+  return period === 5 ? 'Prol.' : `Prol. ${period - 4}`;
+}
 
 /**
  * Libellé de la qualité vidéo dans le menu. En manuel, la qualité réellement

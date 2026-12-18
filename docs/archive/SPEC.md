@@ -1,5 +1,7 @@
 # BasketLand — Spécification technique
 
+> **ARCHIVE (spécification d'origine, 2026).** Ce document décrit l'intention de départ et n'est plus tenu à jour : Node, `better-sqlite3`, les ports 3000/8080 et plusieurs routes ou critères ont changé. L'état réel du produit est dans le [README](../../README.md) ; le schéma courant est dans `server/src/schema.rs`.
+
 Application web conteneurisée sur Unraid : replays NBA, calendrier complet, statistiques, et sous-titres français synchronisés sur l'audio original.
 
 ## Décisions validées
@@ -299,7 +301,7 @@ Le scraping vidéo ne doit pas bloquer le refresh du calendrier : tasks séparé
   groupe.
 - Volume : `/data` → SQLite + cache + jeton d'ingestion.
 - Port : `3000` (web). Le healthcheck interroge `/api/health` sur le même port
-  (`node -e "fetch(...)"`, pas de `curl` dans l'image slim).
+  (`basketland-server health`, pas de `curl` dans l'image).
 - Le serveur standalone **exige `HOSTNAME=0.0.0.0`** : sans lui il écoute sur le nom
   d'hôte de la machine au lieu de toutes les interfaces.
 - `HEALTHCHECK` sur `/api/health`.

@@ -9,7 +9,7 @@ mod media_kit;
 use axum::body::Body;
 use axum::http::{header, StatusCode};
 use basketland_server::state::AppState;
-use basketland_server::{app, auth, db, proxy, schema};
+use basketland_server::{app, auth, db, schema};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use rusqlite::Connection;
@@ -64,12 +64,7 @@ fn setup(with_users: bool) -> T {
     let dbh = db::Db::new(db_path.clone());
     let video = basketland_server::video::Video::new();
     let media = media_kit::test_media(&dbh, &video);
-    let mut st = AppState::with_media(
-        dbh,
-        proxy::Upstream::new("http://127.0.0.1:9"),
-        video,
-        media,
-    );
+    let mut st = AppState::with_media(dbh, video, media);
     st.static_dir = Some(out);
     T {
         _dir: dir,

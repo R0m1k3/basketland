@@ -50,6 +50,10 @@ export default function ReplayWatcher({ matchId, dateUtc, checkedAt }: { matchId
     setNow(Date.now());
   }, [matchId, apply]);
 
+  // Coup d'œil planifié après une recherche en cours : annulé au démontage.
+  const pendingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(pendingTimer.current), []);
+
   const check = useCallback(async () => {
     setSearching(true);
     setLastRequestAt(Date.now());
@@ -59,7 +63,10 @@ export default function ReplayWatcher({ matchId, dateUtc, checkedAt }: { matchId
       apply(d.video);
       setMessage(d.message ?? d.error ?? null);
       // Recherche encore en cours côté serveur : un coup d'œil un peu plus tôt.
-      if (d.pending) setTimeout(() => void poll(), 20_000);
+      if (d.pending) {
+        clearTimeout(pendingTimer.current);
+        pendingTimer.current = setTimeout(() => void poll(), 20_000);
+      }
     } catch (e) {
       if (e instanceof ApiError && e.status !== 0) {
         const d = (e.body ?? {}) as Reply;

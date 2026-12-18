@@ -1,6 +1,6 @@
-//! Sessions et règles d'accès des routes servies par Rust (mêmes règles que
-//! `src/middleware.ts`, `src/lib/authRoutes.ts` et `src/lib/auth.ts`). Les
-//! routes relayées à Node y sont toujours contrôlées par son middleware.
+//! Sessions et règles d'accès des routes : qui peut appeler quoi (session
+//! `bl_session` à renouvellement glissant, jeton d'ingestion, rôles).
+//! Les règles de chemins publics et protégés sont définies ici.
 
 use crate::db::{self, Db};
 use crate::time::iso_utc;

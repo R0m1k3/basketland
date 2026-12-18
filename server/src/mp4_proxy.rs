@@ -77,6 +77,22 @@ const URGENT_PARTS: u64 = 4;
 /// Blocs téléchargés en morceaux parallèles au début d'une plage (lecture, saut).
 const URGENT_BLOCKS: u64 = 3;
 
+/// Retire le bloc de la table `inflight` si la tâche s'arrête sans l'avoir
+/// fait (panique) : sinon chaque lecture de ce bloc attendrait pour toujours.
+struct InflightSlot {
+    cache: Mp4Cache,
+    key: String,
+    armed: bool,
+}
+
+impl Drop for InflightSlot {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cache.st().inflight.remove(&self.key);
+        }
+    }
+}
+
 /// Cache des blocs MP4 d'un proxy vidéo.
 #[derive(Clone)]
 pub struct Mp4Cache(Arc<Inner>);
@@ -195,6 +211,11 @@ impl Mp4Cache {
         let split = urgent && st.totals.get(file).is_some_and(|t| (k + 1) * BLOCK <= *t);
         let (me, fetch, file, key2) = (self.clone(), fetch.clone(), file.to_string(), key.clone());
         let fut: Fetch = async move {
+            let mut slot = InflightSlot {
+                cache: me.clone(),
+                key: key2.clone(),
+                armed: true,
+            };
             let r = match split {
                 true => match fetch_split(&fetch, k).await {
                     Ok(r) => Ok(r),
@@ -205,6 +226,7 @@ impl Mp4Cache {
             let out = {
                 let mut st = me.st();
                 st.inflight.remove(&key2);
+                slot.armed = false; // retrait fait, sous le même verrou
                 r.map(|(bytes, total)| {
                     st.totals.insert(file.clone(), total);
                     st.cache.set(&key2, bytes.clone(), bytes.len() as u64);

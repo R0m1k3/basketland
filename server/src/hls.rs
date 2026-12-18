@@ -260,8 +260,13 @@ fn js_trim_start(s: &str) -> &str {
 
 /// Réécrit la playlist média : chaque segment pointe vers le proxy
 /// (`segment.ts?v=…&s=…`), les URI de `#EXT-X-KEY` / `#EXT-X-MAP` vers
-/// `asset.ts?v=…&a=…`.
-pub fn rewrite_media_playlist(text: &str, ok_id: &str, variant_key: &str) -> String {
+/// `asset.ts?v=…&a=…`. Une `KEY` / `MAP` dont l'URI n'est pas reconnue est un
+/// refus (l'URL signée d'ok.ru ne doit pas être laissée en clair au client).
+pub fn rewrite_media_playlist(
+    text: &str,
+    ok_id: &str,
+    variant_key: &str,
+) -> Result<String, String> {
     let mut out: Vec<String> = Vec::new();
     for raw in split_lines(text) {
         let line = js_trim(raw);
@@ -269,7 +274,7 @@ pub fn rewrite_media_playlist(text: &str, ok_id: &str, variant_key: &str) -> Str
             continue;
         }
         if line.starts_with('#') {
-            out.push(rewrite_uri_attribute(line, ok_id, variant_key));
+            out.push(rewrite_uri_attribute(line, ok_id, variant_key)?);
             continue;
         }
         let name = last_path_part(line);
@@ -282,34 +287,42 @@ pub fn rewrite_media_playlist(text: &str, ok_id: &str, variant_key: &str) -> Str
             encode_uri_component(name)
         ));
     }
-    out.join("\n") + "\n"
+    Ok(out.join("\n") + "\n")
 }
 
 /// Réécrit l'attribut `URI="..."` d'une balise `#EXT-X-KEY` / `#EXT-X-MAP`
 /// vers `/asset.ts` : on ne garde que le NOM du fichier, servi depuis le
 /// dossier de la variante (résolu côté serveur).
-fn rewrite_uri_attribute(line: &str, ok_id: &str, variant_key: &str) -> String {
+fn rewrite_uri_attribute(line: &str, ok_id: &str, variant_key: &str) -> Result<String, String> {
     static T: OnceLock<Regex> = OnceLock::new();
     static U: OnceLock<Regex> = OnceLock::new();
     if !re(&T, r"^#EXT-X-(KEY|MAP)").is_match(line) {
-        return line.to_string();
+        return Ok(line.to_string());
     }
     let Some(c) = re(&U, r#"URI="([^"]+)""#).captures(line) else {
-        return line.to_string();
+        // METHOD=NONE (pas de clé) passe ; une clé sans URI lisible est refusée.
+        return if line.contains("METHOD=NONE") {
+            Ok(line.to_string())
+        } else {
+            Err("clé de chiffrement sans URI reconnue".into())
+        };
     };
     let whole = c.get(0).expect("match");
     let uri = &c[1];
     let name = last_path_part(uri);
-    let repl = if asset_name_re().is_match(name) {
-        format!(
-            "URI=\"/api/video/{ok_id}/asset.ts?v={}&a={}\"",
-            encode_uri_component(variant_key),
-            encode_uri_component(name)
-        )
-    } else {
-        format!("URI=\"{uri}\"")
-    };
-    format!("{}{repl}{}", &line[..whole.start()], &line[whole.end()..])
+    if !asset_name_re().is_match(name) {
+        return Err(format!("URI de clé ou d'init non reconnue : {name}"));
+    }
+    let repl = format!(
+        "URI=\"/api/video/{ok_id}/asset.ts?v={}&a={}\"",
+        encode_uri_component(variant_key),
+        encode_uri_component(name)
+    );
+    Ok(format!(
+        "{}{repl}{}",
+        &line[..whole.start()],
+        &line[whole.end()..]
+    ))
 }
 
 /// Durée moyenne des segments d'une playlist média (#EXTINF), à défaut
@@ -409,10 +422,10 @@ MEDIUM00002.ts
 
     #[test]
     fn media_segments_vers_le_proxy() {
-        let out = rewrite_media_playlist(MEDIA, "16656495217324", "sd");
+        let out = rewrite_media_playlist(MEDIA, "16656495217324", "sd").unwrap();
         assert!(out.contains("/api/video/16656495217324/segment.ts?v=sd&s=MEDIUM00000.ts"));
         assert!(out.contains("MEDIUM00002.ts"));
-        let out = rewrite_media_playlist(MEDIA, "1", "sd");
+        let out = rewrite_media_playlist(MEDIA, "1", "sd").unwrap();
         assert!(out.contains("#EXTINF:6.073367,"));
         assert!(out.contains("#EXT-X-TARGETDURATION:7"));
         assert_eq!(out.matches("segment.ts").count(), 3);
@@ -420,11 +433,27 @@ MEDIUM00002.ts
 
     #[test]
     fn media_cle_et_init_vers_asset() {
-        let src = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://vd1.okcdn.ru/k/key.bin\",IV=0x1\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://h/k/../x?y\"\n#EXTINF:6,\nA00001.ts\nhttps://h/dir/A00002.ts\nnot-a-segment.mp4\n";
+        let src = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://vd1.okcdn.ru/k/key.bin\",IV=0x1\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6,\nA00001.ts\nhttps://h/dir/A00002.ts\nnot-a-segment.mp4\n";
         assert_eq!(
-            rewrite_media_playlist(src, "123", "hd"),
-            "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"/api/video/123/asset.ts?v=hd&a=key.bin\",IV=0x1\n#EXT-X-MAP:URI=\"/api/video/123/asset.ts?v=hd&a=init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://h/k/../x?y\"\n#EXTINF:6,\n/api/video/123/segment.ts?v=hd&s=A00001.ts\n/api/video/123/segment.ts?v=hd&s=A00002.ts\n"
+            rewrite_media_playlist(src, "123", "hd").unwrap(),
+            "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"/api/video/123/asset.ts?v=hd&a=key.bin\",IV=0x1\n#EXT-X-MAP:URI=\"/api/video/123/asset.ts?v=hd&a=init.mp4\"\n#EXTINF:6,\n/api/video/123/segment.ts?v=hd&s=A00001.ts\n/api/video/123/segment.ts?v=hd&s=A00002.ts\n"
         );
+    }
+
+    #[test]
+    fn media_cle_inconnue_refusee() {
+        for uri in [
+            "https://h/k/../x?y",
+            "https://h/k/",
+            "data:text/plain;base64,AAAA",
+        ] {
+            let src = format!(
+                "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"{uri}\"\n#EXTINF:6,\nA00001.ts\n"
+            );
+            assert!(rewrite_media_playlist(&src, "1", "hd").is_err(), "{uri}");
+        }
+        let sans = "#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:6,\nA00001.ts\n";
+        assert!(rewrite_media_playlist(sans, "1", "hd").is_ok());
     }
 
     #[test]
@@ -540,7 +569,7 @@ MEDIUM00002.ts
         assert!(!out.contains("vkuser.net"));
         assert_eq!(out.matches("#EXTM3U").count(), 1);
         let source = media.lines().filter(|l| is_segment_name(l)).count();
-        let out = rewrite_media_playlist(&media, "16656495217324", "sd");
+        let out = rewrite_media_playlist(&media, "16656495217324", "sd").unwrap();
         assert_eq!(out.matches("segment.ts").count(), source);
     }
 }

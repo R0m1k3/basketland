@@ -24,8 +24,8 @@ navigateur ──► basketland-server (Rust, :3012)
                  └── le reste : export statique de l'interface (BL_STATIC_DIR=out/)
 ```
 
-Le relais vers Node reste dans le binaire pour le développement de
-l'interface (`next dev` derrière Rust, sans `BL_STATIC_DIR`).
+Plus de relais vers Node : `BL_STATIC_DIR` est obligatoire. Pour développer
+l'interface, `npm run dev` (3013) relaie `/api` au serveur Rust (3012).
 
 ## Règles de la migration
 
@@ -69,8 +69,6 @@ l'interface (`next dev` derrière Rust, sans `BL_STATIC_DIR`).
 cargo test --manifest-path server/Cargo.toml   # tests du serveur Rust
 npm run build                                  # export statique de l'interface (out/)
 BL_STATIC_DIR=out server/target/debug/basketland-server   # ou `npm start`
-# interface avec rechargement à chaud : Next en développement derrière Rust
-npm run dev & BL_NODE_CMD= server/target/debug/basketland-server
 ```
 
 Variables du serveur Rust :
@@ -79,10 +77,7 @@ Variables du serveur Rust :
 |----------|--------|------|
 | `PORT` | `3012` | Port public. |
 | `BL_LISTEN_HOST` | `0.0.0.0` | Interface d'écoute. |
-| `BL_STATIC_DIR` | | Dossier de l'export statique de l'interface (`/app/out` dans l'image) : Rust le sert et ne lance pas Node. Sans lui, tout ce qui n'est pas routé est relayé à Node (développement). |
-| `BL_NODE_PORT` | `3013` | Port interne de Next.js. |
-| `BL_NODE_CMD` | `node --disable-warning=ExperimentalWarning server.js` | Sans `BL_STATIC_DIR` : commande de l'application Node relayée ; vide : Node lancé à part (`npm run dev`, sur 3013). |
-| `BL_NODE_URL` | `http://127.0.0.1:$BL_NODE_PORT` | Adresse de l'application Node relayée. |
+| `BL_STATIC_DIR` | | **Obligatoire.** Dossier de l'export statique de l'interface (`/app/out` dans l'image) : Rust le sert, le serveur refuse de démarrer sans lui. Plus de Node. |
 | `DB_PATH`, `DATA_DIR` | comme Node | Emplacement de la base SQLite. |
 | `DISABLE_CRON` | | `1` : le cron ne tourne pas. |
 | `INGEST_TOKEN` | fichier `$DATA_DIR/ingest_token` | Jeton de `POST /api/ingest`, comme Node. |

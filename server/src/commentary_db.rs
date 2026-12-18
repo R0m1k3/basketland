@@ -12,9 +12,7 @@ use rusqlite::{named_params, Connection, Row};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-pub(crate) fn now_iso() -> String {
-    crate::time::iso_utc(chrono::Utc::now())
-}
+pub(crate) use crate::time::now_iso;
 
 pub(crate) use crate::db::tx;
 
