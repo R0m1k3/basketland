@@ -94,7 +94,7 @@ pub fn prune_backups(dir: &Path, keep: usize) -> usize {
             days.push((d, e.path()));
         }
     }
-    days.sort_by(|a, b| b.0.cmp(&a.0));
+    days.sort_by_key(|d| std::cmp::Reverse(d.0));
     days.iter()
         .skip(keep)
         .filter(|(_, p)| std::fs::remove_file(p).is_ok())
