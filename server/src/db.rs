@@ -433,7 +433,7 @@ pub fn player_stats(c: &Connection, id: i64) -> rusqlite::Result<Vec<PlayerStat>
 /// Lignes d'une requête, colonnes dans l'ordre du SELECT (comme `all()` de node:sqlite).
 fn rows_as_objects(c: &Connection, sql: &str, id: i64) -> rusqlite::Result<Vec<Value>> {
     let mut st = c.prepare(sql)?;
-    let names: Vec<String> = st.column_names().into_iter().map(str::to_string).collect();
+    let names: Vec<String> = st.column_names().map(str::to_string).collect();
     let rows = st.query_map([id], |r| {
         let mut m = serde_json::Map::new();
         for (i, n) in names.iter().enumerate() {

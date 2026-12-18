@@ -90,7 +90,7 @@ pub fn clear_anchors(c: &Connection, match_id: i64, methods: &[&str]) -> rusqlit
 /// Ancres d'un match telles que les rend `getAnchors` (toutes les colonnes, par `video_ts`).
 pub fn anchors_json(c: &Connection, match_id: i64) -> rusqlite::Result<Vec<Value>> {
     let mut st = c.prepare("SELECT * FROM sync_anchors WHERE match_id = ?1 ORDER BY video_ts")?;
-    let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
+    let names: Vec<String> = st.column_names().map(|s| s.to_string()).collect();
     let rows = st.query_map([match_id], |r| {
         let mut m = Map::new();
         for (i, n) in names.iter().enumerate() {
