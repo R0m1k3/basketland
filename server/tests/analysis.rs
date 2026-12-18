@@ -1361,3 +1361,56 @@ async fn delai_depasse_arrete_le_travail() {
         s => panic!("{s:?}"),
     }
 }
+
+// ------------------------------------------------------------------ R2 : rien d'externe sous le verrou de la file
+
+/// Pendant le démarrage d'une analyse, aucune lecture (base, ffmpeg) ne se
+/// fait sous le verrou de la file : un autre fil peut lire l'état.
+#[tokio::test]
+async fn pas_de_lecture_sous_le_verrou_de_la_file() {
+    let _l = LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("DATA_DIR", dir.path());
+    let db = fresh_db(dir.path());
+    insert(&db, 1, Some(""), 24, None);
+    let viewers: &'static Viewers = Box::leak(Box::default());
+    let slot: Arc<Mutex<Option<Analysis>>> = Arc::default();
+    let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (s2, b2) = (slot.clone(), blocked.clone());
+    let probing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let svc = Analysis::with_options(
+        db.clone(),
+        deps_unused(),
+        AnalysisOptions {
+            viewers,
+            clock: Arc::new(|| basketland_server::media::viewers::now_ms()),
+            ffmpeg_available: Arc::new(move || {
+                // Les lectures de la sonde elle-même ne la relancent pas.
+                let svc = s2.lock().unwrap().clone();
+                if let Some(svc) =
+                    svc.filter(|_| !probing.swap(true, std::sync::atomic::Ordering::SeqCst))
+                {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = svc.status(1);
+                        let _ = tx.send(());
+                    });
+                    if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                        b2.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    probing.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+                true
+            }),
+        },
+    );
+    *slot.lock().unwrap() = Some(svc.clone());
+    svc.set_runner(Some(Arc::new(|_job, _progress, _hooks| {
+        Box::pin(async { std::future::pending().await })
+    })));
+    svc.enqueue(1, Default::default());
+    assert!(
+        !blocked.load(std::sync::atomic::Ordering::SeqCst),
+        "lecture sous le verrou de la file"
+    );
+}

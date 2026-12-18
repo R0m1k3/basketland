@@ -1019,14 +1019,34 @@ impl Analysis {
         {
             t.abort();
         }
-        // Lu avant le verrou de la file (la traduction a le sien).
-        let reserved = self.gpu_reserved();
-        let to_start = {
+        // Tout ce qui vient de la base (ou de ffmpeg) est lu AVANT le verrou de
+        // la file : un fil lent ne la bloque pas. Si la file a reçu entre-temps
+        // un match qu'on n'a pas lu, on recommence.
+        let to_start = loop {
+            let queued: Vec<(i64, bool)> = self
+                .st()
+                .queue
+                .iter()
+                .map(|j| (j.match_id, j.background))
+                .collect();
+            let reserved = self.gpu_reserved();
+            let night = !queued.iter().any(|(_, bg)| *bg) || self.in_night_window();
+            let unavailable: std::collections::HashMap<i64, bool> = queued
+                .iter()
+                .map(|(id, _)| (*id, self.unavailable_reason(*id).is_some()))
+                .collect();
             let mut st = self.st();
+            if st
+                .queue
+                .iter()
+                .any(|j| !unavailable.contains_key(&j.match_id))
+            {
+                continue;
+            }
             let mut to_start = Vec::new();
             while st.running.len() < max_parallel() && !st.queue.is_empty() {
                 // Analyse de fond hors de la fenêtre autorisée : abandonnée.
-                if st.queue.iter().any(|j| j.background) && !self.in_night_window() {
+                if st.queue.iter().any(|j| j.background) && !night {
                     st.queue.retain(|j| !j.background);
                 }
                 // Pendant une lecture, ou pendant une traduction, les
@@ -1040,7 +1060,8 @@ impl Analysis {
                     break;
                 };
                 let job = st.queue.remove(i);
-                if st.run(job.match_id).is_some() || self.unavailable_reason(job.match_id).is_some()
+                if st.run(job.match_id).is_some()
+                    || unavailable.get(&job.match_id).copied().unwrap_or(true)
                 {
                     continue;
                 }
@@ -1056,7 +1077,7 @@ impl Analysis {
                 ));
                 to_start.push((id, job));
             }
-            to_start
+            break to_start;
         };
         for (id, job) in to_start {
             self.start(id, job);

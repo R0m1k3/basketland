@@ -1200,11 +1200,8 @@ impl Commentary {
     }
 
     /// `outsideWindow` : travail de fond hors de la fenêtre (et personne ne regarde ce match).
-    fn outside_window(&self, job: &Job) -> bool {
-        !job.viewer
-            && !job.explicit()
-            && !self.viewer_active(job.match_id)
-            && !self.in_night_window()
+    fn outside_window(&self, job: &Job, night: bool) -> bool {
+        !job.viewer && !job.explicit() && !self.viewer_active(job.match_id) && !night
     }
 
     /// `mustWait` : travail de fond (ou explicite, fiche fermée) qui attend :
@@ -1269,11 +1266,39 @@ impl Commentary {
         {
             t.abort();
         }
-        let start = {
+        // Tout ce qui vient de la base (ou de ffmpeg) est lu AVANT le verrou de
+        // la file : un fil lent ne la bloque pas. Si la file a reçu entre-temps
+        // un match qu'on n'a pas lu, on recommence.
+        let start = loop {
+            struct Probe {
+                unavailable: bool,
+                done: bool,
+                ok_id: Option<String>,
+            }
+            let ids: Vec<i64> = self.st().queue.iter().map(|j| j.match_id).collect();
+            let quota_config = self.quota_config();
+            let night = self.in_night_window();
+            let disabled = self.disabled_reason().is_some();
+            let probes: HashMap<i64, Probe> = ids
+                .iter()
+                .map(|id| {
+                    (
+                        *id,
+                        Probe {
+                            unavailable: self.unavailable_reason(*id).is_some(),
+                            done: self.done(*id),
+                            ok_id: self.get_match(*id).and_then(|m| m.video_ok_id),
+                        },
+                    )
+                })
+                .collect();
             let mut st = self.st();
+            if st.queue.iter().any(|j| !probes.contains_key(&j.match_id)) {
+                continue;
+            }
             let mut start = None;
             if let Some(q) = st.quota.clone() {
-                if self.now() < q.until && q.config == self.quota_config() {
+                if self.now() < q.until && q.config == quota_config {
                     if !st.queue.is_empty() {
                         self.schedule_repump();
                     }
@@ -1286,7 +1311,7 @@ impl Commentary {
                 let queue = std::mem::take(&mut st.queue);
                 st.queue = queue
                     .into_iter()
-                    .filter(|j| !self.outside_window(j))
+                    .filter(|j| !self.outside_window(j, night))
                     .collect();
                 // Ceux des spectateurs partent toujours ; ceux de fond quand personne ne regarde.
                 let Some(i) = st.queue.iter().position(|j| !self.must_wait(j)) else {
@@ -1296,12 +1321,11 @@ impl Commentary {
                     break;
                 };
                 let job = st.queue.remove(i);
-                if self.disabled_reason().is_some()
-                    || self.unavailable_reason(job.match_id).is_some()
-                {
+                let probe = &probes[&job.match_id];
+                if disabled || probe.unavailable {
                     continue;
                 }
-                if !job.force && self.done(job.match_id) {
+                if !job.force && probe.done {
                     continue;
                 }
                 st.next_id += 1;
@@ -1309,7 +1333,7 @@ impl Commentary {
                 let signal = AbortSignal::new();
                 st.running = Some(Running {
                     id,
-                    ok_id: self.get_match(job.match_id).and_then(|m| m.video_ok_id),
+                    ok_id: probe.ok_id.clone(),
                     job: job.clone(),
                     progress: None,
                     pace: None,
@@ -1319,7 +1343,7 @@ impl Commentary {
                 });
                 start = Some((id, job, signal, st.queue.len()));
             }
-            start
+            break start;
         };
         if let Some((id, job, signal, waiting)) = start {
             self.start(id, job, signal, waiting);

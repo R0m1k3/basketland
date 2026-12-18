@@ -1873,3 +1873,54 @@ async fn reprise_avec_une_autre_duree_garde_les_troncons() {
             .unwrap();
     assert_eq!(row.chunk_sec, Some(60.0));
 }
+
+// ------------------------------------------------------------------ R2 : rien d'externe sous le verrou de la file
+
+/// Pendant le démarrage d'un travail, aucune lecture (base, ffmpeg) ne se fait
+/// sous le verrou de la file : un autre fil peut lire l'état.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pas_de_lecture_sous_le_verrou_de_la_file() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _g = LOCK.lock().await;
+    let dir = env_setup();
+    let db = fresh_db(dir.path());
+    insert_match(&db, A, Some(DURATION));
+    let viewers: &'static basketland_server::media::viewers::Viewers = Box::leak(Box::default());
+    let slot: Arc<Mutex<Option<Commentary>>> = Arc::default();
+    let blocked = Arc::new(AtomicBool::new(false));
+    let probing = Arc::new(AtomicBool::new(false));
+    let (s2, b2) = (slot.clone(), blocked.clone());
+    let (deps, _) = fake_deps(Fake::default());
+    let svc = Commentary::with_options(
+        db.clone(),
+        deps,
+        cm::CommentaryOptions {
+            viewers,
+            clock: Arc::new(basketland_server::media::viewers::now_ms),
+            ffmpeg_available: Arc::new(move || {
+                let svc = s2.lock().unwrap().clone();
+                // Les lectures de la sonde elle-même ne la relancent pas.
+                if let Some(svc) = svc.filter(|_| !probing.swap(true, Ordering::SeqCst)) {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = svc.status(A);
+                        let _ = tx.send(());
+                    });
+                    if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                        b2.store(true, Ordering::SeqCst);
+                    }
+                    probing.store(false, Ordering::SeqCst);
+                }
+                true
+            }),
+        },
+    );
+    *slot.lock().unwrap() = Some(svc.clone());
+    let g = Gated::default();
+    svc.set_runner(Some(g.runner(false, None)));
+    svc.enqueue(A, opts(true, false, false));
+    assert!(
+        !blocked.load(Ordering::SeqCst),
+        "lecture sous le verrou de la file"
+    );
+}
