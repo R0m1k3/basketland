@@ -51,7 +51,6 @@ use crate::media::viewers::{viewers, Viewers};
 use crate::vf_sync::{find_breaks, to_timed_plays, BreakInfo, ResolvedAnchor, TimedPlay};
 use serde_json::{Map, Value};
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
