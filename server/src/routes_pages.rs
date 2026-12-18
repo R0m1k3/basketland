@@ -120,9 +120,12 @@ pub async fn session(State(st): State<AppState>, uri: OriginalUri, headers: Head
     let mut res = ok(body);
     if let Some(s) = s.filter(|s| s.renewed) {
         if let Some(token) = auth::cookie(&headers, auth::SESSION_COOKIE) {
-            if let Some(v) =
-                auth::session_cookie(&token, &s.expires_at, auth::is_https(&headers), Utc::now())
-            {
+            if let Some(v) = auth::session_cookie(
+                &token,
+                &s.expires_at,
+                auth::secure_cookie(&headers),
+                Utc::now(),
+            ) {
                 res.headers_mut().append(header::SET_COOKIE, v);
             }
         }

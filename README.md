@@ -142,7 +142,7 @@ Vérification :
 
 ```bash
 docker logs -f basketland          # doit afficher « Ready »
-curl -s http://localhost:3012/api/health
+curl -s http://localhost:3012/api/health   # {"ok":true}
 ```
 
 Puis l'application est accessible sur `http://<IP-DU-NAS>:3012`.
@@ -255,14 +255,25 @@ encore sur l'ancienne image.
 ## Connexion et utilisateurs
 
 Tout le site (pages et API) est réservé aux comptes connectés. Restent publics :
-`/api/health` (healthcheck Docker), `/api/ingest` (protégé par son propre jeton) et
+`/api/health` (healthcheck Docker, répond seulement `{"ok": true|false}` ; le détail
+— base, dernières synchronisations — est dans `/api/admin/health`, réservé aux
+administrateurs), `/api/ingest` (protégé par son propre jeton) et
 `/api/auth/device/start|poll` (connexion d'une TV par code, voir plus bas).
 
 - **Premier démarrage** : tant qu'aucun compte n'existe, toute page mène à
   `/setup`, qui crée le compte **administrateur** (identifiant + mot de passe de
   8 caractères minimum). Cette page disparaît ensuite.
 - **Connexion** : `/login`. La session (cookie httpOnly) dure 30 jours et se
-  prolonge tant qu'elle sert. 5 échecs de connexion → 1 minute d'attente.
+  prolonge tant qu'elle sert. 5 échecs sur un compte depuis une même adresse →
+  1 minute d'attente pour ce couple adresse + compte, puis 2, 4, 8 et 15 minutes
+  en cas de récidive (oublié après 24 h ou une connexion réussie) ; 20 échecs
+  depuis une adresse, tous comptes confondus → la même attente pour l'adresse.
+  Un tiers ne peut donc pas bloquer votre compte depuis une autre adresse.
+  Deux vérifications de mot de passe au plus tournent en même temps ; au-delà
+  de 3 s d'attente, la réponse est « Serveur occupé » (429).
+- **TV connectée par code** : sa session n'a jamais les droits
+  d'administration, même validée par un administrateur. La page `/appareil`
+  affiche l'adresse IP de la TV qui demande l'accès.
 - **Paramètres** (`/parametres`, icône d'engrenage en haut à droite) : chacun y
   change son mot de passe et se déconnecte, et voit en bas la version en
   service (commit et date de l'image). Un administrateur y gère aussi les
@@ -309,6 +320,41 @@ Tout le site (pages et API) est réservé aux comptes connectés. Restent public
 
   redéfinit le mot de passe (et crée le compte en administrateur s'il n'existe
   pas), puis ferme ses sessions ouvertes.
+
+## Sécurité derrière un proxy HTTPS
+
+L'app est prévue derrière un proxy inverse HTTPS (Nginx Proxy Manager, Caddy,
+Traefik…).
+
+- **Adresse du client** : c'est celle de la connexion TCP. Les en-têtes
+  `X-Forwarded-For`, `X-Real-IP` et `X-Forwarded-Proto` ne sont lus que si la
+  connexion vient d'un proxy de confiance, listé dans `BL_TRUSTED_PROXIES`
+  (CIDR ou adresses IPv4/IPv6, séparés par des virgules ; `none` = aucun).
+  `X-Forwarded-For` est lu de droite à gauche en sautant les proxys de
+  confiance. Par défaut (variable vide) : `127.0.0.0/8, ::1/128, 10.0.0.0/8,
+  172.16.0.0/12, 192.168.0.0/16, fc00::/7`, soit un proxy sur le même hôte
+  (pont Docker) ou sur le réseau local. Avec ce défaut, une machine du réseau
+  local qui joint directement le port 3012 peut annoncer une fausse adresse :
+  restreignez la liste à l'adresse du proxy, par exemple
+  `BL_TRUSTED_PROXIES=172.17.0.1` (proxy sur le même hôte, pont Docker par
+  défaut) ou `BL_TRUSTED_PROXIES=192.168.1.20` (proxy sur une autre machine), et
+  liez le port à une seule adresse (`127.0.0.1:3012:3012` ou
+  `<IP du NAS>:3012:3012`). Une entrée illisible est signalée au démarrage
+  (`docker logs`) et ignorée.
+- **Cookie de session `Secure`** : `BL_COOKIE_SECURE=auto` (défaut) le pose
+  quand le proxy de confiance annonce HTTPS (`X-Forwarded-Proto: https`) ; `1`
+  le pose toujours (la connexion en HTTP simple sur le réseau local ne marche
+  plus) ; `0` jamais.
+- **En-têtes** sur toutes les réponses : `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, une
+  `Content-Security-Policy` (scripts et styles du site seulement, plus les
+  scripts en ligne de Next ; vidéo et worker de hls.js en `blob:` ; images du
+  site et en HTTPS ; aucune connexion vers un autre site ; pas d'affichage dans
+  un cadre), et `Strict-Transport-Security` quand la requête est arrivée en
+  HTTPS par le proxy de confiance.
+- **Conteneur** : `docker-compose.yml` active `no-new-privileges` et donne,
+  en commentaire, les capacités à garder avec `cap_drop: [ALL]` (à essayer
+  sur le NAS avant de les activer).
 
 ## Application Android (téléphone, Android TV, Google TV, Fire TV)
 

@@ -775,7 +775,7 @@ CREATE TABLE audio_profiles (match_id INTEGER PRIMARY KEY, ok_id TEXT NOT NULL, 
   rms_db_json TEXT NOT NULL, cuts_json TEXT NOT NULL DEFAULT '[]', analyzed_at TEXT NOT NULL);
 CREATE TABLE ingest_log (id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, ok INTEGER DEFAULT 0, detail TEXT DEFAULT '');
 CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL DEFAULT 'x', last_login_at TEXT);
-CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, label TEXT);
 ";
 
 struct Base {
@@ -826,7 +826,7 @@ fn base() -> Base {
     )
     .unwrap();
     c.execute(
-        "INSERT INTO sessions VALUES (?1, 1, 'x', ?2)",
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, 1, 'x', ?2)",
         [
             auth::hash_token("jeton-valide"),
             iso(Utc::now() + Days::days(30)),

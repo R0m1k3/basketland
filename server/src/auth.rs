@@ -205,7 +205,9 @@ pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
-/// `isHttps` : `X-Forwarded-Proto` d'abord (proxy inverse), sinon la connexion (HTTP ici).
+/// `isHttps` : `X-Forwarded-Proto` du proxy inverse, sinon la connexion (HTTP ici).
+/// L'en-tête n'arrive jusqu'ici que d'un proxy de confiance : [`crate::client::prepare`]
+/// le retire des requêtes des autres pairs.
 pub fn is_https(headers: &HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
@@ -213,6 +215,47 @@ pub fn is_https(headers: &HeaderMap) -> bool {
         .and_then(|v| v.split(',').next())
         .map(|v| v.trim().eq_ignore_ascii_case("https"))
         .unwrap_or(false)
+}
+
+/// Attribut `Secure` du cookie de session (`BL_COOKIE_SECURE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CookieSecure {
+    /// Défaut : `Secure` si la requête est arrivée en HTTPS chez un proxy de confiance.
+    Auto,
+    /// `1` : toujours (le cookie n'est alors plus envoyé en HTTP simple).
+    Always,
+    /// `0` : jamais.
+    Never,
+}
+
+impl CookieSecure {
+    pub fn parse(raw: &str) -> CookieSecure {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => CookieSecure::Always,
+            "0" | "false" | "no" | "off" => CookieSecure::Never,
+            _ => CookieSecure::Auto,
+        }
+    }
+
+    pub fn from_env() -> CookieSecure {
+        static M: std::sync::OnceLock<CookieSecure> = std::sync::OnceLock::new();
+        *M.get_or_init(|| {
+            CookieSecure::parse(&std::env::var("BL_COOKIE_SECURE").unwrap_or_default())
+        })
+    }
+
+    pub fn secure(self, https: bool) -> bool {
+        match self {
+            CookieSecure::Auto => https,
+            CookieSecure::Always => true,
+            CookieSecure::Never => false,
+        }
+    }
+}
+
+/// Le cookie de session de cette requête porte-t-il `Secure` ?
+pub fn secure_cookie(headers: &HeaderMap) -> bool {
+    CookieSecure::from_env().secure(is_https(headers))
 }
 
 /// En-tête `Set-Cookie` du renouvellement glissant (comme `setSessionCookie`).
@@ -341,6 +384,19 @@ mod tests {
             hash_token("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn cookie_secure_selon_bl_cookie_secure() {
+        use CookieSecure::*;
+        assert_eq!(CookieSecure::parse(""), Auto);
+        assert_eq!(CookieSecure::parse("auto"), Auto);
+        assert_eq!(CookieSecure::parse(" 1 "), Always);
+        assert_eq!(CookieSecure::parse("TRUE"), Always);
+        assert_eq!(CookieSecure::parse("0"), Never);
+        assert!(Auto.secure(true) && !Auto.secure(false));
+        assert!(Always.secure(false));
+        assert!(!Never.secure(true));
     }
 
     #[test]

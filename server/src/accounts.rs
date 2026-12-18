@@ -12,7 +12,9 @@ use rand::RngCore;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const PASSWORD_MIN: usize = 8;
 const PASSWORD_MAX: usize = 200;
@@ -89,6 +91,67 @@ fn is_role(v: Option<&Value>) -> Option<&'static str> {
     }
 }
 
+// ---------------------------------------------------------------- calculs scrypt limités (S1b)
+
+/// Calculs scrypt simultanés (32 Mo et ≈ 0,1 s de processeur chacun).
+pub const SCRYPT_SLOTS: usize = 2;
+/// Attente maximale d'une place avant de répondre 429.
+const SCRYPT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+pub const MSG_BUSY: &str = "Serveur occupé : réessayez dans quelques secondes.";
+
+fn scrypt_slots() -> &'static Arc<Semaphore> {
+    static S: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    S.get_or_init(|| Arc::new(Semaphore::new(SCRYPT_SLOTS)))
+}
+
+/// Place réservée pour un calcul scrypt : exigée par [`verify_password`] et par les
+/// opérations qui hachent un mot de passe reçu par HTTP.
+pub struct ScryptPermit {
+    _permit: OwnedSemaphorePermit,
+}
+
+impl ScryptPermit {
+    /// Attend une place, au plus quelques secondes (`None` : serveur occupé → 429).
+    pub async fn acquire() -> Option<ScryptPermit> {
+        let s = scrypt_slots().clone();
+        match tokio::time::timeout(SCRYPT_WAIT, s.acquire_owned()).await {
+            Ok(Ok(p)) => Some(ScryptPermit { _permit: p }),
+            _ => None,
+        }
+    }
+
+    /// Place libre tout de suite, sinon `None`.
+    pub fn try_now() -> Option<ScryptPermit> {
+        scrypt_slots()
+            .clone()
+            .try_acquire_owned()
+            .ok()
+            .map(|p| ScryptPermit { _permit: p })
+    }
+}
+
+static SCRYPT_RUNNING: AtomicUsize = AtomicUsize::new(0);
+static SCRYPT_PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// Plus grand nombre de calculs scrypt simultanés observé depuis le démarrage.
+pub fn scrypt_peak() -> usize {
+    SCRYPT_PEAK.load(Ordering::SeqCst)
+}
+
+/// Un calcul scrypt, compté (voir [`scrypt_peak`]).
+fn scrypt_counted(
+    password: &[u8],
+    salt: &[u8],
+    params: &scrypt::Params,
+    out: &mut [u8],
+) -> Result<(), scrypt::errors::InvalidOutputLen> {
+    let n = SCRYPT_RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
+    SCRYPT_PEAK.fetch_max(n, Ordering::SeqCst);
+    let r = scrypt::scrypt(password, salt, params, out);
+    SCRYPT_RUNNING.fetch_sub(1, Ordering::SeqCst);
+    r
+}
+
 // ---------------------------------------------------------------- mots de passe
 
 /// `scrypt$N$r$p$sel$empreinte` (base64), comme `hashPassword` et scripts/reset-password.mjs.
@@ -98,7 +161,7 @@ pub fn hash_password(password: &str) -> String {
     let params =
         scrypt::Params::new(SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P, KEY_LEN).expect("paramètres scrypt");
     let mut key = [0u8; KEY_LEN];
-    scrypt::scrypt(password.as_bytes(), &salt, &params, &mut key).expect("scrypt");
+    scrypt_counted(password.as_bytes(), &salt, &params, &mut key).expect("scrypt");
     format!(
         "scrypt${}${SCRYPT_R}${SCRYPT_P}${}${}",
         1u32 << SCRYPT_LOG_N,
@@ -133,8 +196,9 @@ fn b64_lenient(s: &str) -> Vec<u8> {
     engine.decode(trimmed).unwrap_or_default()
 }
 
-/// Vérifie un mot de passe contre une empreinte stockée (temps constant).
-pub fn verify_password(password: &str, stored: &str) -> bool {
+/// Vérifie un mot de passe contre une empreinte stockée (temps constant). La place
+/// réservée ([`ScryptPermit`]) borne le nombre de calculs simultanés.
+pub fn verify_password(password: &str, stored: &str, _slot: &ScryptPermit) -> bool {
     let parts: Vec<&str> = stored.split('$').collect();
     if parts.len() != 6 || parts[0] != "scrypt" {
         return false;
@@ -164,40 +228,68 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
         return false;
     };
     let mut got = vec![0u8; expected.len()];
-    if scrypt::scrypt(password.as_bytes(), &salt, &params, &mut got).is_err() {
+    if scrypt_counted(password.as_bytes(), &salt, &params, &mut got).is_err() {
         return false;
     }
     subtle::ConstantTimeEq::ct_eq(got.as_slice(), expected.as_slice()).into()
 }
 
 /// Vérification factice (identifiant inconnu) : même temps de réponse.
-fn dummy_verify(password: &str) -> bool {
+fn dummy_verify(password: &str, slot: &ScryptPermit) -> bool {
     static H: OnceLock<String> = OnceLock::new();
     let h = H.get_or_init(|| {
         let mut b = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut b);
         hash_password(&hex::encode(b))
     });
-    let _ = verify_password(password, h);
+    let _ = verify_password(password, h, slot);
     false
 }
 
-// ---------------------------------------------------------------- limitation des tentatives
+// ---------------------------------------------------------------- limitation des tentatives (S1c)
+//
+// Clés : `ip:<adresse>` (toutes les tentatives d'une adresse) et
+// `ip-user:<adresse>|<identifiant>` (un compte depuis une adresse). Il n'y a pas de clé
+// par compte seul : un tiers ne peut pas bloquer un compte depuis une autre adresse.
+// Le blocage double à chaque récidive (1 min, 2, 4… jusqu'à 15 min) ; l'historique
+// d'une clé est oublié après 24 h sans échec ou après une connexion réussie.
 
 const MAX_FAILURES: u32 = 5;
+/// Échecs tolérés par adresse, tous comptes confondus (famille derrière la même box).
+const MAX_FAILURES_PER_IP: u32 = 20;
 const BLOCK_MS: i64 = 60_000;
+const MAX_BLOCK_MS: i64 = 15 * 60_000;
 const FAILURE_WINDOW_MS: i64 = 15 * 60_000;
+const STRIKE_MEMORY_MS: i64 = 24 * 3_600_000;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Attempts {
     failures: u32,
     first: i64,
+    last: i64,
     blocked_until: i64,
+    /// Blocages déjà subis (durée du prochain).
+    strikes: u32,
 }
 
 fn attempts() -> &'static Mutex<HashMap<String, Attempts>> {
     static A: OnceLock<Mutex<HashMap<String, Attempts>>> = OnceLock::new();
     A.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn max_failures(key: &str) -> u32 {
+    if key.starts_with("ip:") {
+        MAX_FAILURES_PER_IP
+    } else {
+        MAX_FAILURES
+    }
+}
+
+/// Durée du n-ième blocage (n ≥ 1) : 1 min, 2, 4, 8, puis 15 min.
+pub(crate) fn block_ms(strikes: u32) -> i64 {
+    BLOCK_MS
+        .saturating_mul(1i64 << strikes.saturating_sub(1).min(20))
+        .min(MAX_BLOCK_MS)
 }
 
 pub(crate) fn blocked_for(keys: &[String], now: i64) -> i64 {
@@ -212,20 +304,23 @@ pub(crate) fn blocked_for(keys: &[String], now: i64) -> i64 {
 pub(crate) fn record_failure(keys: &[String], now: i64) {
     let mut a = attempts().lock().unwrap_or_else(|e| e.into_inner());
     if a.len() > 10_000 {
-        a.retain(|_, x| !(x.blocked_until < now && now - x.first > FAILURE_WINDOW_MS));
+        a.retain(|_, x| x.blocked_until > now || now - x.last <= FAILURE_WINDOW_MS);
     }
     for k in keys {
-        let mut x = match a.get(k) {
-            Some(x) if now - x.first <= FAILURE_WINDOW_MS => *x,
-            _ => Attempts {
-                failures: 0,
-                first: now,
-                blocked_until: 0,
-            },
-        };
+        let mut x = a
+            .get(k)
+            .copied()
+            .filter(|x| now - x.last <= STRIKE_MEMORY_MS)
+            .unwrap_or_default();
+        if x.failures == 0 || now - x.first > FAILURE_WINDOW_MS {
+            x.failures = 0;
+            x.first = now;
+        }
         x.failures += 1;
-        if x.failures >= MAX_FAILURES {
-            x.blocked_until = now + BLOCK_MS;
+        x.last = now;
+        if x.failures >= max_failures(k) {
+            x.strikes += 1;
+            x.blocked_until = now + block_ms(x.strikes);
             x.failures = 0;
             x.first = now;
         }
@@ -421,28 +516,39 @@ pub struct LoggedIn {
     pub session: NewSession,
 }
 
+/// Clés de limitation d'une tentative de connexion : l'adresse, et le couple adresse + identifiant.
+pub fn login_keys(raw_username: Option<&Value>, ip: &str) -> Vec<String> {
+    let user = normalize_username(raw_username).unwrap_or_else(|| match raw_username {
+        None | Some(Value::Null) => String::new(),
+        Some(v) => js_slice(&crate::jsval::js_string(v), 64).to_lowercase(),
+    });
+    vec![format!("ip:{ip}"), format!("ip-user:{ip}|{user}")]
+}
+
+/// Attente avant une nouvelle tentative de connexion (0 : permise).
+pub fn login_wait(raw_username: Option<&Value>, ip: &str, now: i64) -> i64 {
+    blocked_for(&login_keys(raw_username, ip), now)
+}
+
 /// Connexion : même message et même temps de réponse que l'identifiant existe ou non.
+/// L'échec est compté avant le calcul : des essais lancés en parallèle sont bloqués
+/// comme des essais successifs.
 pub fn login(
     c: &Connection,
     raw_username: Option<&Value>,
     password: Option<&Value>,
     ip: &str,
+    slot: &ScryptPermit,
 ) -> DbFn<LoggedIn> {
     let now_dt = Utc::now();
     let now = now_dt.timestamp_millis();
     let username = normalize_username(raw_username);
-    let fallback = match raw_username {
-        None | Some(Value::Null) => String::new(),
-        Some(v) => js_slice(&crate::jsval::js_string(v), 64).to_lowercase(),
-    };
-    let keys = vec![
-        format!("ip:{ip}"),
-        format!("user:{}", username.clone().unwrap_or(fallback)),
-    ];
+    let keys = login_keys(raw_username, ip);
     let wait = blocked_for(&keys, now);
     if wait > 0 {
         return Ok(too_many(wait));
     }
+    record_failure(&keys, now);
     let pw = password
         .and_then(Value::as_str)
         .map(|p| js_slice(p, PASSWORD_MAX + 1))
@@ -452,11 +558,10 @@ pub fn login(
         None => None,
     };
     let ok = match &user {
-        Some(u) => verify_password(&pw, &u.password_hash),
-        None => dummy_verify(&pw),
+        Some(u) => verify_password(&pw, &u.password_hash, slot),
+        None => dummy_verify(&pw, slot),
     };
     let Some(user) = user.filter(|_| ok) else {
-        record_failure(&keys, now);
         return Ok(fail(401, msg::BAD_CREDENTIALS));
     };
     clear_failures(&keys);
@@ -521,6 +626,7 @@ pub fn change_own_password(
     current: Option<&Value>,
     next: Option<&Value>,
     confirm: Option<&Value>,
+    slot: &ScryptPermit,
 ) -> DbFn<()> {
     let now = Utc::now().timestamp_millis();
     let keys = vec![format!("pw:{user_id}")];
@@ -531,11 +637,12 @@ pub fn change_own_password(
     let Some(user) = user_by_id(c, user_id)? else {
         return Ok(fail(404, msg::USER_NOT_FOUND));
     };
-    let good = current
-        .and_then(Value::as_str)
-        .is_some_and(|cur| verify_password(&js_slice(cur, PASSWORD_MAX + 1), &user.password_hash));
+    // Compté avant le calcul, comme à la connexion.
+    record_failure(&keys, now);
+    let good = current.and_then(Value::as_str).is_some_and(|cur| {
+        verify_password(&js_slice(cur, PASSWORD_MAX + 1), &user.password_hash, slot)
+    });
     if !good {
-        record_failure(&keys, now);
         return Ok(fail(400, msg::BAD_CURRENT_PASSWORD));
     }
     clear_failures(&keys);
@@ -651,6 +758,13 @@ mod tests {
     fn empreinte_lisible_par_node_et_inversement() {
         let h = hash_password("motdepasse");
         assert!(h.starts_with("scrypt$32768$8$1$"));
+        let slot = loop {
+            if let Some(s) = ScryptPermit::try_now() {
+                break s;
+            }
+            std::thread::yield_now();
+        };
+        let verify_password = |p: &str, h: &str| verify_password(p, h, &slot);
         assert!(verify_password("motdepasse", &h));
         assert!(!verify_password("autre", &h));
         // Empreinte écrite par Node (src/lib/auth.ts, hashPassword('motdepasse')).
@@ -662,6 +776,52 @@ mod tests {
             "N non puissance de 2"
         );
         assert!(!verify_password("x", "bcrypt$1"));
+    }
+
+    #[test]
+    fn blocage_progressif_par_couple_adresse_identifiant() {
+        assert_eq!(block_ms(1), 60_000);
+        assert_eq!(block_ms(2), 120_000);
+        assert_eq!(block_ms(3), 240_000);
+        assert_eq!(block_ms(50), MAX_BLOCK_MS);
+        let keys = login_keys(Some(&json!(" Progressif ")), "198.51.100.77");
+        assert_eq!(
+            keys,
+            vec![
+                "ip:198.51.100.77".to_string(),
+                "ip-user:198.51.100.77|progressif".to_string()
+            ]
+        );
+        let pair = std::slice::from_ref(&keys[1]);
+        let t0 = 10_000_000_000;
+        for _ in 0..MAX_FAILURES {
+            record_failure(pair, t0);
+        }
+        assert_eq!(blocked_for(pair, t0), 60_000);
+        let t1 = t0 + 61_000;
+        assert_eq!(blocked_for(pair, t1), 0);
+        for _ in 0..MAX_FAILURES {
+            record_failure(pair, t1);
+        }
+        assert_eq!(blocked_for(pair, t1), 120_000, "récidive : délai doublé");
+        // Une autre adresse n'est pas touchée.
+        let other = login_keys(Some(&json!("progressif")), "198.51.100.78");
+        assert_eq!(blocked_for(&other, t1), 0);
+        // Oubli après 24 h sans échec : retour à 1 min.
+        let t2 = t1 + STRIKE_MEMORY_MS + 1;
+        for _ in 0..MAX_FAILURES {
+            record_failure(pair, t2);
+        }
+        assert_eq!(blocked_for(pair, t2), 60_000);
+        // Limite par adresse seule, tous identifiants confondus.
+        let t3 = 20_000_000_000;
+        for i in 0..MAX_FAILURES_PER_IP {
+            let k = login_keys(Some(&json!(format!("compte{i}"))), "198.51.100.79");
+            assert_eq!(blocked_for(&k, t3), 0, "essai {i}");
+            record_failure(&k, t3);
+        }
+        let k = login_keys(Some(&json!("encore")), "198.51.100.79");
+        assert_eq!(blocked_for(&k, t3), 60_000);
     }
 
     #[test]
