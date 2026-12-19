@@ -1424,6 +1424,9 @@ async fn disque_presque_plein_classe_panne_de_service() {
     let _l = LOCK.lock().await;
     let t = setup_with(deps_unused());
     insert(&t.db, 1, Some(""), 24, None);
+    // Valeur d'avant remise à la fin (la CI fixe 0 : /dev/shm n'a que 64 Mo ;
+    // la supprimer ferait échouer les tests suivants selon l'ordre).
+    let avant = std::env::var("DISK_MIN_FREE_MB").ok();
     std::env::set_var("DISK_MIN_FREE_MB", "999999999999");
     t.svc.enqueue(1, eo(false, true));
     let mut rec = None;
@@ -1434,7 +1437,10 @@ async fn disque_presque_plein_classe_panne_de_service() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    std::env::remove_var("DISK_MIN_FREE_MB");
+    match avant {
+        Some(v) => std::env::set_var("DISK_MIN_FREE_MB", v),
+        None => std::env::remove_var("DISK_MIN_FREE_MB"),
+    }
     let r = rec.expect("analyse terminée");
     assert_eq!(
         (r.ok, r.kind, r.failures, r.net_failures),
