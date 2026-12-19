@@ -38,6 +38,8 @@ COPY server/Cargo.toml server/Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && echo '' > src/lib.rs \
  && cargo build --release --locked --features ocr && rm -rf src
 COPY server/src ./src
+# Phrases du banc de traduction, intégrées au binaire (include_str!).
+COPY server/bench ./bench
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked --features ocr \
  && install -m 755 target/release/basketland-server /basketland-server
 # Interface précompressée (.br, .gz à côté des fichiers texte), servie selon
