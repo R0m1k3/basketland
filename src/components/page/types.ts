@@ -160,6 +160,8 @@ export interface SettingsPage {
     translate_tuning: TranslateTuningView;
     /** Bilans des derniers matchs traduits, le plus récent d'abord. */
     translate_runs: TranslateRun[];
+    /** Bilans des derniers doublages (VF doublée), le plus récent d'abord. */
+    dub_runs: DubRun[];
   } | null;
   version: { commit: string | null; builtAt: string | null };
   version_text: string;
@@ -271,6 +273,32 @@ export interface TranslateTuningView {
   prompt: 'complet' | 'court';
   /** Réponse compacte imposée par schéma. */
   compact: boolean;
+}
+
+/** Bilan du dernier travail de doublage (VF doublée) d'un match. */
+export interface DubRun {
+  matchId: number | null;
+  at: string;
+  label: string | null;
+  /** Répliques dites. */
+  lines: number;
+  /** Secondes de voix synthétisées. */
+  voiceSeconds: number;
+  computeSeconds: number;
+  /** Secondes de voix produites par seconde de calcul. */
+  speed: number;
+  /** Répliques accélérées pour tenir dans leur place. */
+  accelerated: number;
+  /** Répliques décalées après la place prévue. */
+  shifted: number;
+  failed: number;
+  chunks: number;
+  chunksTotal: number;
+  voicesCloned: number;
+  voicesPreset: number;
+  seconds: number;
+  finished: boolean;
+  device: string | null;
 }
 
 /** Bilan du dernier travail de traduction d'un match. */

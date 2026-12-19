@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { postJson } from '@/components/auth/client';
-import type { TranslateRun, TranslateTuningView } from '@/components/page/types';
+import type { DubRun, TranslateRun, TranslateTuningView } from '@/components/page/types';
 
 type Msg = { ok: boolean; text: string } | null;
 type Reply = { translateTuning: TranslateTuningView };
@@ -42,7 +42,7 @@ function day(iso: string): string {
  * prochain match traduit, puis le bilan des derniers matchs traduits pour
  * juger de leur effet.
  */
-export default function TranslateSpeedSettings({ initial, runs }: { initial: TranslateTuningView; runs: TranslateRun[] }) {
+export default function TranslateSpeedSettings({ initial, runs, dubRuns = [] }: { initial: TranslateTuningView; runs: TranslateRun[]; dubRuns?: DubRun[] }) {
   const [t, setT] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
@@ -243,6 +243,59 @@ export default function TranslateSpeedSettings({ initial, runs }: { initial: Tra
           Vitesse : 2 × veut dire qu’une heure de match est traduite en trente minutes. Beaucoup de reprises pour peu de
           requêtes : le modèle répond mal, la réponse compacte peut aider.
         </p>
+      </div>
+
+      <div className="border-t border-ink-700/70 p-5 sm:p-6">
+        <p className="text-sm font-semibold text-paper">Derniers matchs doublés (VF doublée)</p>
+        {dubRuns.length === 0 ? (
+          <p className="mt-2 text-sm text-paper-mute">Aucun bilan pour l’instant : le premier apparaît ici dès qu’un match aura été doublé.</p>
+        ) : (
+          <ul className="mt-3 divide-y divide-ink-700/60 border-y border-ink-700/60">
+            {dubRuns.map((r) => (
+              <li key={r.matchId ?? r.at} className="grid gap-x-6 gap-y-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                <div className="min-w-0">
+                  {r.matchId !== null ? (
+                    <Link
+                      href={`/matchs/${r.matchId}`}
+                      className="text-sm text-paper underline decoration-ink-500 underline-offset-2 hover:decoration-flame"
+                    >
+                      {r.label ?? `Match ${r.matchId}`}
+                    </Link>
+                  ) : (
+                    <span className="text-sm text-paper">{r.label ?? '—'}</span>
+                  )}
+                  <p className="mt-0.5 text-xs text-paper-faint">
+                    {day(r.at)} · {r.chunks} tronçon{r.chunks > 1 ? 's' : ''} sur {r.chunksTotal}
+                    {r.finished ? '' : ' · interrompu'} · {r.lines} répliques · {r.voicesCloned} voix clonée
+                    {r.voicesCloned > 1 ? 's' : ''}, {r.voicesPreset} prédéfinie{r.voicesPreset > 1 ? 's' : ''}
+                    {r.device ? ` · ${r.device}` : ''}
+                  </p>
+                </div>
+                <dl className="grid grid-cols-3 gap-4 text-xs sm:text-right">
+                  <div>
+                    <dt className="text-paper-faint" title="Secondes de voix produites par seconde de calcul">
+                      Vitesse
+                    </dt>
+                    <dd className="text-base font-semibold tabular-nums text-paper">{r.speed.toLocaleString('fr-FR')} ×</dd>
+                  </div>
+                  <div>
+                    <dt className="text-paper-faint" title="Répliques accélérées pour tenir dans leur place">
+                      Accélérées
+                    </dt>
+                    <dd className="text-base tabular-nums text-paper-dim">{r.accelerated}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-paper-faint" title="Répliques décalées après leur place prévue">
+                      Décalées
+                    </dt>
+                    <dd className="text-base tabular-nums text-paper-dim">{r.shifted}</dd>
+                    {r.failed > 0 && <dd className="text-loss">{r.failed} en échec</dd>}
+                  </div>
+                </dl>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );

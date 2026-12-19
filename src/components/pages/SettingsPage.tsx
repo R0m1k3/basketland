@@ -80,7 +80,7 @@ function Settings({ d }: { d: SettingsData }) {
           {a.translate && <TranslationEngineSettings initial={a.translate} />}
           <TranscribeEngineSettings initial={a.transcribe_engine} override={a.transcribe_engine_override} />
           <ExtraNamesSettings initial={a.extra_names} />
-          {a.translate_tuning && <TranslateSpeedSettings initial={a.translate_tuning} runs={a.translate_runs ?? []} />}
+          {a.translate_tuning && <TranslateSpeedSettings initial={a.translate_tuning} runs={a.translate_runs ?? []} dubRuns={a.dub_runs ?? []} />}
           <FetchParallelSettings initial={a.fetch_parallel} />
           <MiniMaxSettings initial={a.minimax} initialRepair={a.translate_repair_model} />
         </section>
