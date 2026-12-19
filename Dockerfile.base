@@ -64,6 +64,19 @@ RUN python3 -m venv /opt/whisper \
       nvidia-cufft-cu12==11.4.1.4 nvidia-curand-cu12==10.3.10.19 nvidia-cuda-runtime-cu12==12.9.79 \
  && /opt/whisper/bin/python -c "import onnxruntime as o, onnx_asr, faster_whisper; assert 'CUDAExecutionProvider' in o.get_available_providers(), o.get_available_providers()"
 
+# Découpage de l'environnement en plusieurs couches : d'un bloc, il fait
+# 3,6 Go compressés et le registre (proxy devant git.vonrodbox.eu) refuse
+# la couche (413). cuDNN, cuBLAS et les autres bibliothèques NVIDIA sont
+# sortis à part, puis recopiés au même endroit dans `lite`.
+FROM whisper AS whisper-split
+RUN SP=/opt/whisper/lib/python3.11/site-packages \
+ && test -d "$SP/nvidia/cudnn" && test -d "$SP/nvidia/cublas" \
+ && mkdir -p /split/cudnn /split/cublas /split/nvidia \
+ && mv "$SP/nvidia/cudnn" /split/cudnn/ \
+ && mv "$SP/nvidia/cublas" /split/cublas/ \
+ && mv "$SP/nvidia/"* /split/nvidia/ \
+ && du -sh /opt/whisper /split/*
+
 # ---------------------------------------------------------------- système commun
 # Debian seule (la même glibc et le même Python que les environnements
 # /opt/* construits plus haut).
@@ -87,7 +100,14 @@ RUN apt-get update \
 FROM system AS lite
 COPY --from=ollama /ollama/bin/ollama /usr/bin/ollama
 COPY --from=ollama /ollama/lib /usr/lib/ollama
-COPY --from=whisper /opt/whisper /opt/whisper
+# Environnement Whisper/Parakeet en 4 couches (voir whisper-split), remises
+# exactement à leur place dans /opt/whisper.
+ARG WHISPER_SP=/opt/whisper/lib/python3.11/site-packages
+COPY --from=whisper-split /opt/whisper /opt/whisper
+COPY --from=whisper-split /split/nvidia/ ${WHISPER_SP}/nvidia/
+COPY --from=whisper-split /split/cudnn/ ${WHISPER_SP}/nvidia/
+COPY --from=whisper-split /split/cublas/ ${WHISPER_SP}/nvidia/
+RUN /opt/whisper/bin/python -c "import nvidia.cudnn, nvidia.cublas, nvidia.cufft, onnxruntime, onnx_asr, faster_whisper, ctranslate2"
 
 # Cible par défaut.
 FROM lite
