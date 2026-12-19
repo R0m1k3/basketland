@@ -1,7 +1,3 @@
-# Méthodes appelées depuis le JavaScript du site (pont `BasketLandApp`).
--keepclassmembers class app.basketland.WebBridge {
-    @android.webkit.JavascriptInterface <methods>;
-}
 
 # kotlinx.serialization : garder les sérialiseurs générés des modèles.
 -keepattributes *Annotation*, InnerClasses
