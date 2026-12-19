@@ -639,11 +639,16 @@ pub fn purge_video_links(c: &Connection, match_id: i64) -> rusqlite::Result<()> 
             "DELETE FROM commentary_cues WHERE match_id = ?1",
             "DELETE FROM commentary_chunks WHERE match_id = ?1",
             "DELETE FROM commentary_tracks WHERE match_id = ?1",
+            "DELETE FROM dub_chunks WHERE match_id = ?1",
+            "DELETE FROM dub_tracks WHERE match_id = ?1",
         ] {
             c.execute(sql, [match_id])?;
         }
         Ok(())
-    })
+    })?;
+    // Les pistes doublées (fichiers) ne servent plus : la vidéo a changé.
+    crate::media::dub::erase_files(match_id);
+    Ok(())
 }
 
 /// Clé `kv_cache` des vidéos refusées pour un match (dissociées par un

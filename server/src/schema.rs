@@ -222,6 +222,35 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#;
 
+/// Doublage français (VF doublée, voix de synthèse) : pistes et tronçons doublés.
+pub const DUB_SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS dub_tracks (
+  match_id INTEGER PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+  ok_id TEXT NOT NULL,
+  commentary_key TEXT NOT NULL,
+  -- Clés de voix utilisées (JSON : ["m12-s0","m12-s1"]).
+  voices TEXT NOT NULL DEFAULT '[]',
+  -- Commentateurs doublés et leur voix (JSON, voir media/dub : DubSpeakers).
+  speakers TEXT NOT NULL DEFAULT '{}',
+  complete INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dub_chunks (
+  match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  start_ts REAL NOT NULL,
+  end_ts REAL NOT NULL,
+  file TEXT NOT NULL,
+  -- Plages de parole française, en temps absolu de la vidéo (JSON [[s, e], …]).
+  speech TEXT NOT NULL DEFAULT '[]',
+  -- Empreinte des sous-titres doublés : un tronçon retraduit est redoublé.
+  cues_sig TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (match_id, idx)
+);
+"#;
+
 /// Conseil donné quand le dossier ou le fichier de la base n'est pas inscriptible.
 const PERMISSION_HINT: &str = "Vérifiez que le volume est inscriptible par l'utilisateur du conteneur (uid 1000) : sur Unraid, chown -R 1000:1000 /mnt/user/appdata/basketland";
 
@@ -238,10 +267,12 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     // Une vidéo ok.ru = un seul match : doublons existants réglés, puis index
     // unique (sa propre transaction, jamais bloquante pour le démarrage).
     unique_video_ok_id(c);
+    // Tables du doublage (idempotent : les bases d'avant la migration 2).
+    c.execute_batch(DUB_SCHEMA_SQL)?;
     Ok(())
 }
 
-/// Migrations de colonnes et suppression du doublage, sans l'index unique.
+/// Migrations de colonnes, sans l'index unique.
 fn migrate_columns(c: &Connection) -> rusqlite::Result<()> {
     let cols = columns(c, "matches")?;
     // Type de flux du replay : 'hls' ou 'mp4' ; NULL sur les lignes antérieures.
@@ -310,8 +341,7 @@ fn migrate_columns(c: &Connection) -> rusqlite::Result<()> {
     if !columns(c, "sessions")?.iter().any(|n| n == "label") {
         c.execute_batch("ALTER TABLE sessions ADD COLUMN label TEXT")?;
     }
-    // Doublage français retiré : ses tables (pistes et tronçons doublés) disparaissent.
-    c.execute_batch("DROP TABLE IF EXISTS dub_chunks; DROP TABLE IF EXISTS dub_tracks;")
+    Ok(())
 }
 
 /// Une migration : s'exécute dans sa propre transaction (voir [`run_migrations`]).
@@ -320,8 +350,13 @@ pub type Migration = fn(&Connection) -> rusqlite::Result<()>;
 /// Migrations numérotées : la n-ième porte `PRAGMA user_version` à n. Ne
 /// jamais modifier une migration publiée : en ajouter une à la fin.
 /// 1 = schéma et colonnes jusqu'ici (idempotent : les bases d'avant les
-/// numéros, à 0, y passent sans dommage).
-pub const MIGRATIONS: &[Migration] = &[baseline];
+/// numéros, à 0, y passent sans dommage). 2 = tables du doublage français
+/// (la version 1 les effaçait, le doublage étant alors retiré).
+pub const MIGRATIONS: &[Migration] = &[baseline, dub_tables];
+
+fn dub_tables(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(DUB_SCHEMA_SQL)
+}
 
 /// Version du schéma que ce binaire sait lire et écrire.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
