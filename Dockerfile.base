@@ -89,11 +89,15 @@ RUN SP=/opt/whisper/lib/python3.11/site-packages \
 #   même index). Borne `<2.12` : l'index cu129 s'arrête à torchaudio 2.11,
 #   et torch et torchaudio doivent être de la même version (leurs
 #   bibliothèques natives sont liées). reverb-tts demande torch >= 2.4.
+# - pip mis à jour d'abord : celui de bookworm (23.0) rejette la roue
+#   typing_extensions de l'index PyTorch (nom normalisé) et retombe sur la
+#   source, qui exige flit_core, absent de cet index.
 # - reverb-tts (et transformers, huggingface-hub, soundfile…) ensuite, depuis
 #   PyPI : torch et torchaudio installés satisfont déjà leur contrainte, pip
 #   n'y touche pas.
 FROM python AS voice
 RUN python3 -m venv /opt/voice \
+ && /opt/voice/bin/pip install -U pip \
  && /opt/voice/bin/pip install --index-url https://download.pytorch.org/whl/cu129 \
       "torch>=2.4,<2.12" "torchaudio>=2.4,<2.12" \
  && /opt/voice/bin/pip install reverb-tts soundfile \
