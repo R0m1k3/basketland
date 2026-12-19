@@ -17,7 +17,7 @@ fun signingValue(env: String, prop: String): String? =
 val storePath = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")
 
 // Version : `BL_VERSION_NAME` / `BL_VERSION_CODE` (CI, tag `android-vX.Y.Z`), sinon valeurs de dev.
-val blVersionName = System.getenv("BL_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0-dev"
+val blVersionName = System.getenv("BL_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.3.0-dev"
 val blVersionCode = System.getenv("BL_VERSION_CODE")?.toIntOrNull() ?: 1
 
 android {
@@ -80,4 +80,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     testImplementation("junit:junit:4.13.2")
+    // org.json réel (celui d'android.jar est un bouchon en test JVM) : parsing du manifeste de doublage.
+    testImplementation("org.json:json:20240303")
 }

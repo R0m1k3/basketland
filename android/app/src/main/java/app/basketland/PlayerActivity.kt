@@ -30,7 +30,7 @@ import java.io.File
  * Lecteur vidéo natif (ExoPlayer) des TV : le WebView des TV lit mal la vidéo (image
  * noire ou saccadée). Ouvert par le site (`BasketLandApp.playNative`, voir WebBridge) avec
  * l'adresse du flux (HLS ou MP4 du serveur BasketLand, cookie de session du WebView) et la
- * VF en WebVTT ; en sortie, rend la position au site (`window.__blNativeEnded`).
+ * VF en WebVTT (et, si le site le demande, la VF doublée : voir [DubController]) ; en sortie, rend la position au site (`window.__blNativeEnded`).
  *
  * Télécommande, barre masquée : OK lecture/pause, ←/→ −10/+10 s (appui long : 30 puis 60 s),
  * ↑/↓ affichent la barre. Barre affichée : navigation normale entre ses boutons. Retour
@@ -42,6 +42,7 @@ class PlayerActivity : Activity() {
     private lateinit var view: PlayerView
     private var player: ExoPlayer? = null
     private var repeats = 0
+    private var dub: DubController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,6 +67,9 @@ class PlayerActivity : Activity() {
             .setSeekForwardIncrementMs(SKIP_MS)
             .build()
         player = p
+        intent.getStringExtra(EXTRA_DUB)?.let { dubUrl ->
+            dub = DubController(p, DubController.buildAudioPlayer(this, http), dubUrl, cookie, ua)
+        }
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setPreferredTextLanguage("fr")
             .build()
@@ -185,6 +189,8 @@ class PlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        dub?.release()
+        dub = null
         player?.release()
         player = null
         super.onDestroy()
@@ -210,9 +216,10 @@ class PlayerActivity : Activity() {
         const val EXTRA_VTT = "vtt"
         const val EXTRA_SUB_SCALE = "subScale"
         const val EXTRA_UA = "ua"
+        const val EXTRA_DUB = "dub"
         private const val SKIP_MS = 10_000L
 
-        fun intent(ctx: Context, url: String, kind: String, position: Double, vtt: File?, subScale: Float, ua: String?): Intent =
+        fun intent(ctx: Context, url: String, kind: String, position: Double, vtt: File?, subScale: Float, ua: String?, dub: String? = null): Intent =
             Intent(ctx, PlayerActivity::class.java)
                 .putExtra(EXTRA_URL, url)
                 .putExtra(EXTRA_KIND, kind)
@@ -220,5 +227,6 @@ class PlayerActivity : Activity() {
                 .putExtra(EXTRA_VTT, vtt?.absolutePath)
                 .putExtra(EXTRA_SUB_SCALE, subScale)
                 .putExtra(EXTRA_UA, ua)
+                .putExtra(EXTRA_DUB, dub)
     }
 }
