@@ -2,6 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { fmtTime } from '@/components/match/format';
+import type { DubBannerState } from '@/components/match/dubBanner';
+
+export type { DubBannerState };
 
 /** État de la traduction des commentateurs, tel que renvoyé par GET /subtitles. */
 export interface CommentaryState {
@@ -93,6 +96,62 @@ function StatusLine({ line }: { line: Line }) {
   );
 }
 
+/** Ligne de la VF doublée, ou null quand il n'y a rien à en dire (pas demandée, moteur de voix inactif). */
+function dubLine(dub: DubBannerState, canStart: boolean): Line | null {
+  const base = { tone: 'text-paper-dim', dot: 'bg-paper-faint', spinning: false };
+  const n = dub.chunks;
+  const plural = n > 1 ? 's' : '';
+  const listen = 'Les passages déjà doublés s’écoutent tout de suite : menu ⚙ du lecteur → Voix → « VF doublée ».';
+  switch (dub.status) {
+    case 'running': {
+      const p = dub.progress;
+      return {
+        ...base,
+        tone: 'text-flame-hot',
+        spinning: true,
+        title: p ? `VF doublée · ${p.done} / ${p.total} tronçon${p.total > 1 ? 's' : ''}` : 'VF doublée : démarrage',
+        detail: dub.step ? cap(dub.step) : listen,
+        note: dub.step && n > 0 ? listen : null,
+      };
+    }
+    case 'waiting':
+      return {
+        ...base,
+        tone: 'text-flame-hot',
+        dot: 'bg-flame',
+        title: 'VF doublée en attente',
+        detail: dub.reason ? cap(dub.reason) : null,
+        note: dub.step ? `${cap(dub.step)} (continue pendant l’attente)` : null,
+      };
+    case 'partial': {
+      if (dub.stopped) {
+        return {
+          ...base,
+          dot: 'bg-flame/50',
+          title: `VF doublée arrêtée (${n} tronçon${plural} doublé${plural})`,
+          detail: canStart ? '« Reprendre la VF doublée » la relance là où elle s’est arrêtée.' : 'Les passages pas encore doublés restent en VO.',
+        };
+      }
+      const p = dub.progress;
+      return {
+        ...base,
+        tone: p ? 'text-flame-hot' : base.tone,
+        dot: 'bg-flame/50',
+        title: p ? `VF doublée en partie · ${p.done} / ${p.total} tronçon${p.total > 1 ? 's' : ''}` : `VF doublée en partie (${n} tronçon${plural})`,
+        detail: dub.step ? cap(dub.step) : dub.reason ? cap(dub.reason) : listen,
+      };
+    }
+    case 'ready':
+      return { ...base, tone: 'text-win', dot: 'bg-win', title: 'VF doublée prête', detail: 'Menu ⚙ du lecteur → Voix → « VF doublée ».' };
+    case 'failed':
+      return { ...base, tone: 'text-loss', dot: 'bg-loss', title: 'VF doublée impossible pour l’instant', detail: dub.reason ?? null };
+    case 'none':
+      return dub.stopped ? { ...base, title: 'VF doublée arrêtée', detail: canStart ? '« Reprendre la VF doublée » la relance.' : null } : null;
+    default:
+      return null;
+  }
+}
+
 const RELAUNCH_ICON = (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
@@ -137,6 +196,9 @@ export default function CommentaryStatus({
   state,
   hasReplay,
   autoTranslate,
+  dub = null,
+  onDub,
+  onDubStop,
   onStart,
   onRelaunch,
   onStop,
@@ -147,6 +209,12 @@ export default function CommentaryStatus({
   hasReplay: boolean;
   /** Réglage serveur « Traduction automatique ». */
   autoTranslate: boolean;
+  /** État de la VF doublée (manifeste), null tant qu'il n'est pas chargé. */
+  dub?: DubBannerState | null;
+  /** « Demander la VF doublée » : à la demande uniquement. */
+  onDub?: () => Promise<CommandResult>;
+  /** « Arrêter » la VF doublée : retirée de la file ou interrompue, sans rien effacer. */
+  onDubStop?: () => Promise<CommandResult>;
   /** Lancement explicite : « Sous-titrer ce match », « Réessayer ». */
   onStart: () => Promise<CommandResult>;
   /** Relance forcée (administrateurs seulement ; absent sinon). */
@@ -196,6 +264,13 @@ export default function CommentaryStatus({
   const translationStop = !!onStop && (status === 'running' || status === 'queued');
   /** Match sans replay exploitable (ou introuvable) : traduction impossible. */
   const noReplay = status === 'none' && !!state.reason;
+  const dubStatus = dub?.status;
+  const dubEngineOn = !!dub && dubStatus !== 'disabled';
+  const dubStopped = !!dub?.stopped;
+  /** « Demander la VF doublée » : pas demandée, échouée, ou arrêtée en cours de route. */
+  const dubStart = !!onDub && dubEngineOn && status !== 'disabled' && !noReplay && (dubStatus === 'none' || dubStatus === 'failed' || (dubStatus === 'partial' && dubStopped));
+  /** « Arrêter » : pendant la VF doublée de ce match ou son attente. */
+  const dubStop = !!onDubStop && dubEngineOn && (dubStatus === 'running' || dubStatus === 'waiting' || (dubStatus === 'partial' && !dubStopped && !!dub?.progress));
 
   if (status === 'ready') {
     tone = 'text-win';
@@ -271,13 +346,15 @@ export default function CommentaryStatus({
   const translationLine: Line = { tone, dot, spinning, title, detail };
   /** Sous-titre mal traduit : les lignes des 30 dernières secondes repassent par le traducteur. */
   const canRedo = !!onRedo && status === 'ready';
-  const showButtons = manualStart || translationStop || canRedo || status === 'failed' || (canRelaunch && confirming !== 'traduction');
+  const dubInfo = dub && dubEngineOn ? dubLine(dub, dubStart) : null;
+  const showButtons = dubStart || dubStop || manualStart || translationStop || canRedo || status === 'failed' || (canRelaunch && confirming !== 'traduction');
 
   return (
     <div className="panel-soft px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-60 space-y-2">
           <StatusLine line={translationLine} />
+          {dubInfo && <StatusLine line={dubInfo} />}
         </div>
         {showButtons && (
           <span className="flex flex-wrap items-center gap-2">
@@ -302,6 +379,29 @@ export default function CommentaryStatus({
               >
                 {STOP_ICON}
                 Arrêter la traduction
+              </button>
+            )}
+            {dubStart && onDub && (
+              <button
+                type="button"
+                onClick={() => void run(onDub, false)}
+                disabled={busy}
+                className="btn !py-1.5 text-xs"
+                title="Traduire les commentaires (si besoin), puis les faire dire par des voix françaises"
+              >
+                {dubStopped ? 'Reprendre la VF doublée' : 'Demander la VF doublée'}
+              </button>
+            )}
+            {dubStop && onDubStop && (
+              <button
+                type="button"
+                onClick={() => void run(onDubStop, true)}
+                disabled={busy}
+                className={RELAUNCH_CLASS}
+                title="Arrêter la VF doublée de ce match (les passages déjà doublés restent disponibles)"
+              >
+                {STOP_ICON}
+                Arrêter la VF doublée
               </button>
             )}
             {canRedo && onRedo && (
