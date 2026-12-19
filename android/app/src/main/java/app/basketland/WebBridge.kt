@@ -61,7 +61,7 @@ class WebBridge(private val activity: MainActivity, private val media: MediaCont
 
     /**
      * Lecture dans le lecteur natif : `{"url":"https://…/master.m3u8","kind":"hls","position":12.3,
-     * "vtt":"WEBVTT…","subScale":1}`. La position de sortie revient par `window.__blNativeEnded`.
+     * "vtt":"WEBVTT…","subScale":1,"dub":"https://…/api/matches/12/dub"}` (`dub` facultatif : VF doublée). La position de sortie revient par `window.__blNativeEnded`.
      */
     @JavascriptInterface
     fun playNative(json: String) {
@@ -77,6 +77,7 @@ class WebBridge(private val activity: MainActivity, private val media: MediaCont
             position = o.optDouble("position", 0.0),
             vtt = o.optString("vtt").takeIf { it.startsWith("WEBVTT") },
             subScale = o.optDouble("subScale", 1.0).toFloat(),
+            dub = o.optString("dub").takeIf { it.isNotBlank() },
         )
     }
 
