@@ -141,7 +141,7 @@ export interface ActivityMatch {
 }
 
 export interface ActivityTask {
-  kind: 'traduction' | 'analyse';
+  kind: 'traduction' | 'analyse' | 'doublage';
   match: ActivityMatch;
   /** Étape en clair (« Transcription des commentateurs », « Analyse : balayage »…). */
   label: string;
@@ -155,7 +155,7 @@ export interface ActivityTask {
 
 export interface Activity {
   tasks: ActivityTask[];
-  queued: { kind: 'traduction' | 'analyse'; match: ActivityMatch }[];
+  queued: { kind: 'traduction' | 'analyse' | 'doublage'; match: ActivityMatch }[];
   /** Une vidéo est regardée : les tâches de fond attendent. */
   watching: boolean;
 }

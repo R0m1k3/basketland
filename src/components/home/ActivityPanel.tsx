@@ -15,6 +15,7 @@ const MAX_WAITING = 4;
 const KIND_LABEL: Record<ActivityTask['kind'], string> = {
   traduction: 'Traduction des commentaires',
   analyse: 'Analyse vidéo',
+  doublage: 'Doublage en voix françaises',
 };
 
 /** Surnom (« Trail Blazers ») ; nom complet pour une équipe hors NBA (All-Star…). */
