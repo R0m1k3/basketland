@@ -49,6 +49,11 @@ fn node_schema(fixture: &str) -> Vec<String> {
             }
         })
         .collect();
+    // Tables du doublage (migration 2), absentes des bases de Node.
+    let dub = Connection::open_in_memory().unwrap();
+    dub.execute_batch(basketland_server::schema::DUB_SCHEMA_SQL)
+        .unwrap();
+    out.extend(master(&dub));
     // Index unique des replays (une vidéo ok.ru = un match), créé par `migrate`.
     out.push(VIDEO_OK_ID_INDEX.to_string());
     out

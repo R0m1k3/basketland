@@ -843,6 +843,8 @@ fn base() -> Base {
     let path = dir.path().join("basketland.db");
     let c = Connection::open(&path).unwrap();
     c.execute_batch(SCHEMA).unwrap();
+    c.execute_batch(basketland_server::schema::DUB_SCHEMA_SQL)
+        .unwrap();
     c.execute(
         "INSERT INTO users (id, username, role, password_hash) VALUES (1, 'michel', 'admin', 'x')",
         [],
