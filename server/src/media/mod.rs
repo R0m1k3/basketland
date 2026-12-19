@@ -13,6 +13,8 @@
 //! | [`roster_names`] | `rosterNames.ts` |
 //! | [`audio`] | `audio.ts` + extraction ffmpeg de `commentary.ts` |
 //! | [`audio_energy`] | `audioEnergy.ts` |
+//! | [`dub`] | doublage français (VF doublée, voix Reverb-TTS clonées) |
+//! | [`voice_ai`] | moteur de voix du doublage |
 //! | [`local_ai`] | `localAi.ts` (Whisper et Ollama embarqués) |
 //! | [`commentary_ai`] | `commentaryAi.ts` (transcription, traduction) |
 //! | [`commentary`] | `commentary.ts` (file de traduction, étape 6b) |
@@ -34,6 +36,7 @@ pub mod commentary_ai;
 pub mod commentary_cues;
 pub mod dash_audio;
 pub mod disk_guard;
+pub mod dub;
 pub mod hls_fetch;
 pub mod local_ai;
 pub mod mem_guard;
@@ -47,6 +50,7 @@ pub mod scoreboard;
 pub mod tesseract;
 pub mod video_scan;
 pub mod viewers;
+pub mod voice_ai;
 pub mod voices;
 
 pub use abort::AbortSignal;

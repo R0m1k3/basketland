@@ -47,6 +47,8 @@ fn setup() -> T {
     // Colonne ajoutée depuis Node par `schema::migrate` (nom de l'appareil, S9).
     c.execute_batch("ALTER TABLE sessions ADD COLUMN label TEXT")
         .unwrap();
+    c.execute_batch(basketland_server::schema::DUB_SCHEMA_SQL)
+        .unwrap();
     for s in fx["inserts"].as_array().unwrap() {
         c.execute(s.as_str().unwrap(), []).unwrap();
     }
@@ -232,6 +234,10 @@ async fn session_exigee_partout() {
         ("POST", format!("/api/matches/{id}/watching")),
         ("GET", format!("/api/matches/{id}/sync")),
         ("POST", format!("/api/matches/{id}/sync")),
+        ("GET", format!("/api/matches/{id}/dub")),
+        ("POST", format!("/api/matches/{id}/dub")),
+        ("DELETE", format!("/api/matches/{id}/dub")),
+        ("GET", format!("/api/matches/{id}/dub/0")),
         ("GET", "/api/activity".to_string()),
     ] {
         for user in [None, Some("inconnu")] {
@@ -640,4 +646,103 @@ async fn arret_et_reprise_de_la_traduction() {
     )
     .await;
     assert!(!t.media.commentary.activity().queued.contains(&other));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doublage_routes_manifeste_plage_et_erreurs() {
+    let _g = LOCK.lock().await;
+    let t = setup();
+    let id = t.full;
+    // Manifeste : jamais mis en cache ; un doublage qui n'existe pas n'a aucun tronçon.
+    let res = get(&t, &format!("/api/matches/{id}/dub"), "paul").await;
+    assert_eq!(res.status, StatusCode::OK);
+    let v = res.json();
+    assert!(v["chunks"].as_array().unwrap().is_empty());
+    assert!(
+        ["none", "disabled"].contains(&v["status"].as_str().unwrap()),
+        "{v}"
+    );
+    // Erreurs d'identifiants.
+    for (p, s) in [
+        ("/api/matches/abc/dub", 400),
+        ("/api/matches/999/dub", 404),
+        ("/api/matches/999/dub/0", 404),
+    ] {
+        let res = get(&t, p, "paul").await;
+        assert_eq!(res.status.as_u16(), s, "{p}");
+    }
+    assert_eq!(
+        get(&t, &format!("/api/matches/{id}/dub/x"), "paul")
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        get(&t, &format!("/api/matches/{id}/dub/7"), "paul")
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    // Un tronçon publié est servi avec Range (206) et Content-Type audio/mp4.
+    let dir = basketland_server::media::dub::dub_dir(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("chunk-00000.m4a"), (0u8..100).collect::<Vec<u8>>()).unwrap();
+    let c = Connection::open(&t.path).unwrap();
+    basketland_server::dub_db::open_dub_track(&c, id, "ok", "k").unwrap();
+    basketland_server::dub_db::publish_dub_chunk(
+        &c,
+        id,
+        &basketland_server::dub_db::DubChunkInput {
+            idx: 0,
+            start: 0.0,
+            end: 10.0,
+            file: "chunk-00000.m4a".into(),
+            speech_json: "[[1.0,2.0]]".into(),
+            cues_sig: "sig".into(),
+        },
+        "{}",
+        "{}",
+    )
+    .unwrap();
+    drop(c);
+    let p = format!("/api/matches/{id}/dub/0");
+    let res = get(&t, &p, "paul").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers[header::CONTENT_TYPE], "audio/mp4");
+    assert_eq!(res.bytes.len(), 100);
+    let res = send(&t, "GET", &p, Some("paul"), &[("range", "bytes=10-19")], "").await;
+    assert_eq!(res.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.headers[header::CONTENT_RANGE], "bytes 10-19/100");
+    assert_eq!(res.bytes, (10u8..20).collect::<Vec<u8>>());
+    let res = send(&t, "GET", &p, Some("paul"), &[("range", "bytes=-5")], "").await;
+    assert_eq!(res.headers[header::CONTENT_RANGE], "bytes 95-99/100");
+    let res = send(&t, "GET", &p, Some("paul"), &[("range", "bytes=500-")], "").await;
+    assert_eq!(res.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(res.headers[header::CONTENT_RANGE], "bytes */100");
+    // L'effacement est réservé aux administrateurs ; l'arrêt est ouvert.
+    let u = format!("/api/matches/{id}/dub?erase=1");
+    let res = send(&t, "DELETE", &u, Some("paul"), &JSON_WRITE, "").await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = send(&t, "DELETE", &u, Some("admin"), &JSON_WRITE, "").await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.json());
+    assert_eq!(res.json()["erased"], true);
+    assert_eq!(
+        get(&t, &p, "paul").await.status,
+        StatusCode::NOT_FOUND,
+        "la piste effacée ne sert plus rien"
+    );
+    // Origine étrangère refusée en écriture.
+    let res = send(
+        &t,
+        "POST",
+        &format!("/api/matches/{id}/dub"),
+        Some("paul"),
+        &[
+            ("content-type", "application/json"),
+            ("origin", "http://evil.example"),
+        ],
+        "{}",
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
 }

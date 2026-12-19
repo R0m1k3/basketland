@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import VideoPlayer, { type Marker } from '@/components/VideoPlayer';
 import CommentaryStatus, { type CommandResult, type CommentaryState } from '@/components/match/CommentaryStatus';
 import { Playback, PlaybackContext, SEEK_EVENT, type Subtitle } from '@/components/match/playback';
+import { sameDub, toDubBanner, type DubBannerState, type DubManifestLite } from '@/components/match/dubBanner';
 import { periodName } from '@/components/match/format';
 import { apiFetch, ApiError, NETWORK_ERROR } from '@/lib/apiFetch';
 
@@ -30,6 +31,8 @@ interface Props {
 }
 
 const POLL_MS = 12_000;
+/** VF doublée en cours : étapes suivies de plus près. */
+const DUB_RUNNING_POLL_MS = 5_000;
 /** La traduction démarre quand le lecteur a autant d'avance chargée (s)… */
 const START_BUFFER_SEC = 15;
 /** …ou au plus tard après ce délai. */
@@ -184,6 +187,59 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
   // « Retraduire ce passage » (administrateurs) : les sous-titres des 30
   // dernières secondes repassent par le traducteur. Ils disparaissent le temps
   // de la reprise ; la liste est relue plusieurs fois pour les voir revenir.
+  // VF doublée, À LA DEMANDE seulement (jamais lancée par la lecture) : manifeste lu SANS `?t=`
+  // au chargement, quand l'état de la traduction change, et toutes les 12 s tant qu'il est
+  // en file (5 s en cours).
+  const [dub, setDub] = useState<DubBannerState | null>(null);
+  const dubSeq = useRef(0);
+  const loadDub = useCallback(() => {
+    const my = ++dubSeq.current;
+    return apiFetch<DubManifestLite>(`/api/matches/${matchId}/dub`)
+      .then((d) => {
+        if (my !== dubSeq.current) return;
+        const next = toDubBanner(d);
+        setDub((prev) => (sameDub(prev, next) ? prev : next));
+      })
+      .catch(() => undefined);
+  }, [matchId]);
+  useEffect(() => {
+    if (video.src) void loadDub();
+  }, [status, video.src, loadDub]);
+  const dubStatus = dub?.status;
+  useEffect(() => {
+    if (dubStatus !== 'waiting' && dubStatus !== 'running') return;
+    const timer = setInterval(() => void loadDub(), dubStatus === 'running' ? DUB_RUNNING_POLL_MS : POLL_MS);
+    return () => clearInterval(timer);
+  }, [dubStatus, loadDub]);
+
+  // « Demander la VF doublée » (POST) et « Arrêter » (DELETE) : tout utilisateur.
+  const startDub = useCallback((): Promise<CommandResult> => {
+    ++dubSeq.current; // une lecture en vol ne doit pas écraser l'état qui suit la commande
+    type Reply = { queued?: boolean; started?: boolean; message?: string; error?: string };
+    return apiFetch<Reply>(`/api/matches/${matchId}/dub`, { json: {} })
+      .then((d) => {
+        void loadDub();
+        return { ok: true, accepted: d.queued === true || d.started === true, message: d.message ?? d.error ?? null };
+      })
+      .catch((e: unknown) => {
+        const d = (e instanceof ApiError ? e.body : null) as Reply | null;
+        return { ok: false, accepted: false, message: d?.message ?? d?.error ?? (e instanceof Error ? e.message : NETWORK_ERROR) };
+      });
+  }, [matchId, loadDub]);
+  const stopDub = useCallback((): Promise<CommandResult> => {
+    ++dubSeq.current;
+    type Reply = { stopped?: boolean; message?: string; error?: string };
+    return apiFetch<Reply>(`/api/matches/${matchId}/dub`, { method: 'DELETE' })
+      .then((d) => {
+        void loadDub();
+        return { ok: true, accepted: false, message: d.message ?? null };
+      })
+      .catch((e: unknown) => {
+        const d = (e instanceof ApiError ? e.body : null) as Reply | null;
+        return { ok: false, accepted: false, message: d?.message ?? d?.error ?? (e instanceof Error ? e.message : NETWORK_ERROR) };
+      });
+  }, [matchId, loadDub]);
+
   const redoTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   useEffect(() => () => redoTimers.current.forEach(clearTimeout), []);
   const redoPassage = useCallback(
@@ -260,12 +316,16 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
             awayAbbr={awayAbbr}
             homeAbbr={homeAbbr}
             durationHint={video.duration}
+            matchId={matchId}
           />
         </div>
         <CommentaryStatus
           state={commentary}
           hasReplay={!!video.src}
           autoTranslate={auto}
+          dub={dub}
+          onDub={startDub}
+          onDubStop={stopDub}
           onStart={startManually}
           onRelaunch={isAdmin ? relaunch : undefined}
           onStop={stopTranslation}

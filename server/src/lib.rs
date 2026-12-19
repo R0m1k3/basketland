@@ -16,6 +16,7 @@ pub mod cron;
 pub mod cup;
 pub mod db;
 pub mod device_auth;
+pub mod dub_db;
 pub mod egress;
 pub mod espn;
 pub mod espn_events;
@@ -185,6 +186,17 @@ pub fn app(state: state::AppState) -> Router {
         .route(
             "/api/matches/{id}/watching",
             post(routes_media::watching).fallback(method_fallback),
+        )
+        .route(
+            "/api/matches/{id}/dub",
+            get(routes_media::dub_get)
+                .post(routes_media::dub_post)
+                .delete(routes_media::dub_delete)
+                .fallback(method_fallback),
+        )
+        .route(
+            "/api/matches/{id}/dub/{idx}",
+            get(routes_media::dub_chunk).fallback(method_fallback),
         )
         .route(
             "/api/matches/{id}/sync",

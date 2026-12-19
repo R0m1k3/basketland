@@ -158,6 +158,11 @@ export interface NativePlayRequest {
   vtt: string;
   /** Taille de la VF (1 = normale). */
   subScale: number;
+  /**
+   * VF doublée choisie : adresse ABSOLUE du manifeste (`https://…/api/matches/<id>/dub`),
+   * que le lecteur natif lit pour jouer les tranches de voix française. Absent : VO seule.
+   */
+  dub?: string;
 }
 
 /** Le lecteur natif est disponible (appli TV assez récente). */

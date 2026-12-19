@@ -33,6 +33,10 @@ jobs:
       # Le conteneur du runner Gitea n'a pas le SDK Android (les runners GitHub l'avaient).
       - name: Set up Android SDK
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        # Paquets explicites : le défaut (`tools platform-tools`) échoue, `tools`
+        # n'existe plus pour les cmdline-tools récents (16.0).
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
@@ -68,6 +72,10 @@ jobs:
       # Le conteneur du runner Gitea n'a pas le SDK Android (les runners GitHub l'avaient).
       - name: Set up Android SDK
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        # Paquets explicites : le défaut (`tools platform-tools`) échoue, `tools`
+        # n'existe plus pour les cmdline-tools récents (16.0).
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4

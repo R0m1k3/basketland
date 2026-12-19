@@ -298,6 +298,83 @@ impl VoiceRegistry {
     }
 }
 
+// ---------------------------------------------------------------- voix du doublage
+
+/// Nombre maximal de voix d'un doublage (une par commentateur).
+pub const DUB_MAX_VOICES: usize = 4;
+/// Durée de parole cumulée (s) sous laquelle une voix du registre est un
+/// petit groupe : rattaché à la voix connue la plus proche.
+pub const DUB_SMALL_SEC: f64 = 8.0;
+/// Ressemblance minimale pour fondre deux voix du registre en un seul
+/// commentateur du doublage : plus basse que [`KNOWN_SIM`] (le registre
+/// sépare à 0,5 à l'échelle d'un tronçon ; une même personne parlant d'un
+/// ton différent, ou sous la foule, tombe autour de 0,35 à 0,5).
+pub const DUB_MERGE_SIM: f32 = 0.40;
+
+/// Correspondance voix du registre → commentateur du doublage (0 = celui
+/// qui parle le plus, 1, 2, 3). Une voix déjà rattachée ne change plus : une
+/// même personne garde sa voix tout le match.
+pub type DubSpeakerMap = std::collections::BTreeMap<u32, u32>;
+
+impl VoiceRegistry {
+    /// Étiquettes (voix du registre) des prises de parole du tronçon `chunk`.
+    pub fn chunk_labels(&self, chunk: usize) -> Option<&[Option<u32>]> {
+        self.chunks.get(&chunk).map(Vec::as_slice)
+    }
+
+    /// Durée de parole cumulée d'une voix du registre (s).
+    pub fn voice_seconds(&self, k: u32) -> f64 {
+        self.voices.get(k as usize).map_or(0.0, |v| v.seconds)
+    }
+
+    /// Regroupe les voix du registre en au plus `max` commentateurs, sur tout
+    /// le match : les voix assez parlantes (≥ [`DUB_SMALL_SEC`]) d'abord, la
+    /// plus bavarde en premier ; chacune rejoint le commentateur qui lui
+    /// ressemble (≥ [`DUB_MERGE_SIM`]), sinon en devient un nouveau tant qu'il
+    /// reste de la place. Les petits groupes, et tout ce qui ne trouve pas de
+    /// place, rejoignent le commentateur le plus proche. `prev` : rattachements
+    /// déjà faits, jamais défaits ; seules les voix nouvelles sont placées.
+    pub fn dub_speakers(&self, prev: &DubSpeakerMap, max: usize) -> DubSpeakerMap {
+        let mut map = prev.clone();
+        let mut order: Vec<u32> = (0..self.voices.len() as u32)
+            .filter(|k| !map.contains_key(k))
+            .collect();
+        order.sort_by(|a, b| {
+            self.voice_seconds(*b)
+                .total_cmp(&self.voice_seconds(*a))
+                .then(a.cmp(b))
+        });
+        // Centre de chaque commentateur : somme des voix qui lui sont rattachées.
+        let center = |map: &DubSpeakerMap, s: u32| -> Vec<f32> {
+            let mut acc = Vec::new();
+            for (k, _) in map.iter().filter(|(_, v)| **v == s) {
+                add_scaled(
+                    &mut acc,
+                    &normed(&self.voices[*k as usize].sum),
+                    self.voices[*k as usize].seconds.max(0.1),
+                );
+            }
+            normed(&acc)
+        };
+        for k in order {
+            let v = &self.voices[k as usize];
+            let c = normed(&v.sum);
+            let count = map.values().copied().max().map_or(0, |m| m as usize + 1);
+            let nearest = (0..count as u32)
+                .map(|s| (s, dot(&center(&map, s), &c)))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let target = match nearest {
+                Some((s, sim)) if sim >= DUB_MERGE_SIM => s,
+                _ if v.seconds >= DUB_SMALL_SEC && count < max => count as u32,
+                Some((s, _)) => s,
+                None => 0,
+            };
+            map.insert(k, target);
+        }
+        map
+    }
+}
+
 /// Voix de chaque mot : celle de la prise de parole qui contient son milieu
 /// (les prises de parole sont faites des mots eux-mêmes, à 0,1 s près).
 fn word_voice(w: &AsrWord, turns: &[VoiceTurn], labels: &[Option<u32>]) -> Option<u32> {
@@ -435,5 +512,41 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].emb, vec![0.1, 0.2]);
         assert!(parse_voices(None).is_empty());
+    }
+
+    #[test]
+    fn regroupement_du_doublage_borne_a_quatre_voix_et_rattache_les_petits_groupes() {
+        // 3 personnes (axes 0, 1, 2) éclatées en 7 voix du registre.
+        let mut r = VoiceRegistry::default();
+        let mut push = |k: usize, noise: f32, sec: f64| {
+            let v = emb(k, noise);
+            r.voices.push(Voice {
+                sum: normed(&v).iter().map(|x| x * sec as f32).collect(),
+                seconds: sec,
+            });
+        };
+        push(0, 0.1, 60.0);
+        push(1, 0.1, 40.0);
+        push(0, 0.5, 12.0); // même personne que la 0, autre ton
+        push(2, 0.1, 20.0);
+        push(1, 0.6, 3.0); // petit groupe de la 1
+        push(2, 0.2, 2.0); // petit groupe de la 2
+        push(5, 0.1, 1.5); // petit groupe inconnu : rattaché au plus proche
+        let m = r.dub_speakers(&DubSpeakerMap::new(), DUB_MAX_VOICES);
+        assert_eq!(m[&0], 0);
+        assert_eq!(m[&1], 1);
+        assert_eq!(m[&2], 0, "même personne que la voix 0");
+        assert_eq!(m[&3], 2);
+        assert_eq!(m[&4], 1);
+        assert_eq!(m[&5], 2);
+        assert!(m.values().all(|s| *s < 4));
+        // Pas plus de `max` commentateurs : les suivants rejoignent le plus proche.
+        let m2 = r.dub_speakers(&DubSpeakerMap::new(), 2);
+        assert!(m2.values().all(|s| *s < 2));
+        // Rattachements déjà faits : jamais défaits, même si le registre change.
+        let mut prev = DubSpeakerMap::new();
+        prev.insert(0, 3);
+        let m3 = r.dub_speakers(&prev, DUB_MAX_VOICES);
+        assert_eq!(m3[&0], 3);
     }
 }

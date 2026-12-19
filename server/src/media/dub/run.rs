@@ -1,0 +1,1216 @@
+//! Exécution d'un travail de doublage : les tronçons traduits pas encore
+//! doublés (ou retraduits depuis), à partir de la position du spectateur,
+//! chacun publié dès qu'il est monté. Le moteur de voix est ouvert au premier
+//! besoin et fermé à la fin, sur erreur ou quand le travail cède la place
+//! (la carte graphique est alors rendue).
+
+use super::refs::{estimate_f0, gender_from_f0, pick_reference, RefWord};
+use super::stats::{dub_stats_key, DubStats};
+use super::text::{
+    cues_signature, emphasize, fit_cue, group_cues, next_dub_chunk, place_clips, speech_ranges,
+    SLOT_TAIL_SEC,
+};
+use super::{
+    clock, dub_dir, erase_files, short, AssembleClip, Dub, DubControl, DubDeps, DubFailureKind,
+    DubJob, DubOutcome, DubProgress, DubProgressFn, DubYield,
+};
+use crate::commentary_db::{self as cdb, commentary_key, CommentaryCueRow};
+use crate::dub_db::{self as ddb, DubChunkInput};
+use crate::media::abort::AbortSignal;
+use crate::media::audio::{ExtractOptions, SourceHeaders};
+use crate::media::commentary::{
+    audio_sources, chunk_words, work_dir, ChunkPlan, ExtractRequest, StreamInfo, CHUNK_OVERLAP_SEC,
+};
+use crate::media::commentary_cues::parse_verbose_json;
+use crate::media::voice_ai::{VoiceError, VoiceSession};
+use crate::media::voices::{with_voices, DubSpeakerMap, VoiceRegistry, DUB_MAX_VOICES};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+// ---------------------------------------------------------------- état des voix
+
+/// Voix d'un commentateur du doublage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VoiceDef {
+    /// `clone` : clonée sur un extrait du commentateur ; `preset` : voix de la bibliothèque.
+    pub kind: String,
+    /// `clone` : fichier de l'extrait (relatif au dossier du doublage) et ses bornes dedans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default)]
+    pub end: f64,
+    #[serde(default)]
+    pub text: String,
+    /// `clone` : bornes de l'extrait dans la vidéo (pour le refaire si le fichier disparaît).
+    #[serde(default)]
+    pub at: [f64; 2],
+    /// `preset` : genre estimé et nom de la voix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Commentateurs d'un doublage (colonne `speakers` de `dub_tracks`) : voix du
+/// registre → commentateur, et la voix de chaque commentateur. Gardé en base :
+/// une même personne garde sa voix tout le match, d'une reprise à l'autre.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DubSpeakers {
+    #[serde(default)]
+    pub map: BTreeMap<u32, u32>,
+    #[serde(default)]
+    pub voices: BTreeMap<u32, VoiceDef>,
+}
+
+impl DubSpeakers {
+    /// Lecture tolérante : un état illisible repart de zéro.
+    pub fn parse(raw: &str) -> DubSpeakers {
+        serde_json::from_str(raw).unwrap_or_default()
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".into())
+    }
+
+    /// Voix pour le manifeste : numéro du commentateur → description.
+    pub fn labels(&self) -> Vec<(String, String)> {
+        self.voices
+            .iter()
+            .map(|(s, v)| {
+                let what = if v.kind == "clone" {
+                    "voix clonée".to_string()
+                } else {
+                    format!(
+                        "voix standard{}",
+                        v.gender
+                            .as_deref()
+                            .map(|g| if g == "female" {
+                                " (femme)"
+                            } else {
+                                " (homme)"
+                            })
+                            .unwrap_or("")
+                    )
+                };
+                (s.to_string(), format!("Commentateur {} : {what}", s + 1))
+            })
+            .collect()
+    }
+}
+
+/// Clé de la voix d'un commentateur chez le moteur.
+fn voice_key(match_id: i64, speaker: u32) -> String {
+    format!("m{match_id}-s{speaker}")
+}
+
+// ---------------------------------------------------------------- travail
+
+/// Tronçon traduit publié, ses sous-titres, et s'il est déjà doublé (à jour).
+struct PlannedChunk {
+    idx: i64,
+    keep_from: f64,
+    /// Fin de la zone du tronçon ; +∞ pour le dernier.
+    keep_to: f64,
+    cues: Vec<CommentaryCueRow>,
+    sig: String,
+    done: bool,
+}
+
+/// Fin anormale d'un travail.
+enum Stop {
+    Yield(DubYield),
+    Stream(String),
+    Voice(String),
+    Other(String),
+}
+
+impl From<String> for Stop {
+    fn from(e: String) -> Self {
+        Stop::Other(e)
+    }
+}
+
+fn check_aborted(signal: &AbortSignal) -> Result<(), Stop> {
+    if signal.is_aborted() {
+        Err(Stop::Other("travail interrompu".into()))
+    } else {
+        Ok(())
+    }
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// Panne du moteur (processus mort, mémoire de la carte) plutôt que de la réplique.
+fn is_voice_outage(e: &str) -> bool {
+    let l = e.to_lowercase();
+    l.contains("moteur de voix")
+        || l.contains("session des voix")
+        || l.contains("out of memory")
+        || l.contains("cuda")
+}
+
+/// Mots et tours de parole (début, fin, voix) d'un match.
+type RefData = (Vec<RefWord>, Vec<(f64, f64, Option<u32>)>);
+
+struct Work<'a> {
+    dub: &'a Dub,
+    job: &'a DubJob,
+    deps: &'a DubDeps,
+    ctl: &'a DubControl,
+    signal: AbortSignal,
+    progress: DubProgressFn,
+    ok_id: String,
+    dir: PathBuf,
+    tmp: PathBuf,
+    state: DubSpeakers,
+    session: Option<VoiceSession>,
+    /// Commentateurs dont la voix est chargée dans le moteur de cette session.
+    ready: HashSet<u32>,
+    stream: Option<StreamInfo>,
+    /// Mots et prises de parole du match (chargés au premier besoin de référence).
+    words: Option<RefData>,
+    last_speaker: u32,
+    dubbed: usize,
+    overruns: usize,
+    failed_cues: usize,
+    total: f64,
+    current: DubProgress,
+    stats: DubStats,
+}
+
+impl Work<'_> {
+    fn report(&mut self, p: DubProgress) {
+        self.current = p.clone();
+        (self.progress)(p);
+    }
+
+    fn step(&mut self, text: &str) {
+        let p = DubProgress {
+            step: Some(text.to_string()),
+            ..self.current.clone()
+        };
+        self.report(p);
+    }
+
+    fn yield_check(&self) -> Result<(), Stop> {
+        match (self.ctl.yield_reason)() {
+            Some(why) => Err(Stop::Yield(why)),
+            None => Ok(()),
+        }
+    }
+
+    async fn open_session(&mut self) -> Result<VoiceSession, Stop> {
+        if let Some(s) = &self.session {
+            return Ok(s.clone());
+        }
+        self.step("démarrage du moteur de voix");
+        let s = match (self.deps.open_voice)(self.signal.clone()).await {
+            Ok(s) => s,
+            Err(e) => {
+                check_aborted(&self.signal)?;
+                return Err(Stop::Voice(short(&e)));
+            }
+        };
+        self.dub.log(&format!(
+            "[doublage] match {} : moteur de voix prêt",
+            self.job.match_id
+        ));
+        self.session = Some(s.clone());
+        self.ready.clear();
+        Ok(s)
+    }
+
+    async fn close_session(&mut self) {
+        if let Some(s) = self.session.take() {
+            s.close().await;
+        }
+    }
+
+    /// Audio d'une plage de la vidéo (son seul DASH, toutes les sources HLS/MP4,
+    /// puis une re-résolution du flux).
+    async fn extract(&mut self, start: f64, length: f64, out: &str) -> Result<(), Stop> {
+        let mut last_err = String::new();
+        let headers = SourceHeaders {
+            user_agent: Some(crate::http::BROWSER_UA.into()),
+            referer: Some(crate::okru::OK_REFERER.into()),
+        };
+        for round in 0..2 {
+            if self.stream.is_none() || round == 1 {
+                match (self.deps.resolve_stream)(self.ok_id.clone(), round == 1).await {
+                    Ok(st) => self.stream = Some(st),
+                    Err(e) => {
+                        last_err = format!("résolution du flux : {}", short(&e));
+                        continue;
+                    }
+                }
+            }
+            let req = |url: String, signal: &AbortSignal| ExtractRequest {
+                source_url: url,
+                start,
+                length,
+                out_file: out.to_string(),
+                options: ExtractOptions {
+                    headers: headers.clone(),
+                    signal: Some(signal.clone()),
+                    timeout: None,
+                },
+            };
+            let dash = self.stream.as_ref().and_then(|st| st.dash_url.clone());
+            if let (Some(ed), Some(mpd)) = (&self.deps.extract_dash, dash) {
+                check_aborted(&self.signal)?;
+                match ed(req(mpd, &self.signal)).await {
+                    Ok(()) => return Ok(()),
+                    Err(e) => last_err = short(&e),
+                }
+            }
+            let sources = self.stream.as_ref().map(audio_sources).unwrap_or_default();
+            if sources.is_empty() {
+                last_err = "aucune source audio (ni HLS ni MP4)".into();
+            }
+            for src in sources.iter().take(3) {
+                check_aborted(&self.signal)?;
+                match (self.deps.extract)(req(src.url.clone(), &self.signal)).await {
+                    Ok(()) => return Ok(()),
+                    Err(e) => last_err = short(&e),
+                }
+            }
+        }
+        Err(Stop::Stream(last_err))
+    }
+
+    // ------------------------------------------------------------ voix des commentateurs
+
+    /// Mots horodatés (temps absolus) et prises de parole de tout le match
+    /// transcrit jusqu'ici, étiquetés par commentateur du doublage.
+    fn load_words(&mut self) -> &RefData {
+        if self.words.is_none() {
+            let loaded = collect_words(self.dub, self.job.match_id, &self.ok_id, &self.state.map);
+            self.words = Some(loaded);
+        }
+        self.words.as_ref().expect("mots chargés")
+    }
+
+    /// Prépare la voix du commentateur `sp` dans le moteur : la reprend si elle
+    /// est connue (extrait gardé ou voix standard), sinon la crée : clone sur un
+    /// extrait propre de sa parole, à défaut voix standard du genre estimé.
+    async fn ensure_voice(&mut self, sp: u32) -> Result<(), Stop> {
+        if self.ready.contains(&sp) {
+            return Ok(());
+        }
+        let session = self.open_session().await?;
+        let key = voice_key(self.job.match_id, sp);
+        self.step(&format!(
+            "préparation de la voix du commentateur {}",
+            sp + 1
+        ));
+        if let Some(def) = self.state.voices.get(&sp).cloned() {
+            let loaded = if def.kind == "clone" {
+                self.reload_clone(&session, &key, &def).await
+            } else {
+                session
+                    .preset(
+                        &key,
+                        def.gender.as_deref().unwrap_or("male"),
+                        Some(&self.signal),
+                    )
+                    .await
+                    .map(|_| ())
+            };
+            match loaded {
+                Ok(()) => {
+                    self.ready.insert(sp);
+                    return Ok(());
+                }
+                Err(e) => {
+                    check_aborted(&self.signal)?;
+                    if is_voice_outage(&e.message()) {
+                        return Err(Stop::Voice(short(&e.message())));
+                    }
+                    // Voix introuvable (extrait perdu) : refaite ci-dessous.
+                    self.dub.log_error(&format!(
+                        "[doublage] match {} : voix du commentateur {} à refaire : {}",
+                        self.job.match_id,
+                        sp + 1,
+                        short(&e.message())
+                    ));
+                    self.state.voices.remove(&sp);
+                }
+            }
+        }
+        // Nouvelle voix : référence propre ou voix standard.
+        let clip = {
+            let (words, turns) = self.load_words().clone();
+            pick_reference(&words, sp, &turns).map(|c| (c, words))
+        };
+        let mut gender = "male";
+        if let Some((clip, words)) = clip {
+            let file = format!("refs/s{sp}.ogg");
+            let path = self.dir.join(&file);
+            let made = self.make_reference(&clip.start, &clip.end, &path).await;
+            match made {
+                Ok((a, b)) => {
+                    match session
+                        .voice(&key, &s(&path), a, b, &clip.text, Some(&self.signal))
+                        .await
+                    {
+                        Ok(_) => {
+                            self.dub.log(&format!(
+                                "[doublage] match {} : commentateur {} : voix clonée sur {} s ({})",
+                                self.job.match_id,
+                                sp + 1,
+                                round1(clip.end - clip.start),
+                                clock(clip.start)
+                            ));
+                            self.state.voices.insert(
+                                sp,
+                                VoiceDef {
+                                    kind: "clone".into(),
+                                    file: Some(file),
+                                    start: a,
+                                    end: b,
+                                    text: clip.text.clone(),
+                                    at: [clip.start, clip.end],
+                                    gender: None,
+                                    name: None,
+                                },
+                            );
+                            self.ready.insert(sp);
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            check_aborted(&self.signal)?;
+                            if is_voice_outage(&e.message()) {
+                                return Err(Stop::Voice(short(&e.message())));
+                            }
+                            self.dub.log_error(&format!(
+                                "[doublage] match {} : commentateur {} : clonage impossible ({}), voix standard",
+                                self.job.match_id,
+                                sp + 1,
+                                short(&e.message())
+                            ));
+                        }
+                    }
+                }
+                Err(Stop::Stream(m)) => {
+                    self.dub.log_error(&format!(
+                        "[doublage] match {} : commentateur {} : extrait de référence illisible ({m}), voix standard",
+                        self.job.match_id,
+                        sp + 1
+                    ));
+                }
+                Err(other) => return Err(other),
+            }
+            // Genre d'après la hauteur de la voix, sur sa plus longue parole continue.
+            gender = self.estimate_gender(sp, &words).await;
+        }
+        let name = session
+            .preset(&key, gender, Some(&self.signal))
+            .await
+            .map_err(|e| {
+                if is_voice_outage(&e.message()) {
+                    Stop::Voice(short(&e.message()))
+                } else {
+                    Stop::Other(format!(
+                        "voix standard impossible : {}",
+                        short(&e.message())
+                    ))
+                }
+            })?;
+        self.dub.log(&format!(
+            "[doublage] match {} : commentateur {} : voix standard {name} ({gender}, pas d'extrait propre)",
+            self.job.match_id,
+            sp + 1
+        ));
+        self.state.voices.insert(
+            sp,
+            VoiceDef {
+                kind: "preset".into(),
+                file: None,
+                start: 0.0,
+                end: 0.0,
+                text: String::new(),
+                at: [0.0, 0.0],
+                gender: Some(gender.into()),
+                name: Some(name),
+            },
+        );
+        self.ready.insert(sp);
+        Ok(())
+    }
+
+    /// Recharge une voix clonée déjà connue (le worker la garde aussi sur disque).
+    async fn reload_clone(
+        &mut self,
+        session: &VoiceSession,
+        key: &str,
+        def: &VoiceDef,
+    ) -> Result<(), VoiceError> {
+        let file = def.file.clone().unwrap_or_default();
+        let path = self.dir.join(&file);
+        if !path.exists() {
+            // Extrait effacé : refait aux mêmes bornes dans la vidéo.
+            if self
+                .make_reference(&def.at[0], &def.at[1], &path)
+                .await
+                .is_err()
+            {
+                return Err(VoiceError::Failed("extrait de référence perdu".into()));
+            }
+        }
+        session
+            .voice(
+                key,
+                &s(&path),
+                def.start,
+                def.end,
+                &def.text,
+                Some(&self.signal),
+            )
+            .await
+            .map(|_| ())
+    }
+
+    /// Extrait l'audio [`a`, `b`] de la vidéo (une seconde de marge de chaque
+    /// côté) ; rend les bornes DANS le fichier (celles des mots, exactement).
+    async fn make_reference(&mut self, a: &f64, b: &f64, out: &Path) -> Result<(f64, f64), Stop> {
+        if let Some(d) = out.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let from = (a - 1.0).max(0.0);
+        let length = ((b + 1.0 - from) * 10.0).ceil() / 10.0;
+        let part = PathBuf::from(format!("{}.part.ogg", out.display()));
+        self.extract(from, length, &s(&part)).await?;
+        std::fs::rename(&part, out).map_err(|e| Stop::Other(e.to_string()))?;
+        Ok((a - from, b - from))
+    }
+
+    /// `male` ou `female` d'après la f0 médiane de la plus longue parole continue du commentateur.
+    async fn estimate_gender(&mut self, sp: u32, words: &[RefWord]) -> &'static str {
+        // Plus longue suite de mots du commentateur (écarts ≤ 0,5 s), 10 s au plus.
+        let mut best: Option<(f64, f64)> = None;
+        let mut run: Option<(f64, f64)> = None;
+        for w in words.iter().filter(|w| w.speaker == Some(sp)) {
+            run = match run {
+                Some((a, b)) if w.start - b <= 0.5 && w.end - a <= 10.0 => Some((a, w.end)),
+                _ => Some((w.start, w.end)),
+            };
+            if let Some(r) = run {
+                if best.is_none_or(|b| r.1 - r.0 > b.1 - b.0) {
+                    best = Some(r);
+                }
+            }
+        }
+        let Some((a, b)) = best.filter(|(a, b)| b - a >= 1.0) else {
+            return "male";
+        };
+        let path = self.tmp.join(format!("f0-{sp}.ogg"));
+        let from = (a - 0.3).max(0.0);
+        if self
+            .extract(from, ((b + 0.3 - from) * 10.0).ceil() / 10.0, &s(&path))
+            .await
+            .is_err()
+        {
+            return "male";
+        }
+        let f0 = match decode_f32(&path).await {
+            Ok(pcm) => estimate_f0(&pcm, 16_000),
+            Err(_) => None,
+        };
+        let _ = std::fs::remove_file(&path);
+        gender_from_f0(f0)
+    }
+
+    // ------------------------------------------------------------ tronçons
+
+    /// Double un tronçon et le publie (fichiers temporaires toujours effacés).
+    async fn dub_chunk(
+        &mut self,
+        ch: &PlannedChunk,
+        all_cues: &[CommentaryCueRow],
+        rank: usize,
+    ) -> Result<(), Stop> {
+        let mut files: Vec<PathBuf> = Vec::new();
+        let r = self.dub_chunk_files(ch, all_cues, rank, &mut files).await;
+        for f in files {
+            let _ = std::fs::remove_file(f);
+        }
+        r
+    }
+
+    /// Commentateur du doublage de chaque sous-titre : celui de sa voix dans le
+    /// registre ; voix inconnue : le même que le sous-titre d'avant.
+    fn cue_speakers(&mut self, cues: &[CommentaryCueRow]) -> Vec<Option<i64>> {
+        let mut out = Vec::with_capacity(cues.len());
+        let mut prev = self.last_speaker;
+        for c in cues {
+            let sp = c
+                .speaker
+                .and_then(|k| u32::try_from(k).ok())
+                .and_then(|k| self.state.map.get(&k).copied())
+                .unwrap_or(prev);
+            prev = sp;
+            out.push(Some(i64::from(sp)));
+        }
+        self.last_speaker = prev;
+        out
+    }
+
+    async fn dub_chunk_files(
+        &mut self,
+        ch: &PlannedChunk,
+        all_cues: &[CommentaryCueRow],
+        rank: usize,
+        files: &mut Vec<PathBuf>,
+    ) -> Result<(), Stop> {
+        let id = self.job.match_id;
+        let cues = &ch.cues;
+        struct Clip {
+            file: String,
+            start: f64,
+            slot_end: f64,
+            fitted: f64,
+            tempo: f64,
+            overrun: bool,
+        }
+        let mut clips: Vec<Clip> = Vec::new();
+        let mut failed = 0usize;
+        let mut last_err = String::new();
+        let mut used: Vec<u32> = Vec::new();
+        let mut to_say = 0usize;
+        if !cues.is_empty() {
+            // Commentateurs du match (registre des voix de la traduction).
+            let reg = load_registry(&self.ok_id);
+            self.state.map = reg.dub_speakers(&self.state.map, DUB_MAX_VOICES);
+            let speakers = self.cue_speakers(cues);
+            let groups = group_cues(cues, &speakers);
+            to_say = groups.len();
+            for (said, g) in groups.iter().enumerate() {
+                let first = &cues[g.idx[0]];
+                let last_cue = &cues[g.idx[g.idx.len() - 1]];
+                self.step(&format!("synthèse des répliques : {} / {to_say}", said + 1));
+                self.yield_check()?;
+                check_aborted(&self.signal)?;
+                let sp = u32::try_from(g.speaker.unwrap_or(0)).unwrap_or(0);
+                self.ensure_voice(sp).await?;
+                if !used.contains(&sp) {
+                    used.push(sp);
+                }
+                let session = self.open_session().await?;
+                let out = self.tmp.join(format!("cue-{}.wav", first.seq));
+                files.push(out.clone());
+                let text = emphasize(&g.text, g.emphasis);
+                let key = voice_key(id, sp);
+                let t0 = Instant::now();
+                let mut r = session
+                    .synth(&key, &text, &s(&out), Some(&self.signal))
+                    .await;
+                if matches!(r, Err(VoiceError::UnknownVoice)) {
+                    // Moteur redémarré ou cache vidé : la voix est rechargée, une fois.
+                    self.ready.remove(&sp);
+                    self.ensure_voice(sp).await?;
+                    r = session
+                        .synth(&key, &text, &s(&out), Some(&self.signal))
+                        .await;
+                }
+                self.stats.compute_sec += t0.elapsed().as_secs_f64();
+                let duration = match r {
+                    Ok((d, _)) if d > 0.0 => d,
+                    Ok(_) => {
+                        failed += g.idx.len();
+                        last_err = "synthèse vide".into();
+                        continue;
+                    }
+                    Err(e) => {
+                        check_aborted(&self.signal)?;
+                        let m = e.message();
+                        if is_voice_outage(&m) {
+                            return Err(Stop::Voice(short(&m)));
+                        }
+                        failed += g.idx.len();
+                        last_err = short(&m);
+                        self.dub.log_error(&format!(
+                            "[doublage] match {id} : réplique {} ignorée ({}) : {last_err}",
+                            first.seq,
+                            clock(first.start_ts)
+                        ));
+                        continue;
+                    }
+                };
+                self.stats.voice_sec += duration;
+                let k = all_cues.iter().position(|x| x.seq == last_cue.seq);
+                let next_start = k.and_then(|k| all_cues.get(k + 1)).map(|c| c.start_ts);
+                let fit = fit_cue(duration, g.start, g.end, next_start);
+                if fit.tempo > 1.0 {
+                    self.stats.accelerated += 1;
+                }
+                if fit.overrun {
+                    self.stats.shifted += 1;
+                }
+                self.stats.lines += 1;
+                clips.push(Clip {
+                    file: s(&out),
+                    start: g.start,
+                    slot_end: g.start + fit.slot,
+                    fitted: fit.fitted,
+                    tempo: fit.tempo,
+                    overrun: fit.overrun,
+                });
+            }
+            if to_say > 0 && clips.is_empty() {
+                return Err(Stop::Other(format!(
+                    "synthèse impossible pour tout le tronçon {} ({failed} réplique(s)) : {last_err}",
+                    ch.idx
+                )));
+            }
+        }
+        // Montage : silence + répliques à leur place, sur toute la zone du
+        // tronçon (un peu plus si la première réplique commence juste avant, ou
+        // si la dernière déborde).
+        let at = place_clips(
+            &clips
+                .iter()
+                .map(|c| (c.start, c.fitted))
+                .collect::<Vec<_>>(),
+        );
+        let start = if clips.is_empty() {
+            ch.keep_from
+        } else {
+            (ch.keep_from.min(at[0]) * 1000.0).floor() / 1000.0
+        };
+        let last_cue_end = cues
+            .last()
+            .map_or(ch.keep_from + 1.0, |c| c.end_ts + SLOT_TAIL_SEC);
+        let last_clip_end = clips
+            .iter()
+            .enumerate()
+            .map(|(i, c)| at[i] + c.fitted)
+            .fold(0.0_f64, f64::max);
+        let end = ((if ch.keep_to.is_finite() {
+            ch.keep_to
+        } else {
+            last_cue_end
+        })
+        .max(last_clip_end)
+            * 1000.0)
+            .round()
+            / 1000.0;
+        let file = format!("chunk-{}.m4a", ch.idx);
+        let out = self.dir.join(&file);
+        let part = PathBuf::from(format!("{}.part", out.display()));
+        files.push(part.clone());
+        check_aborted(&self.signal)?;
+        self.step("montage de la piste");
+        (self.deps.assemble)(
+            clips
+                .iter()
+                .enumerate()
+                .map(|(i, c)| AssembleClip {
+                    file: c.file.clone(),
+                    at: at[i] - start,
+                    tempo: c.tempo,
+                })
+                .collect(),
+            end - start,
+            s(&part),
+            self.signal.clone(),
+        )
+        .await?;
+        if std::fs::metadata(&part).map_or(0, |m| m.len()) == 0 {
+            return Err(Stop::Other(format!("montage vide (tronçon {})", ch.idx)));
+        }
+        std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
+        // Publication.
+        let n = clips
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| c.overrun || at[*i] + c.fitted > c.slot_end + 0.01)
+            .count();
+        self.overruns += n;
+        self.failed_cues += failed;
+        self.stats.failed += failed as u64;
+        self.stats.chunks += 1;
+        let speech = speech_ranges(
+            &clips
+                .iter()
+                .enumerate()
+                .map(|(i, c)| [at[i], at[i] + c.fitted])
+                .collect::<Vec<_>>(),
+        );
+        let voices: Vec<String> = self
+            .state
+            .voices
+            .keys()
+            .map(|sp| voice_key(id, *sp))
+            .collect();
+        let input = DubChunkInput {
+            idx: ch.idx,
+            start,
+            end,
+            file,
+            speech_json: json!(speech).to_string(),
+            cues_sig: ch.sig.clone(),
+        };
+        let (voices_json, speakers_json) = (json!(voices).to_string(), self.state.to_json());
+        self.dub
+            .db()
+            .with(|c| ddb::publish_dub_chunk(c, id, &input, &voices_json, &speakers_json))?;
+        self.dubbed += 1;
+        self.dub.log(&format!(
+            "[doublage] match {id} : tronçon {rank}/{} ({}) : {} réplique(s) sur {to_say}, voix {}{}{}",
+            self.total,
+            clock(ch.keep_from),
+            clips.len(),
+            if used.is_empty() {
+                "—".to_string()
+            } else {
+                used.iter().map(|u| (u + 1).to_string()).collect::<Vec<_>>().join(", ")
+            },
+            if n > 0 {
+                format!(" ; {n} dépassement(s)")
+            } else {
+                String::new()
+            },
+            if failed > 0 {
+                format!(" ; {failed} réplique(s) en échec")
+            } else {
+                String::new()
+            },
+        ));
+        Ok(())
+    }
+
+    async fn run(&mut self, track_total: f64) -> Result<(), Stop> {
+        let mut first = true;
+        loop {
+            check_aborted(&self.signal)?;
+            let (chunks, cues) = self.dub.plan(self.job.match_id);
+            let todo: Vec<&PlannedChunk> = chunks.iter().filter(|c| !c.done).collect();
+            self.total = track_total.max(chunks.len() as f64);
+            if todo.is_empty() {
+                return Ok(());
+            }
+            self.yield_check()?;
+            let target = (self.ctl.target)();
+            let ranges: Vec<(f64, f64)> = todo.iter().map(|c| (c.keep_from, c.keep_to)).collect();
+            let Some(k) = next_dub_chunk(&ranges, target) else {
+                return Ok(());
+            };
+            let ch = todo[k];
+            if first {
+                first = false;
+                self.dub.log(&format!(
+                    "[doublage] match {} : démarrage ({} tronçon(s) à doubler sur {} traduit(s))",
+                    self.job.match_id,
+                    todo.len(),
+                    chunks.len()
+                ));
+            }
+            let done = chunks.len() - todo.len();
+            self.report(DubProgress {
+                done: done as f64,
+                total: self.total,
+                chunk: Some(ch.idx),
+                step: None,
+            });
+            self.dub_chunk(ch, &cues, done + 1).await?;
+        }
+    }
+}
+
+pub(crate) fn round1(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+/// Registre des voix de la traduction (`voices.json` du dossier de travail) ;
+/// vide s'il manque.
+fn load_registry(ok_id: &str) -> VoiceRegistry {
+    std::fs::read_to_string(work_dir(ok_id).join("voices.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .map(|v| VoiceRegistry::from_json(&v))
+        .unwrap_or_default()
+}
+
+/// PCM mono 16 kHz d'un fichier audio (ffmpeg).
+async fn decode_f32(path: &Path) -> Result<Vec<f32>, String> {
+    let out = tokio::process::Command::new(crate::media::audio::ffmpeg_bin())
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("décodage impossible".into());
+    }
+    Ok(out
+        .stdout
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect())
+}
+
+/// Mots horodatés (temps absolus de la vidéo) et prises de parole du match,
+/// d'après les transcriptions gardées par la traduction (`chunk-*.json` du
+/// dossier de travail) et le registre des voix, étiquetés par commentateur du
+/// doublage. Les tronçons dont la transcription a disparu sont ignorés.
+fn collect_words(dub: &Dub, match_id: i64, ok_id: &str, map: &DubSpeakerMap) -> RefData {
+    let dir = work_dir(ok_id);
+    let reg = load_registry(ok_id);
+    let rows = dub
+        .db()
+        .with(|c| cdb::get_commentary_chunks(c, match_id))
+        .unwrap_or_default();
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let who = |k: Option<u32>| k.and_then(|k| map.get(&k).copied());
+    let mut words: Vec<RefWord> = Vec::new();
+    let mut turns: Vec<(f64, f64, Option<u32>)> = Vec::new();
+    for r in rows {
+        let start = (r.keep_from - CHUNK_OVERLAP_SEC).max(0.0);
+        let prefix = format!(
+            "chunk-{:0>5}-",
+            crate::jsval::js_number_string(start.round())
+        );
+        let Some(name) = names
+            .iter()
+            .find(|n| n.starts_with(&prefix) && n.ends_with(".json"))
+        else {
+            continue;
+        };
+        let length: f64 = name[prefix.len()..name.len() - 5].parse().unwrap_or(0.0);
+        let Some(v) = std::fs::read_to_string(dir.join(name))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        else {
+            continue;
+        };
+        let Some(t) = v.get("transcript") else {
+            continue;
+        };
+        let mut transcript = parse_verbose_json(t);
+        if let Some(labels) = reg.chunk_labels(r.idx as usize) {
+            transcript = with_voices(&transcript, labels);
+        }
+        let plan = ChunkPlan {
+            index: r.idx as usize,
+            start,
+            length,
+            keep_from: r.keep_from,
+            keep_to: if r.keep_to >= 1e8 {
+                f64::INFINITY
+            } else {
+                r.keep_to
+            },
+        };
+        for w in chunk_words(&plan, &transcript, None) {
+            words.push(RefWord {
+                text: w.word.clone(),
+                start: w.start,
+                end: w.end,
+                speaker: who(w.speaker),
+            });
+        }
+        let labels = reg.chunk_labels(r.idx as usize);
+        for (i, tn) in transcript.voices.iter().enumerate() {
+            let (a, b) = (tn.start + plan.start, tn.end + plan.start);
+            let mid = (a + b) / 2.0;
+            if mid >= plan.keep_from && mid < plan.keep_to {
+                let lab = labels.and_then(|l| l.get(i).copied().flatten());
+                turns.push((a, b, who(lab)));
+            }
+        }
+    }
+    words.sort_by(|a, b| a.start.total_cmp(&b.start));
+    (words, turns)
+}
+
+impl Dub {
+    /// Tronçons traduits publiés, leurs sous-titres, et s'ils sont déjà doublés
+    /// (à jour) ; et tous les sous-titres du match.
+    fn plan(&self, match_id: i64) -> (Vec<PlannedChunk>, Vec<CommentaryCueRow>) {
+        let cues = self
+            .db()
+            .with(|c| cdb::get_commentary_cues(c, match_id))
+            .unwrap_or_default();
+        let mut by_chunk: HashMap<i64, Vec<CommentaryCueRow>> = HashMap::new();
+        for c in &cues {
+            // Voir `chunk_seq_base`.
+            let idx = (c.seq as f64 / 100_000.0).floor() as i64 - 1;
+            by_chunk.entry(idx).or_default().push(c.clone());
+        }
+        let dubbed: HashMap<i64, String> = self
+            .db()
+            .with(|c| ddb::get_dub_chunks(c, match_id))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| (d.idx, d.cues_sig))
+            .collect();
+        let chunks = self
+            .db()
+            .with(|c| cdb::get_commentary_chunks(c, match_id))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| {
+                let mut list = by_chunk.remove(&r.idx).unwrap_or_default();
+                list.sort_by(|a, b| a.start_ts.total_cmp(&b.start_ts).then(a.seq.cmp(&b.seq)));
+                let sig = cues_signature(&list);
+                PlannedChunk {
+                    idx: r.idx,
+                    keep_from: r.keep_from,
+                    keep_to: if r.keep_to >= 1e8 {
+                        f64::INFINITY
+                    } else {
+                        r.keep_to
+                    },
+                    done: dubbed.get(&r.idx) == Some(&sig),
+                    cues: list,
+                    sig,
+                }
+            })
+            .collect();
+        (chunks, cues)
+    }
+
+    /// Un travail (voir le module). `Err` : échec qui n'est ni une panne du
+    /// flux ni du moteur de voix.
+    pub async fn run_dub(
+        &self,
+        job: &DubJob,
+        progress: DubProgressFn,
+        signal: AbortSignal,
+        deps: &DubDeps,
+        ctl: &DubControl,
+    ) -> Result<DubOutcome, String> {
+        let t0 = Instant::now();
+        let Some(m) = self
+            .get_match(job.match_id)
+            .filter(|m| m.video_ok_id.as_deref().is_some_and(|s| !s.is_empty()))
+        else {
+            return Ok(DubOutcome::failed(
+                DubFailureKind::Erreur,
+                "Doublage impossible : pas de replay",
+            ));
+        };
+        let ok_id = m.video_ok_id.clone().unwrap_or_default();
+        let label = format!("{} @ {}", m.away_name, m.home_name);
+        let Some(track) = self.current_track(job.match_id) else {
+            return Ok(DubOutcome::ok("aucun sous-titre français à doubler"));
+        };
+        let key = commentary_key(&track);
+        let (reset, opened) = self
+            .db()
+            .with(|c| ddb::open_dub_track(c, job.match_id, &ok_id, &key))?;
+        let dir = dub_dir(job.match_id);
+        if reset {
+            erase_files(job.match_id);
+            let _ = self
+                .db()
+                .with(|c| crate::db::kv_delete(c, &dub_stats_key(job.match_id)));
+            self.log(&format!(
+                "[doublage] match {} : la piste traduite a changé, doublage effacé et refait",
+                job.match_id
+            ));
+        }
+        let tmp = dir.join("tmp");
+        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        let state = DubSpeakers::parse(&opened.speakers);
+        let mut w = Work {
+            dub: self,
+            job,
+            deps,
+            ctl,
+            signal,
+            progress,
+            ok_id: ok_id.clone(),
+            dir,
+            tmp: tmp.clone(),
+            state,
+            session: None,
+            ready: HashSet::new(),
+            stream: None,
+            words: None,
+            last_speaker: 0,
+            dubbed: 0,
+            overruns: 0,
+            failed_cues: 0,
+            total: 0.0,
+            current: DubProgress::default(),
+            stats: DubStats::default(),
+        };
+        let r = w.run(track.chunks_total.unwrap_or(0.0)).await;
+        w.close_session().await;
+        let _ = std::fs::remove_dir_all(&tmp);
+        w.stats.seconds = t0.elapsed().as_secs_f64();
+        w.stats.voices_cloned = w
+            .state
+            .voices
+            .values()
+            .filter(|v| v.kind == "clone")
+            .count() as u64;
+        w.stats.voices_preset = w.state.voices.len() as u64 - w.stats.voices_cloned;
+        let complete_now = match &r {
+            Ok(()) => {
+                self.current_track(job.match_id)
+                    .is_some_and(|t| t.complete == 1)
+                    && self.plan(job.match_id).0.iter().all(|c| c.done)
+            }
+            Err(_) => false,
+        };
+        self.record_stats(
+            job.match_id,
+            &label,
+            &w.stats,
+            track.chunks_total.unwrap_or(0.0),
+            complete_now,
+        );
+        match r {
+            Ok(()) => {}
+            Err(Stop::Yield(why)) => {
+                return Ok(DubOutcome::yielded(
+                    why,
+                    format!(
+                        "en pause ({} tronçon(s) doublé(s)) : {}",
+                        w.dubbed,
+                        why.text()
+                    ),
+                ))
+            }
+            Err(Stop::Stream(m)) => {
+                return Ok(DubOutcome::failed(
+                    DubFailureKind::Reseau,
+                    format!(
+                        "Flux vidéo inaccessible pour le doublage ({m}) : nouvel essai automatique"
+                    ),
+                ))
+            }
+            Err(Stop::Voice(m)) => {
+                return Ok(DubOutcome::failed(
+                    DubFailureKind::Service,
+                    format!("Moteur de voix indisponible : {m} (nouvel essai automatique)"),
+                ))
+            }
+            Err(Stop::Other(m)) => return Err(m),
+        }
+        // Doublage complet : piste traduite complète et tous ses tronçons doublés.
+        self.db()
+            .with(|c| ddb::set_dub_complete(c, job.match_id, complete_now))?;
+        let minutes = (t0.elapsed().as_millis() as f64 / 60_000.0)
+            .round()
+            .max(1.0);
+        Ok(DubOutcome::ok(format!(
+            "{} tronçon(s) doublé(s){} ; {} voix ({} clonée(s)){}{} ; {} min",
+            w.dubbed,
+            if complete_now {
+                ", doublage complet"
+            } else {
+                ""
+            },
+            w.state.voices.len(),
+            w.state
+                .voices
+                .values()
+                .filter(|v| v.kind == "clone")
+                .count(),
+            if w.overruns > 0 {
+                format!(" ; {} dépassement(s)", w.overruns)
+            } else {
+                String::new()
+            },
+            if w.failed_cues > 0 {
+                format!(" ; {} réplique(s) en échec", w.failed_cues)
+            } else {
+                String::new()
+            },
+            minutes
+        )))
+    }
+
+    /// Bilan du doublage du match, cumulé avec les travaux précédents.
+    fn record_stats(&self, match_id: i64, label: &str, run: &DubStats, total: f64, finished: bool) {
+        let key = dub_stats_key(match_id);
+        let mut all = self
+            .db()
+            .with(|c| crate::db::kv_get(c, &key, None))
+            .ok()
+            .flatten()
+            .map(|v| DubStats::from_json(&v))
+            .unwrap_or_default();
+        all.add(run);
+        // Voix : celles du doublage (pas la somme des reprises, qui les rechargent).
+        all.voices_cloned = run.voices_cloned;
+        all.voices_preset = run.voices_preset;
+        if all.lines == 0 && all.chunks == 0 {
+            return;
+        }
+        let device = std::env::var("VOICE_DEVICE").unwrap_or_else(|_| "cuda".into());
+        let v = all.to_json(label, total, finished, &device);
+        if let Err(e) = self.db().with(|c| crate::db::kv_set(c, &key, &v)) {
+            self.log_error(&format!("[doublage] bilan non gardé : {e}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn etat_des_voix_relu_a_l_identique_et_tolerant() {
+        let mut st = DubSpeakers::default();
+        st.map.insert(0, 0);
+        st.map.insert(7, 1);
+        st.voices.insert(
+            0,
+            VoiceDef {
+                kind: "clone".into(),
+                file: Some("refs/s0.ogg".into()),
+                start: 1.0,
+                end: 8.2,
+                text: "Curry drives".into(),
+                at: [100.0, 107.2],
+                gender: None,
+                name: None,
+            },
+        );
+        st.voices.insert(
+            1,
+            VoiceDef {
+                kind: "preset".into(),
+                file: None,
+                start: 0.0,
+                end: 0.0,
+                text: String::new(),
+                at: [0.0, 0.0],
+                gender: Some("female".into()),
+                name: Some("fr_female_standard".into()),
+            },
+        );
+        let back = DubSpeakers::parse(&st.to_json());
+        assert_eq!(back, st);
+        assert_eq!(DubSpeakers::parse("n'importe quoi"), DubSpeakers::default());
+        assert_eq!(DubSpeakers::parse("{}"), DubSpeakers::default());
+        let l = st.labels();
+        assert_eq!(l[0], ("0".into(), "Commentateur 1 : voix clonée".into()));
+        assert_eq!(l[1].1, "Commentateur 2 : voix standard (femme)");
+    }
+
+    #[test]
+    fn cle_de_voix_par_match_et_commentateur() {
+        assert_eq!(voice_key(123, 2), "m123-s2");
+    }
+}

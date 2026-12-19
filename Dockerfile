@@ -81,7 +81,7 @@ RUN gunzip /usr/share/basketland/tessdata/eng.traineddata.gz
 ENV TESSDATA_PREFIX=/usr/share/basketland/tessdata
 ENV OMP_THREAD_LIMIT=1
 
-# Services embarqués (Ollama, Whisper) : dans l'image de base, démarrés
+# Services embarqués (Ollama, Whisper, voix du doublage) : dans l'image de base, démarrés
 # à la demande, jamais exposés hors du conteneur. Modèles téléchargés au
 # premier usage dans /data/models (volume persistant), jamais dans l'image.
 COPY --from=rust /basketland-server /usr/local/bin/basketland-server
@@ -91,7 +91,7 @@ COPY --from=rust /basketland-server /usr/local/bin/basketland-server
 # serveur compromis ne peut pas réécrire l'interface ni le script qu'il lance.
 COPY --from=rust /out ./out
 ENV BL_STATIC_DIR=/app/out
-COPY scripts/whisper_worker.py ./scripts/
+COPY scripts/whisper_worker.py scripts/voice_worker.py ./scripts/
 RUN chmod -R go-w,a+rX /app/out /app/scripts
 # Récupération d'accès : docker exec -it basketland basketland-server reset-password <identifiant>  (mot de passe demandé)
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

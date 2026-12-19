@@ -537,6 +537,10 @@ pub type Runner = Arc<
 /// Crochet `__commentaryGpuGate` (voir la documentation du module).
 pub type GpuGate = Arc<dyn Fn() -> Option<BoxFut<()>> + Send + Sync>;
 
+/// Matchs dont le doublage DEMANDÉ tient ou attend la carte graphique : la
+/// traduction de fond des autres matchs attend.
+pub type DubGpuReservations = Arc<dyn Fn() -> Vec<i64> + Send + Sync>;
+
 /// Options d'une mise en file (`enqueueCommentary`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EnqueueOptions {
@@ -669,6 +673,7 @@ pub(crate) struct QuotaPause {
 #[derive(Default)]
 struct Hooks {
     gpu_gate: Option<GpuGate>,
+    dub_gpu: Option<DubGpuReservations>,
 }
 
 pub(crate) struct Inner {
@@ -752,6 +757,51 @@ impl Commentary {
     }
 
     // ------------------------------------------------------------ crochets
+
+    /// Pose le crochet des doublages demandés qui tiennent la carte graphique.
+    pub fn set_dub_gpu_reservations(&self, f: Option<DubGpuReservations>) {
+        self.0
+            .hooks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dub_gpu = f;
+    }
+
+    /// Matchs dont un doublage demandé tient ou attend la carte graphique
+    /// (lu AVANT de prendre le verrou de la file : le doublage a le sien).
+    pub(crate) fn dub_gpu_reservations(&self) -> Vec<i64> {
+        let f = self
+            .0
+            .hooks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dub_gpu
+            .clone();
+        f.map(|f| f()).unwrap_or_default()
+    }
+
+    /// Travail de fond (pré-traduction) d'un autre match qu'un doublage demandé :
+    /// il attend que le doublage rende la carte graphique.
+    fn waits_for_dub(job: &Job, reserved: &[i64]) -> bool {
+        !job.viewer && !job.explicit() && reserved.iter().any(|m| *m != job.match_id)
+    }
+
+    /// Un doublage vient d'être demandé pour `dub_match` : une pré-traduction
+    /// de fond d'un autre match qui tourne est interrompue et remise en file
+    /// (sans compter d'échec) ; elle reprendra après le doublage.
+    pub fn yield_to_dub(&self, dub_match: i64) {
+        let mut st = self.st();
+        let Some(r) = st.running.as_mut() else { return };
+        if r.preempted || r.job.viewer || r.job.explicit() || r.job.match_id == dub_match {
+            return;
+        }
+        r.preempted = true;
+        println!(
+            "[commentaires] match {} mis en pause : le doublage demandé du match {dub_match} passe en premier",
+            r.job.match_id
+        );
+        r.signal.abort();
+    }
 
     /// Pose le crochet `__commentaryGpuGate` ; `None` le retire.
     pub fn set_gpu_gate(&self, gate: Option<GpuGate>) {
@@ -1297,6 +1347,7 @@ impl Commentary {
         // Tout ce qui vient de la base (ou de ffmpeg) est lu AVANT le verrou de
         // la file : un fil lent ne la bloque pas. Si la file a reçu entre-temps
         // un match qu'on n'a pas lu, on recommence.
+        let reserved = self.dub_gpu_reservations();
         let start = loop {
             struct Probe {
                 unavailable: bool,
@@ -1342,7 +1393,12 @@ impl Commentary {
                     .filter(|j| !self.outside_window(j, night))
                     .collect();
                 // Ceux des spectateurs partent toujours ; ceux de fond quand personne ne regarde.
-                let Some(i) = st.queue.iter().position(|j| !self.must_wait(j)) else {
+                // Pendant un doublage demandé, la pré-traduction des autres matchs attend.
+                let Some(i) = st
+                    .queue
+                    .iter()
+                    .position(|j| !self.must_wait(j) && !Self::waits_for_dub(j, &reserved))
+                else {
                     if !st.queue.is_empty() {
                         self.schedule_repump();
                     }
@@ -2041,11 +2097,21 @@ impl Commentary {
         if self.disabled_reason().is_some() {
             return 0;
         }
-        let keep: Vec<std::path::PathBuf> = self
+        let mut keep: Vec<std::path::PathBuf> = self
             .running_ok_id()
             .map(|o| work_dir(&o))
             .into_iter()
             .collect();
+        // Matchs doublés : leurs mots et voix servent encore aux extraits de référence.
+        let dubbed: Vec<String> = self
+            .db()
+            .with(|c| {
+                let mut st = c.prepare("SELECT ok_id FROM dub_tracks")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap_or_default();
+        keep.extend(dubbed.iter().map(|o| work_dir(o)));
         prune_work_dirs(Some(10.0 * 24.0 * 3_600_000.0), &keep);
         let since = iso_ms(self.now() - days * 86_400_000.0);
         let model = self.config().translate_model;

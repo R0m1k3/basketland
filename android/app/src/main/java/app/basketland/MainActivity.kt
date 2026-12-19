@@ -140,16 +140,18 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- lecteur natif
 
     /** Ouvre le lecteur natif (appelé par le pont, hors du fil principal). Flux du site seulement. */
-    fun playNative(url: String, kind: String, position: Double, vtt: String?, subScale: Float) {
+    fun playNative(url: String, kind: String, position: Double, vtt: String?, subScale: Float, dub: String? = null) {
         val u = Uri.parse(url)
         if (u.scheme != "https" || u.host != siteHost) return
+        // Manifeste de la VF doublée : même origine que le site, sinon ignoré (lecture sans VF doublée).
+        val dubOk = dub?.takeIf { Uri.parse(it).let { d -> d.scheme == "https" && d.host == siteHost && d.userInfo == null } }
         val file = vtt?.let {
             File(cacheDir, "vf.vtt").apply { writeText(it) }
         }
         runOnUiThread {
             val ua = web.settings.userAgentString
             @Suppress("DEPRECATION")
-            startActivityForResult(PlayerActivity.intent(this, url, kind, position, file, subScale.coerceIn(0.5f, 2f), ua), REQ_PLAYER)
+            startActivityForResult(PlayerActivity.intent(this, url, kind, position, file, subScale.coerceIn(0.5f, 2f), ua, dubOk), REQ_PLAYER)
         }
     }
 

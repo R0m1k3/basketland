@@ -17,6 +17,8 @@ import {
 import { stripScores, useNoSpoil } from '@/components/match/spoiler';
 import { fmtTime, qualityLabel as formatQualityLabel } from '@/components/match/format';
 import { toWebVtt } from '@/components/match/webvtt';
+import { useDubPlayer } from '@/components/match/useDubPlayer';
+import type { DubState } from '@/components/match/dubPlayer';
 import { teamInfo } from '@/lib/teams';
 import { hasNativePlayer, isApp, isTvApp, onBack, onMediaAction, playNative, reportMediaState } from '@/lib/appBridge';
 import { move as moveFocus } from '@/lib/spatialNav';
@@ -37,6 +39,8 @@ interface Props {
   awayAbbr: string;
   homeAbbr: string;
   durationHint?: number | null;
+  /** Identifiant du match : sert à la VF doublée (manifeste /api/matches/[id]/dub). */
+  matchId?: number;
 }
 
 type SubSize = 'S' | 'M' | 'L' | 'XL';
@@ -188,7 +192,7 @@ function errorMessage(data: ErrorData): string {
  * Aucune donnée temporelle ne passe par l'état React de ce composant : la
  * barre de progression et le chrono s'abonnent à l'horloge `Playback`.
  */
-export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAbbr, homeAbbr, durationHint }: Props) {
+export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAbbr, homeAbbr, durationHint, matchId }: Props) {
   const playback = usePlayback();
   const shellRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -225,6 +229,9 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
   const [voiceColors, setVoiceColors] = useState(true);
   const voices = useMemo(() => voiceCount(subtitles), [subtitles]);
   const [resumeAt, setResumeAt] = useState<number | null>(null);
+  // VF doublée (voix française de synthèse) : indépendante des sous-titres, choisie à la main (jamais par défaut).
+  const [dubOn, setDubOn] = useState(false);
+  const { state: dub, unlock: unlockDub } = useDubPlayer(videoRef, matchId ?? null, dubOn);
   // Appli TV : télécommande (le cadre du lecteur prend le focus, voir plus bas).
   const [tv, setTv] = useState(false);
   useEffect(() => setTv(isTvApp()), []);
@@ -654,6 +661,8 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
             position: from ?? 0,
             vtt: vfOn ? toWebVtt(subtitles, subDelay, subPos, noSpoil) : '',
             subScale: SUB_SCALE[subSize],
+            // VF doublée choisie et disponible : le lecteur natif lit le manifeste (adresse absolue).
+            ...(dubOn && dub.available && matchId !== undefined ? { dub: `${location.origin}/api/matches/${matchId}/dub` } : {}),
           },
           (position, ended) => {
             if (!posKey) return;
@@ -669,12 +678,13 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
         if (ok) return;
       }
       warmUp();
+      unlockDub(); // geste : le contexte audio de la VF doublée peut démarrer
       if (!startRef.current.sent && !startRef.current.at) startRef.current.at = performance.now();
       setStarted(true);
       if (from !== undefined) playback.seek(from);
       void v.play().catch(() => undefined);
     },
-    [playback, warmUp, tv, src, kind, vfOn, subtitles, subDelay, subPos, noSpoil, subSize, posKey],
+    [playback, warmUp, unlockDub, tv, src, kind, vfOn, subtitles, subDelay, subPos, noSpoil, subSize, posKey, dubOn, dub.available, matchId],
   );
 
   const togglePlay = useCallback(() => {
@@ -752,6 +762,14 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     setSubDelay(v);
     writePref('bl:subdelay', String(v));
   }, []);
+
+  const chooseDub = useCallback(
+    (on: boolean) => {
+      if (on) unlockDub(true); // dans le clic : le navigateur autorise le son Web Audio
+      setDubOn(on);
+    },
+    [unlockDub],
+  );
 
   const chooseSpeed = useCallback((s: number) => {
     setSpeed(s);
@@ -1152,6 +1170,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
             </div>
             <TimeText />
             <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+              {dubOn && dub.available && <DubBadge active={dub.active} hint={dub.hint} />}
               <CtrlButton label={vfOn ? 'Masquer la VF (C)' : 'Afficher la VF (C)'} onClick={toggleVf} pressed={vfOn}>
                 <span
                   className={`rounded-[5px] border-2 px-1 font-display text-[13px] font-bold leading-[14px] ${
@@ -1191,6 +1210,9 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
           onSubDelay={chooseDelay}
           speed={speed}
           onSpeed={chooseSpeed}
+          dub={dub}
+          dubOn={dubOn}
+          onDub={chooseDub}
           onClose={closeMenu}
         />
       )}
@@ -1423,6 +1445,9 @@ function SettingsMenu({
   onSubDelay,
   speed,
   onSpeed,
+  dub,
+  dubOn,
+  onDub,
   onClose,
 }: {
   levels: LevelOption[];
@@ -1440,6 +1465,9 @@ function SettingsMenu({
   onSubDelay: (d: number) => void;
   speed: number;
   onSpeed: (s: number) => void;
+  dub: DubState;
+  dubOn: boolean;
+  onDub: (on: boolean) => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1458,6 +1486,16 @@ function SettingsMenu({
       aria-label="Réglages du lecteur"
       className="absolute bottom-[58px] right-2 z-20 max-h-[calc(100%-66px)] w-[248px] max-w-[80vw] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-ink-900/95 p-3 text-sm shadow-card backdrop-blur-xl sm:bottom-[68px] sm:right-4 sm:max-h-[calc(100%-80px)]"
     >
+      {dub.available && (
+        <MenuGroup title="Voix" hint={dub.hint ?? undefined}>
+          <Seg active={!dubOn} onClick={() => onDub(false)}>
+            Originale (VO)
+          </Seg>
+          <Seg active={dubOn} onClick={() => onDub(true)}>
+            VF doublée
+          </Seg>
+        </MenuGroup>
+      )}
       {levels.length > 0 && (
         <MenuGroup title="Qualité" hint={qualityLabel}>
           <Seg active={quality === 'auto'} onClick={() => onQuality('auto')}>
@@ -1542,6 +1580,17 @@ function Seg({ active, onClick, children }: { active: boolean; onClick: () => vo
     >
       {children}
     </button>
+  );
+}
+
+/** Pastille « VF doublée » à côté du bouton VF, quand la voix française est choisie. */
+function DubBadge({ active, hint }: { active: boolean; hint: string | null }) {
+  const label = active ? 'VF doublée active' : hint?.startsWith('VF doublée') ? hint : `VF doublée : ${hint ?? 'version originale ici'}`;
+  return (
+    <span className={`${active ? 'chip-flame' : 'chip'} mr-1 hidden whitespace-nowrap sm:inline-flex`} title={label}>
+      <span className={`h-1.5 w-1.5 rounded-full ${active ? 'bg-flame' : 'bg-paper-faint'}`} aria-hidden="true" />
+      VF doublée
+    </span>
   );
 }
 

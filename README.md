@@ -188,12 +188,24 @@ git.vonrodbox.eu/michael/basketland:latest
 
 Une seule image : l'application, Ollama 0.40.24 (CUDA 12), Parakeet
 (onnx-asr, ONNX Runtime GPU 1.26) et Whisper (faster-whisper 1.2.1,
-CTranslate2 4.9.4). Le doublage (voix de synthèse) a été retiré, ainsi que
-l'ancienne variante `:full`. Au démarrage, les modèles retirés restés dans
-`/data/models` (Qwen3-TTS, Fish S2 Pro, l'ancien Parakeet v2, empreintes
-vocales, cache `hf/xet`, Hunyuan-MT 7B de 2025 sauf si `TRANSLATE_MODEL` le
-demande) et les pistes doublées (`/data/dub`) sont effacés (`[serveur]
-modèles retirés … effacés` dans le journal).
+CTranslate2 4.9.4). Le worker de voix du doublage (Reverb-TTS, `/opt/voice`) vient en plus.
+Au démarrage, les modèles retirés restés dans `/data/models` (Qwen3-TTS, Fish
+S2 Pro, l'ancien Parakeet v2, empreintes vocales, cache `hf/xet`, Hunyuan-MT 7B
+de 2025 sauf si `TRANSLATE_MODEL` le demande) sont effacés (`[serveur] modèles
+retirés … effacés` dans le journal) ; les pistes doublées (`/data/dub`) et le
+modèle de voix (`/data/models/voice`) sont conservés.
+
+**VF doublée** (voix de synthèse françaises), **à la demande seulement** :
+le bouton « Demander la VF doublée » de la fiche du match lance le doublage de
+cette vidéo, jamais automatiquement (la traduction est demandée d'abord si elle
+manque). Le doublage dit les sous-titres traduits existants avec Reverb-TTS
+(licence CC-BY-NC : usage personnel), dont les voix sont **clonées sur les vrais
+commentateurs du match** (jusqu'à 4 voix ; un extrait propre de 3 à 12 s de
+chacun, sinon une voix prédéfinie d'homme ou de femme). Le lecteur joue la VF en
+« voix off » : le commentaire d'origine descend à 20 % pendant la parole
+française. Le doublage utilise la carte de Whisper (`WHISPER_CUDA_DEVICE`) et ne
+tourne jamais en même temps qu'une transcription ou une traduction. Le bilan de
+chaque match (vitesse, voix clonées, échecs) est dans Paramètres.
 
 **Mises à jour légères** : les couches lourdes (système, Ollama, Python et
 CUDA) sont dans une image de base (`Dockerfile.base`) reconstruite seulement
@@ -400,6 +412,7 @@ Toutes facultatives (celles de la traduction sont dans [Traduction des commentai
 | `HLS_WARM_START` | activé | `0` : pas de préchargement du premier segment à l'ouverture d'un replay. |
 | `SEGMENT_SPLIT_PARTS` / `SEGMENT_SPLIT_MIN_KB` / `SEGMENT_SPLIT_MAX_CONN` | `4` / `256` / `8` | Segment attendu par le lecteur téléchargé en plages parallèles : nombre de morceaux, taille minimale du segment (Ko), connexions simultanées au plus. |
 | `WHISPER_LOAD_TIMEOUT_MS` | `1800000` (30 min) | Délai max de chargement d'un modèle de transcription (premier téléchargement compris). |
+| `VOICE_VARIANT` | `int8` | Précision des poids téléchargés pour les voix du doublage (Reverb-TTS : `fp32`, `fp16`, `int8`, `int4`) ; modèle ≈ 1,1 Go dans `<MODELS_DIR>/voice`, téléchargé au premier usage ; le worker est `scripts/voice_worker.py` (`/opt/voice`). Poids sous licence CC-BY-NC : usage personnel. |
 | `OLLAMA_PORT` | `11434` | Port de l'Ollama embarqué. |
 | `TESSDATA_PREFIX` | image | Dossier des données Tesseract (OCR du chrono). |
 
@@ -799,6 +812,13 @@ MiniMax choisi, Ollama n'est pas démarré du tout.
 | `TRANSLATE_API_KEY` | — | Jeton `Bearer` éventuel du serveur de traduction. |
 | `TRANSLATE_TIMEOUT_MS` | `300000` (5 min) | Délai max d'une requête de traduction ; chaque dépassement (et chaque nouvel essai) est écrit au journal `[commentaires] requête de traduction échouée …`. |
 | `WHISPER_REQUEST_TIMEOUT_MS` | 3 × le tronçon, 10 min au moins | Délai max d'une transcription par le Whisper embarqué. Passé ce délai (processus figé, carte bloquée), la session est arrêtée et le travail repart comme après une panne du service, sans compter d'échec contre le match. Un Whisper tué (mémoire épuisée) est traité de la même façon. |
+| `DUB_DISABLED` | — | `1` coupe la VF doublée (la fiche affiche « désactivé »). |
+| `VOICE_PYTHON` / `VOICE_WORKER` | `/opt/voice/bin/python` / `./scripts/voice_worker.py` | Python et script du worker de voix (Reverb-TTS). Sans eux, la VF doublée est indisponible. |
+| `VOICE_DEVICE` | `cuda` | `cuda` ou `cpu` pour le worker de voix (la carte est celle de `WHISPER_CUDA_DEVICE`). |
+| `VOICE_LOAD_TIMEOUT_MS` | `1800000` (30 min) | Délai max de chargement du modèle de voix (premier téléchargement compris). |
+| `VOICE_REQUEST_TIMEOUT_MS` | `300000` (5 min) | Délai max d'une opération du worker de voix (clonage, synthèse d'une réplique). |
+| `DUB_TIMEOUT_MS` | `21600000` (6 h) | Durée max d'un doublage complet : au-delà, il est interrompu et la file continue. |
+| `DUB_REPUMP_MS` | `20000` | Délai avant de réessayer un doublage mis en attente (carte occupée). |
 | `OLLAMA_PULL_IDLE_MS` | `60000` | Silence toléré pendant le téléchargement d'un modèle Ollama : au-delà, le téléchargement est abandonné (panne du service, repris au prochain essai) au lieu de bloquer la file. |
 | — | — | **Paramètres → Vitesse de traduction** (administrateurs) : lots en parallèle (1 à 4, l'emporte sur `TRANSLATE_PARALLEL`), prompt complet ou court (le court passe le contexte à 4096 sauf `OLLAMA_CONTEXT_LENGTH`), réponse compacte imposée par schéma (Ollama ; retirée seule si Ollama refuse le schéma). Le bilan de chaque match traduit y est affiché. Appliqué au prochain match. |
 | — | — | Fin de chaque travail, au journal : `[commentaires] match N : bilan — …` donne la vitesse (fois la lecture), le nombre de requêtes et de reprises (lot entier, ciblée, lot coupé, texte brut, réparation) et, avec l'Ollama embarqué, le débit du modèle en jetons/s et le temps passé à lire le prompt (élevé = le cache du prompt ne joue pas). C'est la mesure à regarder avant de changer de modèle, `TRANSLATE_PARALLEL` ou `TRANSLATE_BATCH`. |
