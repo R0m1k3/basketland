@@ -412,6 +412,7 @@ Toutes facultatives (celles de la traduction sont dans [Traduction des commentai
 | `HLS_WARM_START` | activé | `0` : pas de préchargement du premier segment à l'ouverture d'un replay. |
 | `SEGMENT_SPLIT_PARTS` / `SEGMENT_SPLIT_MIN_KB` / `SEGMENT_SPLIT_MAX_CONN` | `4` / `256` / `8` | Segment attendu par le lecteur téléchargé en plages parallèles : nombre de morceaux, taille minimale du segment (Ko), connexions simultanées au plus. |
 | `WHISPER_LOAD_TIMEOUT_MS` | `1800000` (30 min) | Délai max de chargement d'un modèle de transcription (premier téléchargement compris). |
+| `VOICE_VARIANT` | `int8` | Précision des poids téléchargés pour les voix du doublage (Reverb-TTS : `fp32`, `fp16`, `int8`, `int4`) ; modèle ≈ 1,1 Go dans `<MODELS_DIR>/voice`, téléchargé au premier usage ; le worker est `scripts/voice_worker.py` (`/opt/voice`). Poids sous licence CC-BY-NC : usage personnel. |
 | `OLLAMA_PORT` | `11434` | Port de l'Ollama embarqué. |
 | `TESSDATA_PREFIX` | image | Dossier des données Tesseract (OCR du chrono). |
 
