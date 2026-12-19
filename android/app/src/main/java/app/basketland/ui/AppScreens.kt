@@ -7,6 +7,9 @@ import app.basketland.data.ResumeStore
 import app.basketland.ui.match.MatchScreen
 import app.basketland.ui.match.MatchViewModel
 import app.basketland.ui.player.PlayerScreen
+import app.basketland.ui.common.PageLoader
+import app.basketland.ui.euroleague.EuroleagueScreen
+import app.basketland.ui.standings.StandingsScreen
 import app.basketland.ui.day.DayScreen
 import app.basketland.ui.day.DayViewModel
 import app.basketland.ui.home.HomeScreen
@@ -30,4 +33,12 @@ fun appScreens(api: Api, resume: ResumeStore) = Screens(
         MatchScreen(vm, api::absolute, resume.get(id)) { v, start -> nav.navigate(Routes.player(id, v, start)) }
     },
     player = { nav, a -> PlayerScreen(a, api, resume) { nav.popBackStack() } },
+    standings = {
+        val scope = rememberCoroutineScope()
+        StandingsScreen(remember { PageLoader(api::standings, scope) }, api::absolute)
+    },
+    euroleague = {
+        val scope = rememberCoroutineScope()
+        EuroleagueScreen(remember { PageLoader(api::euroleague, scope) })
+    },
 )
