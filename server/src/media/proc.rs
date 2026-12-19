@@ -570,16 +570,28 @@ mod tests {
         assert_eq!(exit_text(st.unwrap().as_ref()), "SIGTERM");
     }
 
+    /// Shell qui ignore SIGTERM, rendu seulement une fois le `trap` posé
+    /// (sous charge, 100 ms ne suffisaient pas : SIGTERM le tuait).
+    async fn tetu() -> Child {
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' TERM; echo pret; exec sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert_eq!(line.trim(), "pret");
+        child
+    }
+
     #[tokio::test]
     async fn arret_propre_puis_force() {
         // Un processus qui ignore SIGTERM est tué au bout du délai.
-        let child = Command::new("sh")
-            .args(["-c", "trap '' TERM; sleep 30"])
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
-        let s = Supervised::new(child);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let s = Supervised::new(tetu().await);
         let t0 = Instant::now();
         s.stop(Duration::from_millis(300)).await;
         assert!(s.has_exited());
@@ -596,13 +608,7 @@ mod tests {
                 .spawn()
                 .unwrap(),
         );
-        let tetu = Supervised::new(
-            Command::new("sh")
-                .args(["-c", "trap '' TERM; sleep 30"])
-                .stdin(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
+        let tetu = Supervised::new(tetu().await);
         tokio::time::sleep(Duration::from_millis(100)).await;
         let t0 = Instant::now();
         let pids = vec![docile.pid().unwrap(), tetu.pid().unwrap()];

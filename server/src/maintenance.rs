@@ -56,7 +56,10 @@ pub fn backup(c: &Connection, dir: &Path, day: NaiveDate) -> Result<Option<PathB
         )
         .unwrap_or(0) as u64
         / (1024 * 1024);
-    crate::media::disk_guard::check_free(dir, db_mb * 2 + 64)?;
+    // DISK_MIN_FREE_MB=0 : aucun contrôle d'espace (comme pour la traduction).
+    if crate::media::disk_guard::min_free_mb() > 0 {
+        crate::media::disk_guard::check_free(dir, db_mb * 2 + 64)?;
+    }
     let part = dir.join(format!("{}.part", backup_name(day)));
     let _ = std::fs::remove_file(&part);
     let run = || -> Result<(), String> {
