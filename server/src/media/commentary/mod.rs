@@ -2097,11 +2097,21 @@ impl Commentary {
         if self.disabled_reason().is_some() {
             return 0;
         }
-        let keep: Vec<std::path::PathBuf> = self
+        let mut keep: Vec<std::path::PathBuf> = self
             .running_ok_id()
             .map(|o| work_dir(&o))
             .into_iter()
             .collect();
+        // Matchs doublés : leurs mots et voix servent encore aux extraits de référence.
+        let dubbed: Vec<String> = self
+            .db()
+            .with(|c| {
+                let mut st = c.prepare("SELECT ok_id FROM dub_tracks")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap_or_default();
+        keep.extend(dubbed.iter().map(|o| work_dir(o)));
         prune_work_dirs(Some(10.0 * 24.0 * 3_600_000.0), &keep);
         let since = iso_ms(self.now() - days * 86_400_000.0);
         let model = self.config().translate_model;
