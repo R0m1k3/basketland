@@ -26,9 +26,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -40,6 +37,8 @@ import app.basketland.data.ResumeStore
 import app.basketland.player.ExoPlayback
 import app.basketland.player.PlayerSession
 import app.basketland.player.TvPlayerView
+import app.basketland.player.componentActivity
+import app.basketland.player.onAppBackground
 import app.basketland.player.planFor
 import app.basketland.ui.PlayerArgs
 import app.basketland.ui.common.LoadState
@@ -95,12 +94,11 @@ private fun PlayerContent(args: PlayerArgs, p: Prepared, api: Api, resume: Resum
 
     LaunchedEffect(Unit) { session.start(plan(), args.startSec) }
     DisposableEffect(Unit) { onDispose { session.stop() } }
-    val owner = LocalLifecycleOwner.current
-    DisposableEffect(owner) {
+    val activity = remember(ctx) { ctx.componentActivity() }
+    DisposableEffect(activity) {
         // Bouton Accueil ou appli masquée : on arrête vraiment (pas de son en arrière-plan) et on revient à la fiche.
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) { session.stop(); exit() } }
-        owner.lifecycle.addObserver(obs)
-        onDispose { owner.lifecycle.removeObserver(obs) }
+        val remove = activity?.let { a -> onAppBackground(a.lifecycle) { session.stop(); exit() } }
+        onDispose { remove?.invoke() }
     }
 
     Box(Modifier.fillMaxSize()) {

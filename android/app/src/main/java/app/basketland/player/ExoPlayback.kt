@@ -3,6 +3,7 @@ package app.basketland.player
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -12,13 +13,14 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
 import app.basketland.DubController
 import okhttp3.OkHttpClient
 
 /**
  * Lecture réelle : ExoPlayer qui passe par le client OkHttp de l'appli (donc le cookie de
  * session), sous-titres VF WebVTT du serveur, et doublage par [DubController] (second lecteur
- * audio, VO baissée sous la voix française).
+ * audio, VO baissée sous la voix française). Session média et focus audio comme une appli vidéo classique.
  */
 @OptIn(UnstableApi::class)
 class ExoPlayback(
@@ -32,7 +34,14 @@ class ExoPlayback(
         .setMediaSourceFactory(DefaultMediaSourceFactory(http))
         .setSeekBackIncrementMs(10_000)
         .setSeekForwardIncrementMs(10_000)
+        // Focus audio : une autre appli ou Alexa qui parle met la lecture en pause ou la baisse.
+        .setAudioAttributes(
+            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+            true,
+        )
         .build()
+    // Session média : touches média de la télécommande et commandes vocales (« Alexa, pause »).
+    private val session: MediaSession = MediaSession.Builder(ctx, player).build()
     private var dub: DubController? = null
     private var dubUrl: String? = null
     private var released = false
@@ -91,6 +100,7 @@ class ExoPlayback(
         released = true
         dub?.release()
         dub = null
+        session.release()
         player.release()
     }
 
