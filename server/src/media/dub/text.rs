@@ -1,0 +1,268 @@
+//! Texte et calage des répliques : moments forts, place et accélération d'une
+//! réplique, positions, plages de parole, empreinte des sous-titres d'un
+//! tronçon, phrases dites d'une traite. Fonctions pures.
+
+use crate::commentary_db::CommentaryCueRow;
+use crate::js::{self, jsre};
+use sha2::{Digest, Sha256};
+
+/// Moment fort (emphasis 2) : une réplique qui ne finit pas par « ! », « ? »
+/// ou « … » finit par « ! » (un point, une virgule ou deux-points final est
+/// remplacé).
+pub fn emphasize(text: &str, emphasis: i64) -> String {
+    let t = js::trim(text);
+    if emphasis != 2 || t.is_empty() {
+        return t.to_string();
+    }
+    if jsre!(r#"(?:[!?…]|\.\.\.)[\s"'»”’)\]]*$"#).is_match(t) {
+        return t.to_string();
+    }
+    if let Some(c) = jsre!(r#"[.,;:]+([\s"'»”’)\]]*)$"#).captures(t) {
+        let m = c.get(0).map_or(t.len(), |m| m.start());
+        let tail = c.get(1).map_or("", |g| g.as_str());
+        return format!("{} !{tail}", &t[..m]).trim_end().to_string();
+    }
+    format!("{t} !")
+}
+
+/// Place d'une réplique.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CueFit {
+    /// Place disponible (s) à partir du début du sous-titre.
+    pub slot: f64,
+    /// Accélération appliquée (1 = aucune).
+    pub tempo: f64,
+    /// Durée après accélération (s).
+    pub fitted: f64,
+    /// Encore trop long après accélération maximale : la réplique est décalée
+    /// (elle déborde sur la place de la suivante, qui part après elle).
+    pub overrun: bool,
+}
+
+/// Accélération maximale d'une réplique trop longue pour sa place (au-delà,
+/// la voix devient pressée : on décale plutôt).
+pub const MAX_TEMPO: f64 = 1.3;
+/// Une réplique peut déborder de 0,6 s après la fin du sous-titre.
+pub const SLOT_TAIL_SEC: f64 = 0.6;
+/// Écart minimal entre deux répliques doublées (s).
+pub const CLIP_GAP_SEC: f64 = 0.05;
+/// Fréquence d'échantillonnage des pistes doublées.
+pub const DUB_SAMPLE_RATE: u32 = 24_000;
+
+/// Place jusqu'au début du sous-titre suivant, au plus 0,6 s après la fin du
+/// sien ; trop longue : accélérée (au plus ×1,3) ; au-delà, elle déborde.
+pub fn fit_cue(duration: f64, start: f64, end: f64, next_start: Option<f64>) -> CueFit {
+    let next = next_start.filter(|n| *n > start).unwrap_or(f64::INFINITY);
+    let limit = next.min(end + SLOT_TAIL_SEC);
+    let slot = (((limit - start) * 1000.0).round() / 1000.0).max(0.2);
+    let tempo = if duration > slot {
+        (duration / slot).min(MAX_TEMPO)
+    } else {
+        1.0
+    };
+    let t = (tempo * 1000.0).round() / 1000.0;
+    let fitted = duration / t;
+    CueFit {
+        slot,
+        tempo: t,
+        fitted,
+        overrun: fitted > slot + 0.01,
+    }
+}
+
+/// Position de chaque réplique (s) : au début de son sous-titre, ou juste
+/// après la précédente si celle-ci déborde. `clips` : (début, durée calée).
+pub fn place_clips(clips: &[(f64, f64)]) -> Vec<f64> {
+    let mut prev_end = f64::NEG_INFINITY;
+    clips
+        .iter()
+        .map(|&(start, fitted)| {
+            let at = (start.max(prev_end + CLIP_GAP_SEC) * 1000.0).round() / 1000.0;
+            prev_end = at + fitted;
+            at
+        })
+        .collect()
+}
+
+/// Plages de parole fusionnées (écart ≤ 0,25 s), arrondies au centième.
+pub fn speech_ranges(ranges: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut sorted = ranges.to_vec();
+    sorted.sort_by(|x, y| x[0].total_cmp(&y[0]));
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    for [a, b] in sorted {
+        match out.last_mut() {
+            Some(last) if a <= last[1] + 0.25 => last[1] = last[1].max(b),
+            _ => out.push([a, b]),
+        }
+    }
+    let r2 = |x: f64| (x * 100.0).round() / 100.0;
+    out.into_iter().map(|[a, b]| [r2(a), r2(b)]).collect()
+}
+
+/// Empreinte des sous-titres d'un tronçon (un tronçon retraduit est redoublé).
+pub fn cues_signature(cues: &[CommentaryCueRow]) -> String {
+    let mut h = Sha256::new();
+    for c in cues {
+        let v = serde_json::json!([
+            c.seq,
+            c.start_ts,
+            c.end_ts,
+            c.text_fr,
+            c.untranslated,
+            c.emphasis
+        ]);
+        h.update(v.to_string().as_bytes());
+    }
+    hex::encode(h.finalize())[..16].to_string()
+}
+
+/// Réplique dite d'une seule traite.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CueGroup {
+    /// Indices (dans le tronçon) des sous-titres dits d'une traite.
+    pub idx: Vec<usize>,
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+    /// Emphase la plus forte du groupe.
+    pub emphasis: i64,
+    pub speaker: Option<i64>,
+}
+
+/// Morceaux consécutifs d'une même phrase — même locuteur, pas de
+/// ponctuation finale, écart ≤ 0,8 s — réunis jusqu'à 12 s. Sous-titres non
+/// traduits ou vides : ignorés (et ils coupent le groupe).
+pub fn group_cues(cues: &[CommentaryCueRow], speakers: &[Option<i64>]) -> Vec<CueGroup> {
+    let (max_sec, max_gap) = (12.0, 0.8);
+    let mut groups: Vec<CueGroup> = Vec::new();
+    let mut cur: Option<usize> = None;
+    for (i, c) in cues.iter().enumerate() {
+        let text = js::trim(&c.text_fr);
+        let sp = speakers.get(i).copied().flatten();
+        if c.untranslated != 0 || text.is_empty() {
+            cur = None;
+            continue;
+        }
+        let joinable = cur.is_some_and(|g| {
+            let g = &groups[g];
+            g.speaker == sp
+                && !jsre!(r#"[.!?…:;]["'»”’)\]\s]*$"#).is_match(&g.text)
+                && c.start_ts - g.end <= max_gap
+                && c.end_ts - g.start <= max_sec
+        });
+        match cur {
+            Some(g) if joinable => {
+                let g = &mut groups[g];
+                g.idx.push(i);
+                g.text = format!("{} {text}", g.text);
+                g.end = c.end_ts;
+                g.emphasis = g.emphasis.max(c.emphasis);
+            }
+            _ => {
+                groups.push(CueGroup {
+                    idx: vec![i],
+                    text: text.to_string(),
+                    start: c.start_ts,
+                    end: c.end_ts,
+                    emphasis: c.emphasis,
+                    speaker: sp,
+                });
+                cur = Some(groups.len() - 1);
+            }
+        }
+    }
+    groups
+}
+
+/// Prochain tronçon à doubler : celui de la position visée (`keep_to` >
+/// `target`) ou le suivant, sinon le premier. `todo` : (keep_from, keep_to).
+pub fn next_dub_chunk(todo: &[(f64, f64)], target: f64) -> Option<usize> {
+    todo.iter()
+        .position(|(_, keep_to)| *keep_to > target)
+        .or(if todo.is_empty() { None } else { Some(0) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(seq: i64, start: f64, end: f64, fr: &str) -> CommentaryCueRow {
+        CommentaryCueRow {
+            match_id: 1,
+            seq,
+            start_ts: start,
+            end_ts: end,
+            text_en: String::new(),
+            text_fr: fr.into(),
+            untranslated: 0,
+            emphasis: 0,
+            speaker: None,
+        }
+    }
+
+    #[test]
+    fn moment_fort_finit_par_un_point_d_exclamation() {
+        assert_eq!(emphasize("Il marque.", 2), "Il marque !");
+        assert_eq!(emphasize("Quel tir ?", 2), "Quel tir ?");
+        assert_eq!(emphasize("Il marque.", 0), "Il marque.");
+    }
+
+    #[test]
+    fn calage_accelere_au_plus_de_30_pour_cent_puis_deborde() {
+        let ok = fit_cue(2.0, 10.0, 12.0, Some(15.0));
+        assert_eq!((ok.tempo, ok.overrun), (1.0, false));
+        // 3 s dans 2,6 s (2 s + 0,6 s de marge) : accélérée de 15 %.
+        let fast = fit_cue(3.0, 10.0, 12.0, Some(20.0));
+        assert!((fast.tempo - 3.0 / 2.6).abs() < 0.001 && !fast.overrun);
+        // 5 s dans 2,6 s : plafonnée à ×1,3, déborde.
+        let over = fit_cue(5.0, 10.0, 12.0, Some(20.0));
+        assert_eq!(over.tempo, MAX_TEMPO);
+        assert!(over.overrun && over.fitted > over.slot);
+    }
+
+    #[test]
+    fn une_replique_qui_deborde_decale_la_suivante() {
+        let at = place_clips(&[(10.0, 5.0), (12.0, 1.0), (30.0, 1.0)]);
+        assert_eq!(at[0], 10.0);
+        assert!((at[1] - 15.05).abs() < 1e-9);
+        assert_eq!(at[2], 30.0);
+    }
+
+    #[test]
+    fn plages_de_parole_fusionnees() {
+        let r = speech_ranges(&[[5.0, 6.0], [1.0, 2.0], [2.1, 3.0]]);
+        assert_eq!(r, vec![[1.0, 3.0], [5.0, 6.0]]);
+    }
+
+    #[test]
+    fn une_phrase_garde_sa_voix_et_ses_morceaux() {
+        let cues = [
+            row(1, 0.0, 0.8, "Et voilà"),
+            row(2, 0.9, 1.7, "pour trois points."),
+            row(3, 1.8, 2.5, "Suivant."),
+        ];
+        let g = group_cues(&cues, &[Some(0), Some(0), Some(0)]);
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].text, "Et voilà pour trois points.");
+        assert_eq!(g[0].idx, vec![0, 1]);
+        // Autre locuteur : pas réunis.
+        let g = group_cues(&cues, &[Some(0), Some(1), Some(1)]);
+        assert_eq!(g.len(), 3);
+    }
+
+    #[test]
+    fn signature_change_avec_la_traduction() {
+        let a = [row(1, 0.0, 1.0, "Un")];
+        let b = [row(1, 0.0, 1.0, "Deux")];
+        assert_ne!(cues_signature(&a), cues_signature(&b));
+        assert_eq!(cues_signature(&a), cues_signature(&a));
+    }
+
+    #[test]
+    fn prochain_troncon_autour_de_la_position() {
+        let todo = [(0.0, 120.0), (120.0, 240.0), (240.0, 360.0)];
+        assert_eq!(next_dub_chunk(&todo, 130.0), Some(1));
+        assert_eq!(next_dub_chunk(&todo, 999.0), Some(0));
+        assert_eq!(next_dub_chunk(&[], 0.0), None);
+    }
+}

@@ -3,15 +3,18 @@
 use crate::db::Db;
 use crate::media::analysis::{Analysis, AnalysisDeps, AnalysisOptions};
 use crate::media::commentary::Commentary;
+use crate::media::dub::{self, Dub};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 
-/// Files médias (étapes 6b et 7) : traduction des commentaires et analyse
-/// vidéo. Une seule instance par processus, partagée par `Clone` ; les deux
-/// partagent la table des spectateurs et l'horloge de la traduction.
+/// Files médias : traduction des commentaires, doublage (à la demande) et
+/// analyse vidéo. Une seule instance par processus, partagée par `Clone` ; elles
+/// partagent la table des spectateurs et l'horloge de la traduction, et la
+/// carte graphique (jamais deux à la fois).
 #[derive(Clone)]
 pub struct Media {
     pub commentary: Commentary,
+    pub dub: Dub,
     pub analysis: Analysis,
 }
 
@@ -21,24 +24,54 @@ impl Media {
         let commentary = Commentary::new(db.clone(), video.clone());
         let analysis = Analysis::with_options(
             db.clone(),
-            AnalysisDeps::defaults(db, video),
+            AnalysisDeps::defaults(db, video.clone()),
             AnalysisOptions::shared_with(&commentary),
         );
-        Media::wire(commentary, analysis)
+        let dub = Dub::new(commentary.clone(), video);
+        Media::wire_with_dub(commentary, dub, analysis)
     }
 
-    /// Services donnés (tests).
+    /// Services donnés (tests) ; le doublage n'a ni flux ni moteur de voix.
     pub fn wire(commentary: Commentary, analysis: Analysis) -> Self {
-        // Les analyses de fond attendent la fin d'une traduction : ffmpeg et
-        // Tesseract à côté de Whisper et d'Ollama, c'est la mémoire du NAS qui
-        // sature. Par référence faible : pas de cycle d'Arc.
+        let dub = Dub::detached(commentary.clone());
+        Media::wire_with_dub(commentary, dub, analysis)
+    }
+
+    /// Services donnés (tests), doublage compris : il lit l'activité de
+    /// l'analyse (la carte graphique n'est pas partagée avec une analyse en cours).
+    pub fn wire_with_dub(commentary: Commentary, dub: Dub, analysis: Analysis) -> Self {
+        let a = analysis.clone();
+        dub.set_analysis_activity(Some(Arc::new(move || {
+            let act = a.activity();
+            dub::AnalysisActivity {
+                running: act
+                    .running
+                    .into_iter()
+                    .map(|r| dub::AnalysisRun {
+                        match_id: r.match_id,
+                        phase: r.phase,
+                        done: r.done,
+                        total: r.total,
+                    })
+                    .collect(),
+                queued: act.queued,
+            }
+        })));
+        // Les analyses de fond attendent la fin d'une traduction ou d'un
+        // doublage : ffmpeg et Tesseract à côté de Whisper, d'Ollama et des
+        // voix, c'est la mémoire du NAS qui sature. Par référence faible : pas
+        // de cycle d'Arc.
+        let d = Arc::downgrade(&dub.0);
         let c = Arc::downgrade(&commentary.0);
         analysis.set_gpu_reserved(Some(Arc::new(move || {
-            c.upgrade()
-                .is_some_and(|i| Commentary(i).running_match_id().is_some())
+            d.upgrade()
+                .is_some_and(|i| !Dub(i).gpu_reservations().is_empty())
+                || c.upgrade()
+                    .is_some_and(|i| Commentary(i).running_match_id().is_some())
         })));
         Media {
             commentary,
+            dub,
             analysis,
         }
     }
