@@ -247,9 +247,16 @@ mod tests {
             "HTTP/1.1 500 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         ])
         .await;
+        // Client créé avant le chrono (lent sur le runner) ; une pause après
+        // la dernière tentative durerait 500 ms à elle seule.
+        let _ = client();
         let t0 = std::time::Instant::now();
         let r = get_with_retry(&url, "*/*", 0).await.unwrap();
         assert_eq!(r.status().as_u16(), 500);
-        assert!(t0.elapsed() < Duration::from_millis(400));
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t0.elapsed()
+        );
     }
 }
