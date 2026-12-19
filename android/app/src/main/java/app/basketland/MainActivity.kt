@@ -14,7 +14,7 @@ import app.basketland.data.PersistentCookieJar
 import app.basketland.data.buildClient
 import app.basketland.ui.AppGraph
 import app.basketland.ui.AppNav
-import app.basketland.ui.Screens
+import app.basketland.ui.appScreens
 import app.basketland.ui.theme.BasketlandTheme
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
             val base = (BuildConfig.SITE_URL.trimEnd('/') + "/").toHttpUrl()
             val jar = PersistentCookieJar(ctx.applicationContext.getSharedPreferences("session", Context.MODE_PRIVATE))
             val api = Api(buildClient(base, jar, "BasketLand-FireTV/${BuildConfig.VERSION_NAME}"), base)
-            AppGraph(api, jar, Screens()).also { cached = it }
+            AppGraph(api, jar, appScreens(api)).also { cached = it }
         }
     }
 }
