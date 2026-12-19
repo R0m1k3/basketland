@@ -11,9 +11,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * VF doublée : voix française de synthèse jouée par un second ExoPlayer (audio seul) calé sur la
@@ -25,8 +25,7 @@ class DubController(
     private val video: ExoPlayer,
     private val audio: ExoPlayer,
     private val manifestBase: String,
-    private val cookie: String?,
-    private val userAgent: String?,
+    private val client: OkHttpClient,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val net = Executors.newSingleThreadExecutor()
@@ -205,17 +204,11 @@ class DubController(
     }
 
     private fun download(url: String): DubManifest? {
-        val c = URL(url).openConnection() as HttpURLConnection
-        try {
-            c.connectTimeout = 10_000
-            c.readTimeout = 15_000
-            c.setRequestProperty("Accept", "application/json")
-            cookie?.let { c.setRequestProperty("Cookie", it) }
-            userAgent?.let { c.setRequestProperty("User-Agent", it) }
-            if (c.responseCode != 200) return null
-            return DubManifest.parse(c.inputStream.bufferedReader().readText(), manifestBase)
-        } finally {
-            c.disconnect()
+        // Même client que l'appli : cookie de session et User-Agent déjà posés.
+        val req = Request.Builder().url(url).header("Accept", "application/json").build()
+        client.newCall(req).execute().use { res ->
+            if (res.code != 200) return null
+            return DubManifest.parse(res.body?.string() ?: return null, manifestBase)
         }
     }
 

@@ -6,6 +6,7 @@ import app.basketland.data.Api
 import app.basketland.data.ResumeStore
 import app.basketland.ui.match.MatchScreen
 import app.basketland.ui.match.MatchViewModel
+import app.basketland.ui.player.PlayerScreen
 import app.basketland.ui.day.DayScreen
 import app.basketland.ui.day.DayViewModel
 import app.basketland.ui.home.HomeScreen
@@ -28,4 +29,5 @@ fun appScreens(api: Api, resume: ResumeStore) = Screens(
         val vm = remember(id) { MatchViewModel(id, api::match, api::subtitlesStatus, api::dubStatus, scope) }
         MatchScreen(vm, api::absolute, resume.get(id)) { v, start -> nav.navigate(Routes.player(id, v, start)) }
     },
+    player = { nav, a -> PlayerScreen(a, api, resume) { nav.popBackStack() } },
 )
