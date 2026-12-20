@@ -21,7 +21,10 @@ par ligne, une réponse par ligne (même famille que scripts/whisper_worker.py) 
 
 - `voice` : l'extrait est coupé EXACTEMENT à [start, end] du fichier (ffmpeg :
   ogg, m4a, wav… quel que soit le format), sans marge ; seul un fondu de 20 ms
-  aux deux bords évite le clic. La voix (codes du codec + transcription) reste
+  aux deux bords évite le clic. La foule et la musique sont retirées avant le
+  clonage (DeepFilterNet, binaire `deep-filter`, processeur, ≈ 1 s) : sinon le
+  clone reproduit le bruit de fond dans chaque réplique. Sans le binaire,
+  l'extrait brut sert (signalé dans le journal). La voix (codes du codec + transcription) reste
   en mémoire et, avec `--cache-dir`, dans `<cache-dir>/<key>.pt` avec une
   empreinte (fichier : chemin, taille, date ; start, end, texte) : un `voice`
   identique après redémarrage recharge le fichier sans recalcul.
@@ -199,6 +202,41 @@ def cut_reference(path: str, start: float, end: float, sr: int):
     return x
 
 
+DEEP_FILTER = os.environ.get("DEEP_FILTER_BIN", "deep-filter")
+# Version du nettoyage, dans l'empreinte des voix : un changement re-clone.
+CLEAN = "deepfilter3"
+
+
+def denoise(x, sr: int):
+    """Voix seule de l'extrait (foule, musique, sifflet retirés) par
+    DeepFilterNet 3 ; `None` si le binaire manque ou échoue."""
+    import shutil
+    import tempfile
+
+    import numpy as np
+
+    if not shutil.which(DEEP_FILTER):
+        return None
+    with tempfile.TemporaryDirectory(prefix="bl-ref-") as d:
+        src, out = os.path.join(d, "ref.wav"), os.path.join(d, "out")
+        # DeepFilterNet travaille à 48 kHz.
+        p = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "-",
+                            "-ar", "48000", "-c:a", "pcm_s16le", src], input=x.astype(np.float32).tobytes(), capture_output=True)
+        if p.returncode != 0:
+            return None
+        p = subprocess.run([DEEP_FILTER, "--compensate-delay", "-o", out, src], capture_output=True)
+        res = os.path.join(out, "ref.wav")
+        if p.returncode != 0 or not os.path.isfile(res):
+            log("nettoyage de la référence impossible : " + p.stderr.decode("utf-8", "replace").strip()[-200:])
+            return None
+        p = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", res, "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
+                           capture_output=True)
+        if p.returncode != 0:
+            return None
+        y = np.frombuffer(p.stdout, dtype=np.float32).copy()
+    return y if len(y) >= len(x) * 0.9 else None
+
+
 def normalize(x):
     """RMS de la réplique ramené à TARGET_RMS, sans dépasser la crête PEAK_MAX."""
     import numpy as np
@@ -309,7 +347,8 @@ class Worker:
             raise ValueError(f"reference must last {REF_MIN:.0f} to {REF_MAX:.0f} s, got {end - start:.1f} s")
         st = os.stat(file)
         fp = {"file": os.path.abspath(file), "size": st.st_size, "mtime": st.st_mtime_ns,
-              "start": round(start, 4), "end": round(end, 4), "text": text, "language": language, "variant": variant()}
+              "start": round(start, 4), "end": round(end, 4), "text": text, "language": language, "variant": variant(),
+              "clean": CLEAN}
         if self.prints.get(key) == fp and key in self.voices:
             v = self.voices[key]
             return {"ok": True, "duration": round(v.duration, 3), "cached": True}
@@ -321,6 +360,12 @@ class Worker:
         x = cut_reference(file, start, end, self.sr)
         if len(x) < REF_MIN * self.sr * 0.9:
             raise ValueError("reference audio too short after cut")
+        y = denoise(x, self.sr)
+        if y is None:
+            log(f"voix {key} : référence NON nettoyée (deep-filter absent ou en échec) : le bruit de fond sera cloné")
+            fp["clean"] = "none"
+        else:
+            x = y
         if end - start > REF_WARN:
             log(f"voix {key} : référence de {end - start:.1f} s (idéal 3 à 10 s)")
         x = fade_edges(x, self.sr)

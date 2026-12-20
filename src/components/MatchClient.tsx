@@ -240,6 +240,18 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
       });
   }, [matchId, loadDub]);
 
+  /** « Refaire la VF doublée » (administrateurs) : efface la piste doublée puis la redemande. */
+  const redoDub = useCallback((): Promise<CommandResult> => {
+    ++dubSeq.current;
+    type Reply = { message?: string; error?: string };
+    return apiFetch<Reply>(`/api/matches/${matchId}/dub?erase=1`, { method: 'DELETE' })
+      .then(() => startDub())
+      .catch((e: unknown) => {
+        const d = (e instanceof ApiError ? e.body : null) as Reply | null;
+        return { ok: false, accepted: false, message: d?.message ?? d?.error ?? (e instanceof Error ? e.message : NETWORK_ERROR) };
+      });
+  }, [matchId, startDub]);
+
   const redoTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   useEffect(() => () => redoTimers.current.forEach(clearTimeout), []);
   const redoPassage = useCallback(
@@ -326,6 +338,7 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
           dub={dub}
           onDub={startDub}
           onDubStop={stopDub}
+          onDubRedo={isAdmin ? redoDub : undefined}
           onStart={startManually}
           onRelaunch={isAdmin ? relaunch : undefined}
           onStop={stopTranslation}
