@@ -364,7 +364,7 @@ impl CommentaryDeps {
                             close: noop_close(),
                         });
                     }
-                    let s = OllamaSession::open_with(None, Some(&signal))
+                    let s = OllamaSession::open_for_translation(&cfg, &signal)
                         .await
                         .map_err(|e| CommentaryError::service(e, Service::Traduction))?;
                     if let Err(e) = s
@@ -1651,7 +1651,7 @@ impl Commentary {
                 "parallel": cfg.parallel,
                 "prompt": if tuning.short_prompt { "court" } else { "complet" },
                 "compact": local && tuning.compact,
-                "numCtx": local.then(crate::media::local_ai::ollama_num_ctx),
+                "numCtx": local.then(|| crate::media::local_ai::translation_context(&cfg)),
                 "gpu": if cfg.translate_mode == ServiceMode::Embedded {
                     crate::media::local_ai::last_gpu_usage()
                 } else {

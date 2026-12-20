@@ -62,10 +62,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install libtesseract and FFmpeg for audio tests
+      - name: Install libtesseract
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libtesseract-dev libleptonica-dev ffmpeg
+          sudo apt-get install -y --no-install-recommends libtesseract-dev libleptonica-dev
           # Leptonica ≥ 1.83 s'appelle libleptonica.so ; la crate tesseract lie encore -llept.
           lib="$(dpkg -L libleptonica-dev | grep -E '/libleptonica\.so$' | head -1)"
           if [ -n "$lib" ] && [ ! -e "$(dirname "$lib")/liblept.so" ]; then
@@ -121,6 +121,22 @@ jobs:
           TMPDIR: /dev/shm
           DISK_MIN_FREE_MB: '0'
         run: cargo test --manifest-path server/Cargo.toml --locked --features ocr
+
+      # Exercer aussi les vrais filtres audio sur les runners sans FFmpeg.
+      # Conserver les dépendances des autres suites, notamment les fixtures OCR.
+      - name: Doublage et comparaison PCM avec FFmpeg
+        env:
+          TMPDIR: /dev/shm
+          DISK_MIN_FREE_MB: '0'
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+          python3 --version
+          cargo test --manifest-path server/Cargo.toml --locked --features ocr --lib media::dub::
+          cargo test --manifest-path server/Cargo.toml --locked --features ocr --test dub
 
   docker:
     needs: [node, rust]

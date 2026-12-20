@@ -380,7 +380,9 @@ pub fn commentary_config(s: &Settings) -> CommentaryConfig {
             // API en ligne (MiniMax) : 8 lots à la fois par défaut, comme Node.
             int_env("TRANSLATE_PARALLEL", 8.0, 1.0, 16.0) as usize
         } else {
-            translate_parallel()
+            settings::translate_tuning(s)
+                .parallel
+                .unwrap_or_else(translate_parallel)
         },
         chunk_sec: int_env("COMMENTARY_CHUNK_SEC", 120.0, 30.0, 3600.0) as u32,
         disabled_reason: disabled_reason.map(String::from),
