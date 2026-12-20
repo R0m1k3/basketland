@@ -23,13 +23,24 @@
 # CUDA 12 sont gardées (elles tournent avec tous les pilotes récents) : les
 # variantes CUDA 13 (doublon de CUDA 12, 0,9 Go), MLX CUDA 13 (2,9 Go,
 # moteur des modèles d'images, inutile ici), ROCm et Vulkan sont retirées.
+# Bibliothèques d'Ollama (≈ 1,5 Go) réparties en deux couches de taille égale
+# (fichiers les plus gros d'abord, chacun dans la moins remplie) : le registre
+# derrière git.vonrodbox.eu cale sur les couches de plus de 1 Go (413 vers
+# 2 Go, délai dépassé au-delà de 1,3 Go). Les liens symboliques restent dans
+# /ollama/lib et retrouvent leurs cibles une fois les trois couches copiées
+# au même endroit.
 FROM ollama/ollama:0.40.24@sha256:f9a92abdf334d4b28a0f4549ba42b155382ed8cfb154e9a88411daa61fad8c60 AS ollama-src
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS ollama
 COPY --from=ollama-src /usr/bin/ollama /ollama/bin/ollama
 COPY --from=ollama-src /usr/lib/ollama /ollama/lib
 RUN find /ollama/lib -mindepth 1 -maxdepth 1 \( -iname 'rocm*' -o -iname 'vulkan*' -o -iname 'cuda_v13*' -o -iname 'mlx*' \) -exec rm -rf {} + \
  && test -d /ollama/lib/cuda_v12 \
- && du -sh /ollama/lib
+ && du -sh /ollama/lib \
+ && cd /ollama/lib \
+ && find . -type f -printf '%s %p\n' | sort -rn \
+    | awk '{ if (a <= b) { a += $1; print "a", $2 } else { b += $1; print "b", $2 } }' \
+    | while read -r bin f; do mkdir -p "/ollama/split-$bin/$(dirname "$f")" && mv "$f" "/ollama/split-$bin/$f"; done \
+ && du -sh /ollama/lib /ollama/split-a /ollama/split-b
 
 # ---------------------------------------------------------------- Whisper
 # Transcription des commentaires : un seul environnement Python dédié pour
@@ -103,26 +114,35 @@ RUN python3 -m venv /opt/voice \
  && /opt/voice/bin/pip install reverb-tts soundfile \
  && /opt/voice/bin/python -c "import torch, torchaudio, soundfile, reverb_tts; from reverb_tts import TTS; v = torch.version.cuda or ''; assert v.startswith('12.'), v; print('torch', torch.__version__, 'cuda', v)"
 
-# Découpage en couches de moins de 1,5 Go compressés (le registre refuse les
-# plus grosses : 413) : libtorch_cuda.so (≈ 0,9 Go), puis les bibliothèques
-# NVIDIA par groupes de 0,7 à 0,9 Go, le reste (torch sans CUDA, triton,
-# transformers…, ≈ 0,6 Go) restant dans /opt/voice. Chaque groupe garde son
-# chemin relatif à site-packages : `lite` le remet exactement à sa place.
+# Découpage en couches d'au plus ≈ 0,95 Go (le registre derrière
+# git.vonrodbox.eu cale au-delà : 413 vers 2 Go, délai dépassé à l'envoi des
+# couches de 1,3 à 1,9 Go). Mesuré avec torch 2.11 cu129 : libtorch_cuda.so
+# 1,3 Go (un seul fichier, ne se coupe pas), reste de torch 0,7, triton 0,64,
+# cuDNN 0,93, cuBLAS 0,82, cuSOLVER 0,47, cuSPARSE 0,47, cuSPARSELt 0,43,
+# NCCL 0,38, cuFFT 0,28, nvrtc 0,22, nvshmem 0,2, cuRAND 0,16. Chaque groupe
+# garde son chemin relatif à site-packages : `lite` le remet exactement à sa
+# place. Le reste de /opt/voice (transformers, numpy…) ≈ 0,2 Go.
 FROM voice AS voice-split
 RUN SP=/opt/voice/lib/python3.11/site-packages \
  && cd "$SP" \
- && for d in torch/lib/libtorch_cuda.so nvidia/cudnn nvidia/cublas nvidia/cuda_nvrtc nvidia/curand nvidia/nvjitlink \
+ && for d in torch/lib/libtorch_cuda.so torch triton nvidia/cudnn nvidia/cublas nvidia/cuda_nvrtc nvidia/curand nvidia/nvjitlink \
              nvidia/cuda_cupti nvidia/cuda_runtime nvidia/cusparse nvidia/cusolver nvidia/cufft \
              nvidia/nccl nvidia/cusparselt nvidia/nvshmem; do \
       test -e "$d" || { echo "absent : $d" >&2; exit 1; }; \
     done \
- && mkdir -p /split/torch/torch/lib /split/cudnn/nvidia /split/blas/nvidia /split/sparse/nvidia /split/comm/nvidia \
- && mv torch/lib/libtorch_cuda.so /split/torch/torch/lib/ \
+ && mkdir -p /split/cuda/torch/lib /split/torch /split/triton /split/cudnn/nvidia /split/blas/nvidia \
+             /split/solver/nvidia /split/sparse/nvidia /split/comm/nvidia \
+ && mv torch/lib/libtorch_cuda.so /split/cuda/torch/lib/ \
+ && mv torch /split/torch/ \
+ && mv triton /split/triton/ \
  && mv nvidia/cudnn /split/cudnn/nvidia/ \
- && mv nvidia/cublas nvidia/cuda_nvrtc nvidia/curand nvidia/nvjitlink nvidia/cuda_cupti nvidia/cuda_runtime /split/blas/nvidia/ \
- && mv nvidia/cusparse nvidia/cusolver nvidia/cufft /split/sparse/nvidia/ \
- && mv nvidia/nccl nvidia/cusparselt nvidia/nvshmem /split/comm/nvidia/ \
- && du -sh /opt/voice /split/*
+ && mv nvidia/cublas nvidia/nvjitlink nvidia/cuda_cupti nvidia/cuda_runtime /split/blas/nvidia/ \
+ && mv nvidia/cusolver nvidia/cufft nvidia/curand /split/solver/nvidia/ \
+ && mv nvidia/cusparse nvidia/cuda_nvrtc nvidia/nvshmem /split/sparse/nvidia/ \
+ && mv nvidia/nccl nvidia/cusparselt /split/comm/nvidia/ \
+ && du -sh /opt/voice /split/* \
+ && big=$(du -sm /opt/voice /split/* | awk '$1 > 1000 && $2 != "/split/cuda" { print $2 }') \
+ && { test -z "$big" || { echo "couche trop grosse : $big" >&2; exit 1; }; }
 
 # ---------------------------------------------------------------- système commun
 # Debian seule (la même glibc et le même Python que les environnements
@@ -147,6 +167,8 @@ RUN apt-get update \
 FROM system AS lite
 COPY --from=ollama /ollama/bin/ollama /usr/bin/ollama
 COPY --from=ollama /ollama/lib /usr/lib/ollama
+COPY --from=ollama /ollama/split-a/ /usr/lib/ollama/
+COPY --from=ollama /ollama/split-b/ /usr/lib/ollama/
 # Environnement Whisper/Parakeet en 4 couches (voir whisper-split), remises
 # exactement à leur place dans /opt/whisper.
 ARG WHISPER_SP=/opt/whisper/lib/python3.11/site-packages
@@ -155,12 +177,15 @@ COPY --from=whisper-split /split/nvidia/ ${WHISPER_SP}/nvidia/
 COPY --from=whisper-split /split/cudnn/ ${WHISPER_SP}/nvidia/
 COPY --from=whisper-split /split/cublas/ ${WHISPER_SP}/nvidia/
 RUN /opt/whisper/bin/python -c "import nvidia.cudnn, nvidia.cublas, nvidia.cufft, onnxruntime, onnx_asr, faster_whisper, ctranslate2"
-# Environnement des voix (Reverb-TTS) en 6 couches (voir voice-split).
+# Environnement des voix (Reverb-TTS) en 9 couches (voir voice-split).
 ARG VOICE_SP=/opt/voice/lib/python3.11/site-packages
 COPY --from=voice-split /opt/voice /opt/voice
 COPY --from=voice-split /split/torch/ ${VOICE_SP}/
+COPY --from=voice-split /split/cuda/ ${VOICE_SP}/
+COPY --from=voice-split /split/triton/ ${VOICE_SP}/
 COPY --from=voice-split /split/cudnn/ ${VOICE_SP}/
 COPY --from=voice-split /split/blas/ ${VOICE_SP}/
+COPY --from=voice-split /split/solver/ ${VOICE_SP}/
 COPY --from=voice-split /split/sparse/ ${VOICE_SP}/
 COPY --from=voice-split /split/comm/ ${VOICE_SP}/
 RUN /opt/voice/bin/python -c "import os, torch, torchaudio, soundfile, reverb_tts, nvidia.cudnn, nvidia.cublas, nvidia.cusparse, nvidia.nccl; assert torch.version.cuda.startswith('12.'); assert os.path.getsize(os.path.join(os.path.dirname(torch.__file__), 'lib', 'libtorch_cuda.so')) > 500_000_000"

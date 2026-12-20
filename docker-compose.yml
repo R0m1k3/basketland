@@ -1,6 +1,6 @@
 services:
   basketland:
-    image: git.vonrodbox.eu/michael/basketland:latest
+    image: ghcr.io/r0m1k3/basketland:latest
     container_name: basketland
     restart: unless-stopped
     # Carte NVIDIA pour la traduction des commentaires (Whisper + Ollama

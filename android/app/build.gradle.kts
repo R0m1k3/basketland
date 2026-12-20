@@ -34,7 +34,7 @@ android {
         versionCode = blVersionCode
         versionName = blVersionName
         buildConfigField("String", "SITE_URL", "\"https://land.vonrodbox.eu\"")
-        buildConfigField("String", "RELEASES_API", "\"https://git.vonrodbox.eu/api/v1/repos/Michael/basketland/releases?limit=30\"")
+        buildConfigField("String", "RELEASES_API", "\"https://api.github.com/repos/R0m1k3/basketland/releases?per_page=30\"")
     }
 
     signingConfigs {
