@@ -613,9 +613,6 @@ impl Work<'_> {
                 let session = self.open_session().await?;
                 let out = self.tmp.join(format!("cue-{}.wav", first.seq));
                 let next_start = following.get(&last_cue.seq).copied();
-                let slot = fit_cue(0.0, g.start, g.end, next_start).slot;
-                let text = super::text::spoken(g, slot);
-                let key = voice_key(id, sp);
                 let t0 = Instant::now();
                 if pending.is_empty() && batching && session.batch_size > 0 {
                     let mut lines = Vec::new();
@@ -636,9 +633,13 @@ impl Work<'_> {
                         files.push(path);
                     }
                     match session.synth_batch(&lines, Some(&self.signal)).await {
-                        Ok(durations) => pending.extend(durations),
+                        Ok(durations) => {
+                            self.stats.batches += 1;
+                            pending.extend(durations);
+                        }
                         Err(e) => {
                             check_aborted(&self.signal)?;
+                            self.stats.batch_fallbacks += 1;
                             batching = false;
                             self.dub.log_error(&format!(
                                 "[doublage] match {id} : retour au mode individuel ({})",
@@ -647,22 +648,27 @@ impl Work<'_> {
                         }
                     }
                 }
-                let mut r = if let Some(duration) = pending.pop_front() {
+                let r = if let Some(duration) = pending.pop_front() {
                     Ok((duration, session.sample_rate))
                 } else {
+                    let slot = fit_cue(0.0, g.start, g.end, next_start).slot;
+                    let text = super::text::spoken(g, slot);
+                    let key = voice_key(id, sp);
                     files.push(out.clone());
-                    session
-                        .synth(&key, &text, &s(&out), Some(&self.signal))
-                        .await
-                };
-                if matches!(r, Err(VoiceError::UnknownVoice)) {
-                    // Moteur redémarré ou cache vidé : la voix est rechargée, une fois.
-                    self.ready.remove(&sp);
-                    self.ensure_voice(sp).await?;
-                    r = session
+                    let result = session
                         .synth(&key, &text, &s(&out), Some(&self.signal))
                         .await;
-                }
+                    if matches!(result, Err(VoiceError::UnknownVoice)) {
+                        // Moteur redémarré ou cache vidé : recharger la voix une fois.
+                        self.ready.remove(&sp);
+                        self.ensure_voice(sp).await?;
+                        session
+                            .synth(&key, &text, &s(&out), Some(&self.signal))
+                            .await
+                    } else {
+                        result
+                    }
+                };
                 self.stats.compute_sec += t0.elapsed().as_secs_f64();
                 let duration = match r {
                     Ok((d, _)) if d > 0.0 => d,
@@ -749,6 +755,7 @@ impl Work<'_> {
         files.push(part.clone());
         check_aborted(&self.signal)?;
         self.step("montage de la piste");
+        let mixing = Instant::now();
         (self.deps.assemble)(
             clips
                 .iter()
@@ -764,6 +771,7 @@ impl Work<'_> {
             self.signal.clone(),
         )
         .await?;
+        self.stats.mix_sec += mixing.elapsed().as_secs_f64();
         if std::fs::metadata(&part).map_or(0, |m| m.len()) == 0 {
             return Err(Stop::Other(format!("montage vide (tronçon {})", ch.idx)));
         }

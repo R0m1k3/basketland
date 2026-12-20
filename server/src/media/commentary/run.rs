@@ -19,8 +19,8 @@ use crate::media::audio::{extract_audio_chunk, ExtractOptions, SourceHeaders};
 use crate::media::audio_energy::{audio_envelope, with_energy, Envelope};
 use crate::media::commentary_ai::{
     transcribe_audio, translate_batch, whisper_prompt, CommentaryConfig, Service, ServiceMode,
-    TranscribeOptions, TranslateContext, TranslateLine, TranslateProvider, TranslateStats,
-    TranslatedLine, CONTEXT_LINES,
+    TranscribeOptions, TranslateContext, TranslateEngine, TranslateLine, TranslateProvider,
+    TranslateStats, TranslatedLine, CONTEXT_LINES,
 };
 use crate::media::commentary_cues::{parse_verbose_json, Transcript};
 use crate::media::local_ai::{OllamaSession, WhisperSession};
@@ -601,6 +601,8 @@ struct RunCtx {
     prompt: Option<String>,
     hotwords: Option<String>,
     track: CommentaryTrackMeta,
+    started: Instant,
+    first_publish: std::sync::OnceLock<f64>,
     cache: Mutex<TranslationCache>,
     cache_file: PathBuf,
     batches: AtomicUsize,
@@ -954,13 +956,18 @@ impl RunCtx {
             );
         }
         // Contexte du premier lot : les sous-titres déjà publiés juste avant ce tronçon.
-        let before = self
-            .svc
-            .db()
-            .with(|c| {
-                cdb::commentary_cues_before(c, self.match_id, plan.keep_from, CONTEXT_LINES, None)
-            })
-            .map_err(db_err)?;
+        let needs_context = self.cfg.translate_engine != TranslateEngine::Mt;
+        let before = if needs_context && todo_all > 0 {
+            self.svc
+                .db()
+                .with(|c| {
+                    let start = plan.keep_from;
+                    cdb::commentary_cues_before(c, self.match_id, start, CONTEXT_LINES, None)
+                })
+                .map_err(db_err)?
+        } else {
+            Vec::new()
+        };
         let batch = self.cfg.batch.max(1);
         let starts: Vec<usize> = (0..cues.len()).step_by(batch).collect();
         let next_batch = Mutex::new(0usize);
@@ -984,10 +991,13 @@ impl RunCtx {
                 if todo.is_empty() {
                     continue;
                 }
-                let mut context: Vec<String> = before.clone();
-                let from = k.saturating_sub(CONTEXT_LINES);
-                context.extend(cues[from..k].iter().map(|c| c.text.clone()));
-                let context = context[context.len().saturating_sub(CONTEXT_LINES)..].to_vec();
+                let mut context = Vec::new();
+                if needs_context {
+                    let prior = before.len().saturating_sub(CONTEXT_LINES.saturating_sub(k));
+                    context.extend_from_slice(&before[prior..]);
+                    let from = k.saturating_sub(CONTEXT_LINES);
+                    context.extend(cues[from..k].iter().map(|c| c.text.clone()));
+                }
                 let lines = todo
                     .iter()
                     .map(|c| TranslateLine {
@@ -1063,6 +1073,8 @@ impl RunCtx {
             .db()
             .with(|c| cdb::publish_commentary_chunk(c, self.match_id, &self.track, chunk, &rows))
             .map_err(db_err)?;
+        self.first_publish
+            .get_or_init(|| self.started.elapsed().as_secs_f64());
         locked(&self.done).insert(plan.index);
         (self.report)(
             CommentaryPhase::Traduction,
@@ -1095,7 +1107,7 @@ impl Commentary {
             }
         };
         if let Some(fetch) = &deps.team_people {
-            for abbr in [&m.home_abbr, &m.away_abbr] {
+            let team = |abbr: String| async move {
                 let key = format!("espn-roster:{}", abbr.to_uppercase());
                 let cached = self
                     .db()
@@ -1103,7 +1115,7 @@ impl Commentary {
                     .ok()
                     .flatten()
                     .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok());
-                let names = match cached {
+                match cached {
                     Some(n) => n,
                     None => match fetch(abbr.clone()).await {
                         Ok(n) => {
@@ -1118,9 +1130,11 @@ impl Commentary {
                             Vec::new()
                         }
                     },
-                };
-                add(names, &mut out);
-            }
+                }
+            };
+            let (home, away) = tokio::join!(team(m.home_abbr.clone()), team(m.away_abbr.clone()));
+            add(home, &mut out);
+            add(away, &mut out);
         }
         add(crate::settings::extra_names(&self.settings()), &mut out);
         out
@@ -1183,12 +1197,15 @@ impl Commentary {
                 return Err(CommentaryError::Other(ABORTED.into()));
             }
             on_progress(k as f64);
-            let context = self
-                .db()
-                .with(|db| {
-                    cdb::commentary_cues_before(db, match_id, c.start_ts, CONTEXT_LINES, None)
-                })
-                .map_err(db_err)?;
+            let context = if cfg.translate_engine == TranslateEngine::Mt {
+                Vec::new()
+            } else {
+                self.db()
+                    .with(|db| {
+                        cdb::commentary_cues_before(db, match_id, c.start_ts, CONTEXT_LINES, None)
+                    })
+                    .map_err(db_err)?
+            };
             // « Retraduire ce passage » : la ligne garde son ancienne
             // traduction, donnée au modèle comme celle à ne pas refaire, et
             // remise en place si rien de mieux ne sort.
@@ -1472,6 +1489,8 @@ impl Commentary {
             prompt,
             hotwords,
             track,
+            started: t0,
+            first_publish: std::sync::OnceLock::new(),
             cache: Mutex::new(cache),
             cache_file,
             batches: AtomicUsize::new(0),
@@ -1597,7 +1616,12 @@ impl Commentary {
         for (_, h) in prefetched.drain() {
             let _ = h.await;
         }
-        tokio::join!(ctx.close_asr(), ctx.close_mt());
+        if overlap_enabled() {
+            tokio::join!(ctx.close_asr(), ctx.close_mt());
+        } else {
+            ctx.close_asr().await;
+            ctx.close_mt().await;
+        }
         // Bilan du travail, même interrompu ou en échec : c'est lui qui dit
         // où part le temps (débit du modèle, reprises, prompt réévalué).
         let done_now = locked(&done).len().saturating_sub(done_at_start);
@@ -1633,6 +1657,7 @@ impl Commentary {
                 } else {
                     None
                 },
+                "firstChunkSeconds": ctx.first_publish.get(),
                 "chunks": done_now,
                 "chunksTotal": total,
                 "seconds": secs.round(),

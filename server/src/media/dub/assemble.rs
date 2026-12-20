@@ -185,6 +185,7 @@ mod tests {
     fn montage_groupe_identique_au_montage_direct() {
         let bin = ffmpeg_bin();
         if Command::new(&bin).arg("-version").output().is_err() {
+            eprintln!("FFmpeg indisponible");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -195,21 +196,28 @@ mod tests {
             .output()
             .unwrap();
         assert!(tone.status.success());
-        let clips = [0.1, 0.6, 1.05, 2.453, 3.2, 4.1, 4.6].map(|at| AssembleClip {
-            file: wav.to_string_lossy().into_owned(),
-            at,
-            tempo: if at == 1.05 { 1.22 } else { 1.0 },
-        });
+        let clips: Vec<_> = (0..95)
+            .map(|k| AssembleClip {
+                file: wav.to_string_lossy().into_owned(),
+                at: 0.153 + 3.12 * f64::from(k),
+                tempo: if k % 3 == 0 { 1.22 } else { 1.0 },
+            })
+            .collect();
         let render = |tree| {
-            let mut args = mix_args(&clips, 5.0, "test.m4a", tree);
+            let mut args = mix_args(&clips, 300.0, "test.m4a", tree);
             let stop = args.iter().position(|a| a == "-c:a").unwrap();
             args.truncate(stop);
+            let start = std::time::Instant::now();
             let out = Command::new(&bin)
                 .args(args)
                 .args(["-f", "s16le", "pipe:1"])
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{:?}", out.stderr);
+            use std::io::Write;
+            let ms = start.elapsed().as_millis();
+            let label = format!("Mix 95 voix / 300 s, arbre={tree} : {ms} ms");
+            let _ = writeln!(std::io::stderr(), "{label}");
             out.stdout
         };
         let direct = render(false);
