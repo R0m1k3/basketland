@@ -515,14 +515,16 @@ export class DubPlayer {
   /**
    * Recharge le manifeste. `?t=` (signe de vie du spectateur) seulement
    * quand la VF doublée est choisie et que la vidéo JOUE : un onglet en
-   * pause ne doit pas bloquer les tâches de fond du serveur.
+   * pause ne doit pas bloquer les tâches de fond du serveur. Ni quand le
+   * match n'a pas de doublage (VF doublée active par défaut : regarder un
+   * match non doublé n'est pas un signe de vie pour le doublage).
    */
   refresh(): Promise<void> {
     if (this.destroyed) return Promise.resolve();
     clearTimeout(this.refreshTimer);
     const my = ++this.manifestSeq;
     const sep = this.manifestUrl.includes('?') ? '&' : '?';
-    const watching = this.enabled && !this.video.paused && !this.video.ended;
+    const watching = this.enabled && isDubAvailable(this.manifest?.status) && !this.video.paused && !this.video.ended;
     const url = watching ? `${this.manifestUrl}${sep}t=${Math.max(0, Math.floor(this.video.currentTime))}` : this.manifestUrl;
     return this.fetchFn(url, { cache: 'no-store' })
       .then((r) => (r.status === 404 ? { status: 'none' } : r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))

@@ -763,6 +763,18 @@ describe('DubPlayer : cycle de vie', () => {
     expect(s.player.getSnapshot()).toMatchObject({ active: true, hint: null });
   });
 
+  it('VF doublée active par défaut sur un match sans doublage : jamais de ?t=', async () => {
+    const s = setup({ manifest: manifestOf('none', []) });
+    s.video.currentTime = 40;
+    s.player.setEnabled(true);
+    await flush();
+    s.video.play();
+    await s.advance(61);
+    expect(s.requests.length).toBeGreaterThanOrEqual(2);
+    expect(s.requests.filter((u) => u.includes('?t='))).toEqual([]);
+    expect(s.player.getSnapshot()).toMatchObject({ available: false, active: false });
+  });
+
   it('signe de vie ?t= seulement pendant la lecture : en pause, à la fin ou avant le lancement, statut seul', async () => {
     const withT = (from = 0) => s.requests.slice(from).filter((u) => u.startsWith(`${URL_BASE}?t=`));
     const s = setup({ manifest: manifestOf('running', []) });
