@@ -829,9 +829,14 @@ impl RunCtx {
             };
             Ok::<_, RunFail>(asr)
         };
-        let (audio_ready, asr) = tokio::join!(prepare_audio, prepare_asr);
-        audio_ready?;
-        let asr = asr?;
+        let asr = if overlap_enabled() && self.cfg.transcribe_mode == ServiceMode::Embedded {
+            let (audio_ready, asr) = tokio::join!(prepare_audio, prepare_asr);
+            audio_ready?;
+            asr?
+        } else {
+            prepare_audio.await?;
+            prepare_asr.await?
+        };
         (self.report)(
             CommentaryPhase::Transcription,
             self.done_len(),
@@ -851,8 +856,12 @@ impl RunCtx {
                 None => None,
             }
         };
-        let (transcript, env) = tokio::join!(recognize, energy);
-        let mut transcript = transcript?;
+        let (mut transcript, env) = if overlap_enabled() {
+            let (transcript, env) = tokio::join!(recognize, energy);
+            (transcript?, env)
+        } else {
+            (recognize.await?, energy.await)
+        };
         println!(
             "[commentaires] match {} tronçon {}/{} : transcrit en {:.1} s",
             self.match_id,
