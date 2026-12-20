@@ -101,7 +101,7 @@ function dubLine(dub: DubBannerState, canStart: boolean): Line | null {
   const base = { tone: 'text-paper-dim', dot: 'bg-paper-faint', spinning: false };
   const n = dub.chunks;
   const plural = n > 1 ? 's' : '';
-  const listen = 'Les passages déjà doublés s’écoutent tout de suite : menu ⚙ du lecteur → Voix → « VF doublée ».';
+  const listen = 'Les passages déjà doublés s’écoutent tout de suite : bouton « VF doublée » de la barre du lecteur.';
   switch (dub.status) {
     case 'running': {
       const p = dub.progress;
@@ -142,7 +142,7 @@ function dubLine(dub: DubBannerState, canStart: boolean): Line | null {
       };
     }
     case 'ready':
-      return { ...base, tone: 'text-win', dot: 'bg-win', title: 'VF doublée prête', detail: 'Menu ⚙ du lecteur → Voix → « VF doublée ».' };
+      return { ...base, tone: 'text-win', dot: 'bg-win', title: 'VF doublée prête', detail: 'Jouée d’office ; le bouton « VF doublée » de la barre du lecteur repasse en VO.' };
     case 'failed':
       return { ...base, tone: 'text-loss', dot: 'bg-loss', title: 'VF doublée impossible pour l’instant', detail: dub.reason ?? null };
     case 'none':
