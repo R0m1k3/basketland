@@ -4,7 +4,7 @@ name: Android
 # touche l'appli ; APK signé publié en Release GitHub sur un tag android-vX.Y.Z.
 on:
   pull_request:
-    paths: ['android/**', '.gitea/workflows/android.yml']
+    paths: ['android/**', '.github/workflows/android.yml']
   push:
     tags: ['android-v*']
   workflow_dispatch:
@@ -30,14 +30,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Le conteneur du runner Gitea n'a pas le SDK Android (les runners GitHub l'avaient).
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        # Paquets explicites : le défaut (`tools platform-tools`) échoue, `tools`
-        # n'existe plus pour les cmdline-tools récents (16.0).
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
@@ -45,7 +37,7 @@ jobs:
         run: ./gradlew --no-daemon lintDebug testDebugUnitTest assembleDebug
 
       - name: APK de debug
-        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+        uses: actions/upload-artifact@v4
         with:
           name: basketland-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
@@ -68,14 +60,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-
-      # Le conteneur du runner Gitea n'a pas le SDK Android (les runners GitHub l'avaient).
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        # Paquets explicites : le défaut (`tools platform-tools`) échoue, `tools`
-        # n'existe plus pour les cmdline-tools récents (16.0).
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
@@ -111,25 +95,15 @@ jobs:
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
           "$apksigner" verify --print-certs "$apk" | grep -i sha-256
           cp "$apk" "basketland-$BL_VERSION_NAME.apk"
-          # Nom fixe : copié à l'adresse stable du registre générique (Downloader sur TV).
+          # Nom fixe : lien stable …/releases/latest/download/basketland.apk (Downloader sur TV).
           cp "$apk" basketland.apk
 
-      # Release Gitea (APK versionné, lu par UpdateChecker) + copie à adresse fixe dans le
-      # registre générique (lien « télécharger l'APK » de l'appli et du README).
-      - name: Release Gitea
+      - name: Release GitHub
         env:
-          TOKEN: ${{ github.token }}
-          PKG_TOKEN: ${{ secrets.REGISTRY_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ steps.version.outputs.name }}
-          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
-          PKG: ${{ github.server_url }}/api/packages/${{ github.repository_owner }}/generic/basketland-apk/latest
         run: |
-          id=$(curl -fsS -X POST -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' \
-            -d "{\"tag_name\":\"$TAG\",\"name\":\"Application Android $VERSION\",\"body\":\"APK signé pour téléphone, Android TV / Google TV et Fire TV. Installation : voir le README (section Application Android).\"}" \
-            "$API/releases" | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
-          for f in "basketland-$VERSION.apk" basketland.apk; do
-            curl -fsS -X POST -H "Authorization: token $TOKEN" -F "attachment=@$f" "$API/releases/$id/assets?name=$f" > /dev/null
-          done
-          curl -sS -X DELETE -H "Authorization: token $PKG_TOKEN" "$PKG/basketland.apk" > /dev/null || true
-          curl -fsS -X PUT -H "Authorization: token $PKG_TOKEN" --upload-file basketland.apk "$PKG/basketland.apk"
+          gh release create "$TAG" "basketland-$VERSION.apk" basketland.apk \
+            --title "Application Android $VERSION" \
+            --notes "APK signé pour téléphone, Android TV / Google TV et Fire TV. Installation : voir le README (section Application Android)."

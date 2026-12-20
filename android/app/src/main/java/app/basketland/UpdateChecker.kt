@@ -16,7 +16,7 @@ import java.net.URL
 
 /**
  * Mise à jour sans Play Store : au démarrage (au plus une fois par jour), lit les Releases
- * Gitea du dépôt, prend la plus récente dont le tag est `android-vX.Y.Z` et, si elle est plus
+ * GitHub du dépôt, prend la plus récente dont le tag est `android-vX.Y.Z` et, si elle est plus
  * récente que l'appli installée, propose de télécharger l'APK puis de l'installer.
  */
 object UpdateChecker {
