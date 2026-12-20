@@ -441,11 +441,11 @@ describe('DubPlayer : programmation', () => {
     expect(head.stopAt).toBeNull(); // son audio finit pile à la frontière
   });
 
-  it('audio qui déborde de sa tranche : coupé quand la suivante commence', async () => {
+  it('audio qui déborde de sa tranche : joué jusqu’au bout, la suivante démarre à sa place', async () => {
     const { ctx } = await playingAt(100, { durations: { [`${URL_BASE}/0?v=1`]: 121 } });
     const [head, next] = ctx.sources.filter((s) => s.startArgs);
     expect(next.startArgs![0]).toBeCloseTo(20);
-    expect(head.stopAt).toBeCloseTo(20);
+    expect(head.stopAt).toBeNull(); // la fin de phrase n'est pas tranchée à la frontière
   });
 
   it('à la fin naturelle d’une tranche, programme la suivante', async () => {

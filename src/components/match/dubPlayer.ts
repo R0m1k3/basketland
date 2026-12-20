@@ -845,12 +845,10 @@ export class DubPlayer {
     let contiguous = false;
     if (last) {
       const lastEnd = this.audioEnd(last);
+      // Une réplique qui déborde sur la tranche suivante (fin de phrase
+      // décalée) est jouée jusqu'au bout : la couper à la frontière tranchait
+      // la voix au milieu d'un mot. La tranche suivante démarre à sa place.
       contiguous = next.start <= lastEnd + 0.05;
-      if (next.start < lastEnd) {
-        // La source précédente s'arrête pile où la suivante commence.
-        last.source.stop(when);
-        last.stopAt = next.start;
-      }
     }
     this.startSource(next, when, 0, !contiguous);
     this.applyDuck();

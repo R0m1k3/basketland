@@ -199,6 +199,7 @@ export default function CommentaryStatus({
   dub = null,
   onDub,
   onDubStop,
+  onDubRedo,
   onStart,
   onRelaunch,
   onStop,
@@ -215,6 +216,8 @@ export default function CommentaryStatus({
   onDub?: () => Promise<CommandResult>;
   /** « Arrêter » la VF doublée : retirée de la file ou interrompue, sans rien effacer. */
   onDubStop?: () => Promise<CommandResult>;
+  /** « Refaire la VF doublée » : efface la piste doublée et la redemande (administrateurs seulement ; absent sinon). */
+  onDubRedo?: () => Promise<CommandResult>;
   /** Lancement explicite : « Sous-titrer ce match », « Réessayer ». */
   onStart: () => Promise<CommandResult>;
   /** Relance forcée (administrateurs seulement ; absent sinon). */
@@ -227,7 +230,7 @@ export default function CommentaryStatus({
   position?: number;
 }) {
   const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState<null | 'traduction'>(null);
+  const [confirming, setConfirming] = useState<null | 'traduction' | 'doublage'>(null);
   const [feedback, setFeedback] = useState<CommandResult | null>(null);
 
   // Le message du serveur s'efface de lui-même : le bandeau dit déjà l'état.
@@ -269,6 +272,8 @@ export default function CommentaryStatus({
   const dubStopped = !!dub?.stopped;
   /** « Demander la VF doublée » : pas demandée, échouée, ou arrêtée en cours de route. */
   const dubStart = !!onDub && dubEngineOn && status !== 'disabled' && !noReplay && (dubStatus === 'none' || dubStatus === 'failed' || (dubStatus === 'partial' && dubStopped));
+  /** « Refaire la VF doublée » : piste doublée (complète ou arrêtée) et rien en cours. */
+  const dubRedo = !!onDubRedo && dubEngineOn && (dubStatus === 'ready' || (dubStatus === 'partial' && dubStopped));
   /** « Arrêter » : pendant la VF doublée de ce match ou son attente. */
   const dubStop = !!onDubStop && dubEngineOn && (dubStatus === 'running' || dubStatus === 'waiting' || (dubStatus === 'partial' && !dubStopped && !!dub?.progress));
 
@@ -347,7 +352,7 @@ export default function CommentaryStatus({
   /** Sous-titre mal traduit : les lignes des 30 dernières secondes repassent par le traducteur. */
   const canRedo = !!onRedo && status === 'ready';
   const dubInfo = dub && dubEngineOn ? dubLine(dub, dubStart) : null;
-  const showButtons = dubStart || dubStop || manualStart || translationStop || canRedo || status === 'failed' || (canRelaunch && confirming !== 'traduction');
+  const showButtons = (dubRedo && confirming !== 'doublage') || dubStart || dubStop || manualStart || translationStop || canRedo || status === 'failed' || (canRelaunch && confirming !== 'traduction');
 
   return (
     <div className="panel-soft px-4 py-3">
@@ -404,6 +409,18 @@ export default function CommentaryStatus({
                 Arrêter la VF doublée
               </button>
             )}
+            {dubRedo && confirming !== 'doublage' && (
+              <button
+                type="button"
+                onClick={() => setConfirming('doublage')}
+                disabled={busy}
+                className={RELAUNCH_CLASS}
+                title="Administrateurs : effacer la VF doublée de ce match et la refaire (voix reclonées)"
+              >
+                {RELAUNCH_ICON}
+                Refaire la VF doublée
+              </button>
+            )}
             {canRedo && onRedo && (
               <button
                 type="button"
@@ -451,6 +468,15 @@ export default function CommentaryStatus({
               ? 'Relancer la traduction ? La traduction actuelle de ce match sera effacée puis refaite entièrement (plusieurs minutes de calcul).'
               : 'Relancer la traduction ? Ce match passe en tête de file, même après un échec ; ce qui est déjà traduit est repris.'
           }
+        />
+      )}
+
+      {dubRedo && confirming === 'doublage' && onDubRedo && (
+        <Confirm
+          busy={busy}
+          onConfirm={() => void run(onDubRedo, true)}
+          onCancel={() => setConfirming(null)}
+          text="Refaire la VF doublée ? La version doublée actuelle sera effacée, puis les voix seront reclonées et tout le match redoublé."
         />
       )}
 

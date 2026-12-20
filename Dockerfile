@@ -81,6 +81,13 @@ RUN gunzip /usr/share/basketland/tessdata/eng.traineddata.gz
 ENV TESSDATA_PREFIX=/usr/share/basketland/tessdata
 ENV OMP_THREAD_LIMIT=1
 
+# Doublage : DeepFilterNet 3 (binaire autonome, modèle inclus, processeur)
+# retire la foule des extraits de voix avant le clonage (scripts/voice_worker.py).
+# Version et empreinte fixées : le build échoue si le fichier change.
+ADD --chmod=755 --checksum=sha256:70775e251eee44c0f2451a1e833326cf8bcbbe304d3e7cd12851e6fce72ef7da \
+    https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-x86_64-unknown-linux-musl \
+    /usr/local/bin/deep-filter
+
 # Services embarqués (Ollama, Whisper, voix du doublage) : dans l'image de base, démarrés
 # à la demande, jamais exposés hors du conteneur. Modèles téléchargés au
 # premier usage dans /data/models (volume persistant), jamais dans l'image.
