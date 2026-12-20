@@ -1,0 +1,2242 @@
+{
+ "spoilers": "show",
+ "today": "2026-10-29",
+ "season": 2026,
+ "live": [
+  {
+   "id": 401910145,
+   "espn_id": "401910145",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-29T17:00:00.000Z",
+   "date_paris": "2026-10-29T18:00:00+01:00",
+   "day_paris": "2026-10-29",
+   "time_paris": "18:00",
+   "timezone": "Europe/Paris",
+   "status": "live",
+   "status_detail": "Q2 1:12",
+   "period": 2,
+   "clock_display": "1:12",
+   "home": {
+    "abbr": "LAL",
+    "name": "Los Angeles Lakers",
+    "score": 54,
+    "logo": "/logos/nba/96/lal.webp"
+   },
+   "away": {
+    "abbr": "GS",
+    "name": "Golden State Warriors",
+    "score": 50,
+    "logo": "/logos/nba/96/gs.webp"
+   },
+   "venue": "Los Angeles Lakers Arena",
+   "broadcast": "",
+   "stats_available": false,
+   "video": {
+    "available": false,
+    "ok_id": null,
+    "duration": null,
+    "kind": null,
+    "src": null,
+    "master": null,
+    "checked_at": null
+   },
+   "hasStats": false,
+   "hasReplay": false,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401910146,
+   "espn_id": "401910146",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-29T18:30:00.000Z",
+   "date_paris": "2026-10-29T19:30:00+01:00",
+   "day_paris": "2026-10-29",
+   "time_paris": "19:30",
+   "timezone": "Europe/Paris",
+   "status": "live",
+   "status_detail": "Q1 6:40",
+   "period": 1,
+   "clock_display": "6:40",
+   "home": {
+    "abbr": "MIA",
+    "name": "Miami Heat",
+    "score": 12,
+    "logo": "/logos/nba/96/mia.webp"
+   },
+   "away": {
+    "abbr": "NY",
+    "name": "New York Knicks",
+    "score": 9,
+    "logo": "/logos/nba/96/ny.webp"
+   },
+   "venue": "Miami Heat Arena",
+   "broadcast": "",
+   "stats_available": false,
+   "video": {
+    "available": false,
+    "ok_id": null,
+    "duration": null,
+    "kind": null,
+    "src": null,
+    "master": null,
+    "checked_at": null
+   },
+   "hasStats": false,
+   "hasReplay": false,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  }
+ ],
+ "replays": [
+  {
+   "id": 401910094,
+   "espn_id": "401910094",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-29T00:30:00.000Z",
+   "date_paris": "2026-10-29T01:30:00+01:00",
+   "day_paris": "2026-10-29",
+   "time_paris": "01:30",
+   "timezone": "Europe/Paris",
+   "status": "final",
+   "status_detail": "Final",
+   "period": 4,
+   "clock_display": "0.0",
+   "home": {
+    "abbr": "CHI",
+    "name": "Chicago Bulls",
+    "score": 103,
+    "logo": "/logos/nba/96/chi.webp"
+   },
+   "away": {
+    "abbr": "NY",
+    "name": "New York Knicks",
+    "score": 110,
+    "logo": "/logos/nba/96/ny.webp"
+   },
+   "venue": "Chicago Bulls Arena",
+   "broadcast": "",
+   "stats_available": true,
+   "video": {
+    "available": true,
+    "ok_id": "ok401910094",
+    "duration": 7263,
+    "kind": "hls",
+    "src": "/api/video/ok401910094/master.m3u8",
+    "master": "/api/video/ok401910094/master.m3u8",
+    "checked_at": "2026-10-29T18:30:00.000Z"
+   },
+   "hasStats": true,
+   "hasReplay": true,
+   "hasVf": true,
+   "vf": {
+    "state": "ready"
+   }
+  },
+  {
+   "id": 401910093,
+   "espn_id": "401910093",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-29T00:00:00.000Z",
+   "date_paris": "2026-10-29T01:00:00+01:00",
+   "day_paris": "2026-10-29",
+   "time_paris": "01:00",
+   "timezone": "Europe/Paris",
+   "status": "final",
+   "status_detail": "Final",
+   "period": 4,
+   "clock_display": "0.0",
+   "home": {
+    "abbr": "ATL",
+    "name": "Atlanta Hawks",
+    "score": 105,
+    "logo": "/logos/nba/96/atl.webp"
+   },
+   "away": {
+    "abbr": "UTAH",
+    "name": "Utah Jazz",
+    "score": 99,
+    "logo": "/logos/nba/96/utah.webp"
+   },
+   "venue": "Atlanta Hawks Arena",
+   "broadcast": "NBA League Pass",
+   "stats_available": true,
+   "video": {
+    "available": true,
+    "ok_id": "ok401910093",
+    "duration": 7245,
+    "kind": "mp4",
+    "src": "/api/video/ok401910093/file.mp4",
+    "master": null,
+    "checked_at": "2026-10-29T18:30:00.000Z"
+   },
+   "hasStats": true,
+   "hasReplay": true,
+   "hasVf": false,
+   "vf": {
+    "state": "running",
+    "pct": 15
+   }
+  },
+  {
+   "id": 401910092,
+   "espn_id": "401910092",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-28T23:30:00.000Z",
+   "date_paris": "2026-10-29T00:30:00+01:00",
+   "day_paris": "2026-10-29",
+   "time_paris": "00:30",
+   "timezone": "Europe/Paris",
+   "status": "final",
+   "status_detail": "Final",
+   "period": 4,
+   "clock_display": "0.0",
+   "home": {
+    "abbr": "POR",
+    "name": "Portland Trail Blazers",
+    "score": 113,
+    "logo": "/logos/nba/96/por.webp"
+   },
+   "away": {
+    "abbr": "SAC",
+    "name": "Sacramento Kings",
+    "score": 97,
+    "logo": "/logos/nba/96/sac.webp"
+   },
+   "venue": "Portland Trail Blazers Arena",
+   "broadcast": "NBA League Pass",
+   "stats_available": true,
+   "video": {
+    "available": true,
+    "ok_id": "ok401910092",
+    "duration": 7617,
+    "kind": "hls",
+    "src": "/api/video/ok401910092/master.m3u8",
+    "master": "/api/video/ok401910092/master.m3u8",
+    "checked_at": "2026-10-29T18:30:00.000Z"
+   },
+   "hasStats": true,
+   "hasReplay": true,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401909880,
+   "espn_id": "401909880",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-28T03:00:00.000Z",
+   "date_paris": "2026-10-28T04:00:00+01:00",
+   "day_paris": "2026-10-28",
+   "time_paris": "04:00",
+   "timezone": "Europe/Paris",
+   "status": "final",
+   "status_detail": "Final",
+   "period": 4,
+   "clock_display": "12:00",
+   "home": {
+    "abbr": "LAL",
+    "name": "Los Angeles Lakers",
+    "score": 129,
+    "logo": "/logos/nba/96/lal.webp"
+   },
+   "away": {
+    "abbr": "POR",
+    "name": "Portland Trail Blazers",
+    "score": 136,
+    "logo": "/logos/nba/96/por.webp"
+   },
+   "venue": "crypto.com Arena",
+   "broadcast": "Peacock, NBC, Spectrum Sports Net, Spectrum Sports Net +",
+   "stats_available": true,
+   "video": {
+    "available": true,
+    "ok_id": "11655461160542",
+    "duration": 7480,
+    "kind": "hls",
+    "src": "/api/video/11655461160542/master.m3u8",
+    "master": "/api/video/11655461160542/master.m3u8",
+    "checked_at": "2026-10-29T18:30:00.000Z"
+   },
+   "hasStats": true,
+   "hasReplay": true,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401909877,
+   "espn_id": "401909877",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-27T23:30:00.000Z",
+   "date_paris": "2026-10-28T00:30:00+01:00",
+   "day_paris": "2026-10-28",
+   "time_paris": "00:30",
+   "timezone": "Europe/Paris",
+   "status": "final",
+   "status_detail": "Final/OT",
+   "period": 5,
+   "clock_display": "0.0",
+   "home": {
+    "abbr": "BOS",
+    "name": "Boston Celtics",
+    "score": 125,
+    "logo": "/logos/nba/96/bos.webp"
+   },
+   "away": {
+    "abbr": "BKN",
+    "name": "Brooklyn Nets",
+    "score": 124,
+    "logo": "/logos/nba/96/bkn.webp"
+   },
+   "venue": "TD Garden",
+   "broadcast": "NBA League Pass, DAZN (YES)",
+   "stats_available": true,
+   "video": {
+    "available": true,
+    "ok_id": "11655461160543",
+    "duration": 7000.5,
+    "kind": "mp4",
+    "src": "/api/video/11655461160543/file.mp4",
+    "master": null,
+    "checked_at": "2026-10-29T18:30:00.000Z"
+   },
+   "hasStats": false,
+   "hasReplay": true,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401910088,
+   "espn_id": "401910088",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-26T17:00:00.000Z",
+   "date_paris": "2026-10-26T18:00:00+01:00",
+   "day_paris": "2026-10-26",
+   "time_paris": "18:00",
+   "timezone": "Europe/Paris",
+   "status": "final",
+   "status_detail": "Final",
+   "period": 4,
+   "clock_display": "0.0",
+   "home": {
+    "abbr": "CHA",
+    "name": "Charlotte Hornets",
+    "score": 95,
+    "logo": "/logos/nba/96/cha.webp"
+   },
+   "away": {
+    "abbr": "DAL",
+    "name": "Dallas Mavericks",
+    "score": 127,
+    "logo": "/logos/nba/96/dal.webp"
+   },
+   "venue": "Charlotte Hornets Arena",
+   "broadcast": "",
+   "stats_available": true,
+   "video": {
+    "available": true,
+    "ok_id": "ok401910088",
+    "duration": 7601,
+    "kind": "hls",
+    "src": "/api/video/ok401910088/master.m3u8",
+    "master": "/api/video/ok401910088/master.m3u8",
+    "checked_at": "2026-10-29T18:30:00.000Z"
+   },
+   "hasStats": true,
+   "hasReplay": true,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401910091,
+   "espn_id": "401910091",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-26T01:00:00.000Z",
+   "date_paris": "2026-10-26T02:00:00+01:00",
+   "day_paris": "2026-10-26",
+   "time_paris": "02:00",
+   "timezone": "Europe/Paris",
+   "status": "final",
+   "status_detail": "Final",
+   "period": 4,
+   "clock_display": "0.0",
+   "home": {
+    "abbr": "NO",
+    "name": "La Nouvelle-Orléans Pelicans",
+    "score": 125,
+    "logo": "/logos/nba/96/no.webp"
+   },
+   "away": {
+    "abbr": "MIA",
+    "name": "Miami Heat",
+    "score": 96,
+    "logo": "/logos/nba/96/mia.webp"
+   },
+   "venue": "La Nouvelle-Orléans Pelicans Arena",
+   "broadcast": "NBA League Pass",
+   "stats_available": true,
+   "video": {
+    "available": true,
+    "ok_id": "ok401910091",
+    "duration": 7835,
+    "kind": "mp4",
+    "src": "/api/video/ok401910091/file.mp4",
+    "master": null,
+    "checked_at": "2026-10-29T18:30:00.000Z"
+   },
+   "hasStats": true,
+   "hasReplay": true,
+   "hasVf": true,
+   "vf": {
+    "state": "ready"
+   }
+  },
+  {
+   "id": 401910090,
+   "espn_id": "401910090",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-26T00:30:00.000Z",
+   "date_paris": "2026-10-26T01:30:00+01:00",
+   "day_paris": "2026-10-26",
+   "time_paris": "01:30",
+   "timezone": "Europe/Paris",
+   "status": "final",
+   "status_detail": "Final",
+   "period": 4,
+   "clock_display": "0.0",
+   "home": {
+    "abbr": "LAL",
+    "name": "Los Angeles Lakers",
+    "score": 117,
+    "logo": "/logos/nba/96/lal.webp"
+   },
+   "away": {
+    "abbr": "ATL",
+    "name": "Atlanta Hawks",
+    "score": 104,
+    "logo": "/logos/nba/96/atl.webp"
+   },
+   "venue": "Los Angeles Lakers Arena",
+   "broadcast": "",
+   "stats_available": true,
+   "video": {
+    "available": true,
+    "ok_id": "ok401910090",
+    "duration": 7550,
+    "kind": "mp4",
+    "src": "/api/video/ok401910090/file.mp4",
+    "master": null,
+    "checked_at": "2026-10-29T18:30:00.000Z"
+   },
+   "hasStats": false,
+   "hasReplay": true,
+   "hasVf": false,
+   "vf": {
+    "state": "partial",
+    "pct": 62
+   }
+  },
+  {
+   "id": 401910089,
+   "espn_id": "401910089",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-26T00:00:00.000Z",
+   "date_paris": "2026-10-26T01:00:00+01:00",
+   "day_paris": "2026-10-26",
+   "time_paris": "01:00",
+   "timezone": "Europe/Paris",
+   "status": "final",
+   "status_detail": "Final",
+   "period": 4,
+   "clock_display": "0.0",
+   "home": {
+    "abbr": "MEM",
+    "name": "Memphis Grizzlies",
+    "score": 95,
+    "logo": "/logos/nba/96/mem.webp"
+   },
+   "away": {
+    "abbr": "PHX",
+    "name": "Phoenix Suns",
+    "score": 109,
+    "logo": "/logos/nba/96/phx.webp"
+   },
+   "venue": "Memphis Grizzlies Arena",
+   "broadcast": "",
+   "stats_available": true,
+   "video": {
+    "available": true,
+    "ok_id": "ok401910089",
+    "duration": 7329,
+    "kind": "mp4",
+    "src": "/api/video/ok401910089/file.mp4",
+    "master": null,
+    "checked_at": "2026-10-29T18:30:00.000Z"
+   },
+   "hasStats": true,
+   "hasReplay": true,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  }
+ ],
+ "hero_night": "2026-10-28",
+ "night": "2026-10-29",
+ "night_title": "Cette nuit",
+ "night_games": [
+  {
+   "id": 401910145,
+   "espn_id": "401910145",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-29T17:00:00.000Z",
+   "date_paris": "2026-10-29T18:00:00+01:00",
+   "day_paris": "2026-10-29",
+   "time_paris": "18:00",
+   "timezone": "Europe/Paris",
+   "status": "live",
+   "status_detail": "Q2 1:12",
+   "period": 2,
+   "clock_display": "1:12",
+   "home": {
+    "abbr": "LAL",
+    "name": "Los Angeles Lakers",
+    "score": 54,
+    "logo": "/logos/nba/96/lal.webp"
+   },
+   "away": {
+    "abbr": "GS",
+    "name": "Golden State Warriors",
+    "score": 50,
+    "logo": "/logos/nba/96/gs.webp"
+   },
+   "venue": "Los Angeles Lakers Arena",
+   "broadcast": "",
+   "stats_available": false,
+   "video": {
+    "available": false,
+    "ok_id": null,
+    "duration": null,
+    "kind": null,
+    "src": null,
+    "master": null,
+    "checked_at": null
+   },
+   "hasStats": false,
+   "hasReplay": false,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401910147,
+   "espn_id": "401910147",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-29T18:00:00.000Z",
+   "date_paris": "2026-10-29T19:00:00+01:00",
+   "day_paris": "2026-10-29",
+   "time_paris": "19:00",
+   "timezone": "Europe/Paris",
+   "status": "scheduled",
+   "status_detail": "",
+   "period": 0,
+   "clock_display": "",
+   "home": {
+    "abbr": "CHI",
+    "name": "Chicago Bulls",
+    "score": null,
+    "logo": "/logos/nba/96/chi.webp"
+   },
+   "away": {
+    "abbr": "CLE",
+    "name": "Cleveland Cavaliers",
+    "score": null,
+    "logo": "/logos/nba/96/cle.webp"
+   },
+   "venue": "Chicago Bulls Arena",
+   "broadcast": "",
+   "stats_available": false,
+   "video": {
+    "available": false,
+    "ok_id": null,
+    "duration": null,
+    "kind": null,
+    "src": null,
+    "master": null,
+    "checked_at": null
+   },
+   "hasStats": false,
+   "hasReplay": false,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401910146,
+   "espn_id": "401910146",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-29T18:30:00.000Z",
+   "date_paris": "2026-10-29T19:30:00+01:00",
+   "day_paris": "2026-10-29",
+   "time_paris": "19:30",
+   "timezone": "Europe/Paris",
+   "status": "live",
+   "status_detail": "Q1 6:40",
+   "period": 1,
+   "clock_display": "6:40",
+   "home": {
+    "abbr": "MIA",
+    "name": "Miami Heat",
+    "score": 12,
+    "logo": "/logos/nba/96/mia.webp"
+   },
+   "away": {
+    "abbr": "NY",
+    "name": "New York Knicks",
+    "score": 9,
+    "logo": "/logos/nba/96/ny.webp"
+   },
+   "venue": "Miami Heat Arena",
+   "broadcast": "",
+   "stats_available": false,
+   "video": {
+    "available": false,
+    "ok_id": null,
+    "duration": null,
+    "kind": null,
+    "src": null,
+    "master": null,
+    "checked_at": null
+   },
+   "hasStats": false,
+   "hasReplay": false,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401910095,
+   "espn_id": "401910095",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-29T23:30:00.000Z",
+   "date_paris": "2026-10-30T00:30:00+01:00",
+   "day_paris": "2026-10-30",
+   "time_paris": "00:30",
+   "timezone": "Europe/Paris",
+   "status": "scheduled",
+   "status_detail": "",
+   "period": 0,
+   "clock_display": "",
+   "home": {
+    "abbr": "POR",
+    "name": "Portland Trail Blazers",
+    "score": null,
+    "logo": "/logos/nba/96/por.webp"
+   },
+   "away": {
+    "abbr": "ORL",
+    "name": "Orlando Magic",
+    "score": null,
+    "logo": "/logos/nba/96/orl.webp"
+   },
+   "venue": "Portland Trail Blazers Arena",
+   "broadcast": "",
+   "stats_available": false,
+   "video": {
+    "available": false,
+    "ok_id": null,
+    "duration": null,
+    "kind": null,
+    "src": null,
+    "master": null,
+    "checked_at": null
+   },
+   "hasStats": false,
+   "hasReplay": false,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401910096,
+   "espn_id": "401910096",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-30T00:00:00.000Z",
+   "date_paris": "2026-10-30T01:00:00+01:00",
+   "day_paris": "2026-10-30",
+   "time_paris": "01:00",
+   "timezone": "Europe/Paris",
+   "status": "scheduled",
+   "status_detail": "",
+   "period": 0,
+   "clock_display": "",
+   "home": {
+    "abbr": "ATL",
+    "name": "Atlanta Hawks",
+    "score": null,
+    "logo": "/logos/nba/96/atl.webp"
+   },
+   "away": {
+    "abbr": "UTAH",
+    "name": "Utah Jazz",
+    "score": null,
+    "logo": "/logos/nba/96/utah.webp"
+   },
+   "venue": "Atlanta Hawks Arena",
+   "broadcast": "NBA League Pass",
+   "stats_available": false,
+   "video": {
+    "available": false,
+    "ok_id": null,
+    "duration": null,
+    "kind": null,
+    "src": null,
+    "master": null,
+    "checked_at": null
+   },
+   "hasStats": false,
+   "hasReplay": false,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401910097,
+   "espn_id": "401910097",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-30T00:30:00.000Z",
+   "date_paris": "2026-10-30T01:30:00+01:00",
+   "day_paris": "2026-10-30",
+   "time_paris": "01:30",
+   "timezone": "Europe/Paris",
+   "status": "scheduled",
+   "status_detail": "",
+   "period": 0,
+   "clock_display": "",
+   "home": {
+    "abbr": "BOS",
+    "name": "Boston Celtics",
+    "score": null,
+    "logo": "/logos/nba/96/bos.webp"
+   },
+   "away": {
+    "abbr": "MIL",
+    "name": "Milwaukee Bucks",
+    "score": null,
+    "logo": "/logos/nba/96/mil.webp"
+   },
+   "venue": "Boston Celtics Arena",
+   "broadcast": "",
+   "stats_available": false,
+   "video": {
+    "available": false,
+    "ok_id": null,
+    "duration": null,
+    "kind": null,
+    "src": null,
+    "master": null,
+    "checked_at": null
+   },
+   "hasStats": false,
+   "hasReplay": false,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  },
+  {
+   "id": 401910098,
+   "espn_id": "401910098",
+   "league": "nba",
+   "season": 2026,
+   "season_type": "regular",
+   "date_utc": "2026-10-30T01:00:00.000Z",
+   "date_paris": "2026-10-30T02:00:00+01:00",
+   "day_paris": "2026-10-30",
+   "time_paris": "02:00",
+   "timezone": "Europe/Paris",
+   "status": "scheduled",
+   "status_detail": "",
+   "period": 0,
+   "clock_display": "",
+   "home": {
+    "abbr": "MIA",
+    "name": "Miami Heat",
+    "score": null,
+    "logo": "/logos/nba/96/mia.webp"
+   },
+   "away": {
+    "abbr": "DET",
+    "name": "Detroit Pistons",
+    "score": null,
+    "logo": "/logos/nba/96/det.webp"
+   },
+   "venue": "Miami Heat Arena",
+   "broadcast": "NBA League Pass",
+   "stats_available": false,
+   "video": {
+    "available": false,
+    "ok_id": null,
+    "duration": null,
+    "kind": null,
+    "src": null,
+    "master": null,
+    "checked_at": null
+   },
+   "hasStats": false,
+   "hasReplay": false,
+   "hasVf": false,
+   "vf": {
+    "state": "none"
+   }
+  }
+ ],
+ "next_up_id": 401910095,
+ "days": [
+  {
+   "key": "2026-10-31",
+   "games": [
+    {
+     "id": 401910099,
+     "espn_id": "401910099",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-10-30T23:30:00.000Z",
+     "date_paris": "2026-10-31T00:30:00+01:00",
+     "day_paris": "2026-10-31",
+     "time_paris": "00:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "OKC",
+      "name": "Oklahoma City Thunder",
+      "score": null,
+      "logo": "/logos/nba/96/okc.webp"
+     },
+     "away": {
+      "abbr": "DEN",
+      "name": "Denver Nuggets",
+      "score": null,
+      "logo": "/logos/nba/96/den.webp"
+     },
+     "venue": "Oklahoma City Thunder Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910100,
+     "espn_id": "401910100",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-10-31T00:00:00.000Z",
+     "date_paris": "2026-10-31T01:00:00+01:00",
+     "day_paris": "2026-10-31",
+     "time_paris": "01:00",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "ATL",
+      "name": "Atlanta Hawks",
+      "score": null,
+      "logo": "/logos/nba/96/atl.webp"
+     },
+     "away": {
+      "abbr": "HOU",
+      "name": "Houston Rockets",
+      "score": null,
+      "logo": "/logos/nba/96/hou.webp"
+     },
+     "venue": "Atlanta Hawks Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910101,
+     "espn_id": "401910101",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-10-31T00:30:00.000Z",
+     "date_paris": "2026-10-31T01:30:00+01:00",
+     "day_paris": "2026-10-31",
+     "time_paris": "01:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "MIL",
+      "name": "Milwaukee Bucks",
+      "score": null,
+      "logo": "/logos/nba/96/mil.webp"
+     },
+     "away": {
+      "abbr": "NY",
+      "name": "New York Knicks",
+      "score": null,
+      "logo": "/logos/nba/96/ny.webp"
+     },
+     "venue": "Milwaukee Bucks Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910102,
+     "espn_id": "401910102",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-10-31T01:00:00.000Z",
+     "date_paris": "2026-10-31T02:00:00+01:00",
+     "day_paris": "2026-10-31",
+     "time_paris": "02:00",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "NO",
+      "name": "La Nouvelle-Orléans Pelicans",
+      "score": null,
+      "logo": "/logos/nba/96/no.webp"
+     },
+     "away": {
+      "abbr": "IND",
+      "name": "Indiana Pacers",
+      "score": null,
+      "logo": "/logos/nba/96/ind.webp"
+     },
+     "venue": "La Nouvelle-Orléans Pelicans Arena",
+     "broadcast": "NBA League Pass",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910103,
+     "espn_id": "401910103",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-10-31T02:30:00.000Z",
+     "date_paris": "2026-10-31T03:30:00+01:00",
+     "day_paris": "2026-10-31",
+     "time_paris": "03:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "MIN",
+      "name": "Minnesota Timberwolves",
+      "score": null,
+      "logo": "/logos/nba/96/min.webp"
+     },
+     "away": {
+      "abbr": "POR",
+      "name": "Portland Trail Blazers",
+      "score": null,
+      "logo": "/logos/nba/96/por.webp"
+     },
+     "venue": "Minnesota Timberwolves Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    }
+   ]
+  },
+  {
+   "key": "2026-11-01",
+   "games": [
+    {
+     "id": 401910104,
+     "espn_id": "401910104",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-10-31T23:30:00.000Z",
+     "date_paris": "2026-11-01T00:30:00+01:00",
+     "day_paris": "2026-11-01",
+     "time_paris": "00:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "OKC",
+      "name": "Oklahoma City Thunder",
+      "score": null,
+      "logo": "/logos/nba/96/okc.webp"
+     },
+     "away": {
+      "abbr": "POR",
+      "name": "Portland Trail Blazers",
+      "score": null,
+      "logo": "/logos/nba/96/por.webp"
+     },
+     "venue": "Oklahoma City Thunder Arena",
+     "broadcast": "NBA League Pass",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910105,
+     "espn_id": "401910105",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-01T00:00:00.000Z",
+     "date_paris": "2026-11-01T01:00:00+01:00",
+     "day_paris": "2026-11-01",
+     "time_paris": "01:00",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "DAL",
+      "name": "Dallas Mavericks",
+      "score": null,
+      "logo": "/logos/nba/96/dal.webp"
+     },
+     "away": {
+      "abbr": "IND",
+      "name": "Indiana Pacers",
+      "score": null,
+      "logo": "/logos/nba/96/ind.webp"
+     },
+     "venue": "Dallas Mavericks Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910106,
+     "espn_id": "401910106",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-01T00:30:00.000Z",
+     "date_paris": "2026-11-01T01:30:00+01:00",
+     "day_paris": "2026-11-01",
+     "time_paris": "01:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "GS",
+      "name": "Golden State Warriors",
+      "score": null,
+      "logo": "/logos/nba/96/gs.webp"
+     },
+     "away": {
+      "abbr": "PHI",
+      "name": "Philadelphie 76ers",
+      "score": null,
+      "logo": "/logos/nba/96/phi.webp"
+     },
+     "venue": "Golden State Warriors Arena",
+     "broadcast": "NBA League Pass",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910107,
+     "espn_id": "401910107",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-01T01:00:00.000Z",
+     "date_paris": "2026-11-01T02:00:00+01:00",
+     "day_paris": "2026-11-01",
+     "time_paris": "02:00",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "CLE",
+      "name": "Cleveland Cavaliers",
+      "score": null,
+      "logo": "/logos/nba/96/cle.webp"
+     },
+     "away": {
+      "abbr": "MIN",
+      "name": "Minnesota Timberwolves",
+      "score": null,
+      "logo": "/logos/nba/96/min.webp"
+     },
+     "venue": "Cleveland Cavaliers Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910108,
+     "espn_id": "401910108",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-01T02:30:00.000Z",
+     "date_paris": "2026-11-01T03:30:00+01:00",
+     "day_paris": "2026-11-01",
+     "time_paris": "03:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "MEM",
+      "name": "Memphis Grizzlies",
+      "score": null,
+      "logo": "/logos/nba/96/mem.webp"
+     },
+     "away": {
+      "abbr": "NO",
+      "name": "La Nouvelle-Orléans Pelicans",
+      "score": null,
+      "logo": "/logos/nba/96/no.webp"
+     },
+     "venue": "Memphis Grizzlies Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910109,
+     "espn_id": "401910109",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-01T03:00:00.000Z",
+     "date_paris": "2026-11-01T04:00:00+01:00",
+     "day_paris": "2026-11-01",
+     "time_paris": "04:00",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "TOR",
+      "name": "Toronto Raptors",
+      "score": null,
+      "logo": "/logos/nba/96/tor.webp"
+     },
+     "away": {
+      "abbr": "LAL",
+      "name": "Los Angeles Lakers",
+      "score": null,
+      "logo": "/logos/nba/96/lal.webp"
+     },
+     "venue": "Toronto Raptors Arena",
+     "broadcast": "NBA League Pass",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    }
+   ]
+  },
+  {
+   "key": "2026-11-02",
+   "games": [
+    {
+     "id": 401910110,
+     "espn_id": "401910110",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-01T23:30:00.000Z",
+     "date_paris": "2026-11-02T00:30:00+01:00",
+     "day_paris": "2026-11-02",
+     "time_paris": "00:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "POR",
+      "name": "Portland Trail Blazers",
+      "score": null,
+      "logo": "/logos/nba/96/por.webp"
+     },
+     "away": {
+      "abbr": "MIA",
+      "name": "Miami Heat",
+      "score": null,
+      "logo": "/logos/nba/96/mia.webp"
+     },
+     "venue": "Portland Trail Blazers Arena",
+     "broadcast": "NBA League Pass",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910111,
+     "espn_id": "401910111",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-02T00:00:00.000Z",
+     "date_paris": "2026-11-02T01:00:00+01:00",
+     "day_paris": "2026-11-02",
+     "time_paris": "01:00",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "IND",
+      "name": "Indiana Pacers",
+      "score": null,
+      "logo": "/logos/nba/96/ind.webp"
+     },
+     "away": {
+      "abbr": "ATL",
+      "name": "Atlanta Hawks",
+      "score": null,
+      "logo": "/logos/nba/96/atl.webp"
+     },
+     "venue": "Indiana Pacers Arena",
+     "broadcast": "NBA League Pass",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910112,
+     "espn_id": "401910112",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-02T00:30:00.000Z",
+     "date_paris": "2026-11-02T01:30:00+01:00",
+     "day_paris": "2026-11-02",
+     "time_paris": "01:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "OKC",
+      "name": "Oklahoma City Thunder",
+      "score": null,
+      "logo": "/logos/nba/96/okc.webp"
+     },
+     "away": {
+      "abbr": "CHI",
+      "name": "Chicago Bulls",
+      "score": null,
+      "logo": "/logos/nba/96/chi.webp"
+     },
+     "venue": "Oklahoma City Thunder Arena",
+     "broadcast": "NBA League Pass",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    }
+   ]
+  },
+  {
+   "key": "2026-11-04",
+   "games": [
+    {
+     "id": 401910113,
+     "espn_id": "401910113",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-03T23:30:00.000Z",
+     "date_paris": "2026-11-04T00:30:00+01:00",
+     "day_paris": "2026-11-04",
+     "time_paris": "00:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "CHA",
+      "name": "Charlotte Hornets",
+      "score": null,
+      "logo": "/logos/nba/96/cha.webp"
+     },
+     "away": {
+      "abbr": "DET",
+      "name": "Detroit Pistons",
+      "score": null,
+      "logo": "/logos/nba/96/det.webp"
+     },
+     "venue": "Charlotte Hornets Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910114,
+     "espn_id": "401910114",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-04T00:00:00.000Z",
+     "date_paris": "2026-11-04T01:00:00+01:00",
+     "day_paris": "2026-11-04",
+     "time_paris": "01:00",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "MIN",
+      "name": "Minnesota Timberwolves",
+      "score": null,
+      "logo": "/logos/nba/96/min.webp"
+     },
+     "away": {
+      "abbr": "ORL",
+      "name": "Orlando Magic",
+      "score": null,
+      "logo": "/logos/nba/96/orl.webp"
+     },
+     "venue": "Minnesota Timberwolves Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910115,
+     "espn_id": "401910115",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-04T00:30:00.000Z",
+     "date_paris": "2026-11-04T01:30:00+01:00",
+     "day_paris": "2026-11-04",
+     "time_paris": "01:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "ATL",
+      "name": "Atlanta Hawks",
+      "score": null,
+      "logo": "/logos/nba/96/atl.webp"
+     },
+     "away": {
+      "abbr": "GS",
+      "name": "Golden State Warriors",
+      "score": null,
+      "logo": "/logos/nba/96/gs.webp"
+     },
+     "venue": "Atlanta Hawks Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910116,
+     "espn_id": "401910116",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-04T01:00:00.000Z",
+     "date_paris": "2026-11-04T02:00:00+01:00",
+     "day_paris": "2026-11-04",
+     "time_paris": "02:00",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "SAC",
+      "name": "Sacramento Kings",
+      "score": null,
+      "logo": "/logos/nba/96/sac.webp"
+     },
+     "away": {
+      "abbr": "MIA",
+      "name": "Miami Heat",
+      "score": null,
+      "logo": "/logos/nba/96/mia.webp"
+     },
+     "venue": "Sacramento Kings Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    },
+    {
+     "id": 401910117,
+     "espn_id": "401910117",
+     "league": "nba",
+     "season": 2026,
+     "season_type": "regular",
+     "date_utc": "2026-11-04T02:30:00.000Z",
+     "date_paris": "2026-11-04T03:30:00+01:00",
+     "day_paris": "2026-11-04",
+     "time_paris": "03:30",
+     "timezone": "Europe/Paris",
+     "status": "scheduled",
+     "status_detail": "",
+     "period": 0,
+     "clock_display": "",
+     "home": {
+      "abbr": "MEM",
+      "name": "Memphis Grizzlies",
+      "score": null,
+      "logo": "/logos/nba/96/mem.webp"
+     },
+     "away": {
+      "abbr": "DAL",
+      "name": "Dallas Mavericks",
+      "score": null,
+      "logo": "/logos/nba/96/dal.webp"
+     },
+     "venue": "Memphis Grizzlies Arena",
+     "broadcast": "",
+     "stats_available": false,
+     "video": {
+      "available": false,
+      "ok_id": null,
+      "duration": null,
+      "kind": null,
+      "src": null,
+      "master": null,
+      "checked_at": null
+     },
+     "hasStats": false,
+     "hasReplay": false,
+     "hasVf": false,
+     "vf": {
+      "state": "none"
+     }
+    }
+   ]
+  }
+ ],
+ "standings": [
+  {
+   "conference": "Conférence Est",
+   "rows": [
+    {
+     "conference": "Conférence Est",
+     "abbr": "DET",
+     "name": "Detroit Pistons",
+     "wins": 5,
+     "losses": 1,
+     "pct": ".833",
+     "gb": "-",
+     "streak": "W2",
+     "home": "2-0",
+     "road": "3-1",
+     "last10": "5-1",
+     "seed": 1,
+     "diff": "+8.0"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "PHI",
+     "name": "Philadelphia 76ers",
+     "wins": 5,
+     "losses": 1,
+     "pct": ".833",
+     "gb": "-",
+     "streak": "W2",
+     "home": "3-1",
+     "road": "2-0",
+     "last10": "5-1",
+     "seed": 2,
+     "diff": "+3.7"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "BOS",
+     "name": "Boston Celtics",
+     "wins": 4,
+     "losses": 1,
+     "pct": ".800",
+     "gb": "0.5",
+     "streak": "W4",
+     "home": "4-0",
+     "road": "0-1",
+     "last10": "4-1",
+     "seed": 3,
+     "diff": "+9.2"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "TOR",
+     "name": "Toronto Raptors",
+     "wins": 3,
+     "losses": 2,
+     "pct": ".600",
+     "gb": "1.5",
+     "streak": "L1",
+     "home": "2-1",
+     "road": "1-1",
+     "last10": "3-2",
+     "seed": 0,
+     "diff": "+10.6"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "CLE",
+     "name": "Cleveland Cavaliers",
+     "wins": 3,
+     "losses": 2,
+     "pct": ".600",
+     "gb": "1.5",
+     "streak": "L1",
+     "home": "3-0",
+     "road": "0-2",
+     "last10": "3-2",
+     "seed": 5,
+     "diff": "+1.0"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "ATL",
+     "name": "Atlanta Hawks",
+     "wins": 3,
+     "losses": 3,
+     "pct": ".500",
+     "gb": "2",
+     "streak": "W1",
+     "home": "1-2",
+     "road": "2-1",
+     "last10": "3-3",
+     "seed": 6,
+     "diff": "+4.7"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "WSH",
+     "name": "Washington Wizards",
+     "wins": 3,
+     "losses": 3,
+     "pct": ".500",
+     "gb": "2",
+     "streak": "W1",
+     "home": "2-1",
+     "road": "1-2",
+     "last10": "3-3",
+     "seed": 7,
+     "diff": "+0.8"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "CHA",
+     "name": "Charlotte Hornets",
+     "wins": 3,
+     "losses": 3,
+     "pct": ".500",
+     "gb": "2",
+     "streak": "L2",
+     "home": "2-1",
+     "road": "1-2",
+     "last10": "3-3",
+     "seed": 8,
+     "diff": "-8.7"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "ORL",
+     "name": "Orlando Magic",
+     "wins": 2,
+     "losses": 3,
+     "pct": ".400",
+     "gb": "2.5",
+     "streak": "W1",
+     "home": "0-2",
+     "road": "2-1",
+     "last10": "2-3",
+     "seed": 9,
+     "diff": "-8.6"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "MIA",
+     "name": "Miami Heat",
+     "wins": 2,
+     "losses": 4,
+     "pct": ".333",
+     "gb": "3",
+     "streak": "W2",
+     "home": "1-3",
+     "road": "1-1",
+     "last10": "2-4",
+     "seed": 10,
+     "diff": "-3.2"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "NY",
+     "name": "New York Knicks",
+     "wins": 2,
+     "losses": 4,
+     "pct": ".333",
+     "gb": "3",
+     "streak": "L1",
+     "home": "1-2",
+     "road": "1-2",
+     "last10": "2-4",
+     "seed": 11,
+     "diff": "-0.7"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "IND",
+     "name": "Indiana Pacers",
+     "wins": 2,
+     "losses": 4,
+     "pct": ".333",
+     "gb": "3",
+     "streak": "L3",
+     "home": "0-2",
+     "road": "2-2",
+     "last10": "2-4",
+     "seed": 12,
+     "diff": "-3.1"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "MIL",
+     "name": "Milwaukee Bucks",
+     "wins": 1,
+     "losses": 4,
+     "pct": ".200",
+     "gb": "3.5",
+     "streak": "L1",
+     "home": "1-2",
+     "road": "0-2",
+     "last10": "1-4",
+     "seed": 13,
+     "diff": "-10.8"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "CHI",
+     "name": "Chicago Bulls",
+     "wins": 1,
+     "losses": 5,
+     "pct": ".167",
+     "gb": "4",
+     "streak": "L4",
+     "home": "0-2",
+     "road": "1-3",
+     "last10": "1-5",
+     "seed": 14,
+     "diff": "-15.8"
+    },
+    {
+     "conference": "Conférence Est",
+     "abbr": "BKN",
+     "name": "Brooklyn Nets",
+     "wins": 0,
+     "losses": 5,
+     "pct": ".000",
+     "gb": "4.5",
+     "streak": "L5",
+     "home": "0-3",
+     "road": "0-2",
+     "last10": "0-5",
+     "seed": 15,
+     "diff": "-11.0"
+    }
+   ]
+  },
+  {
+   "conference": "Conférence Ouest",
+   "rows": [
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "MEM",
+     "name": "Memphis Grizzlies",
+     "wins": 5,
+     "losses": 0,
+     "pct": "1.000",
+     "gb": "-",
+     "streak": "W5",
+     "home": "1-0",
+     "road": "4-0",
+     "last10": "5-0",
+     "seed": 1,
+     "diff": "+12.0"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "HOU",
+     "name": "Houston Rockets",
+     "wins": 5,
+     "losses": 1,
+     "pct": ".833",
+     "gb": "0.5",
+     "streak": "L1",
+     "home": "2-0",
+     "road": "3-1",
+     "last10": "5-1",
+     "seed": 2,
+     "diff": "+11.0"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "OKC",
+     "name": "Oklahoma City Thunder",
+     "wins": 4,
+     "losses": 1,
+     "pct": ".800",
+     "gb": "1",
+     "streak": "L1",
+     "home": "3-0",
+     "road": "1-1",
+     "last10": "4-1",
+     "seed": 3,
+     "diff": "+3.6"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "POR",
+     "name": "Portland Trail Blazers",
+     "wins": 3,
+     "losses": 1,
+     "pct": ".750",
+     "gb": "1.5",
+     "streak": "L1",
+     "home": "1-1",
+     "road": "2-0",
+     "last10": "3-1",
+     "seed": 4,
+     "diff": "+8.8"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "LAL",
+     "name": "Los Angeles Lakers",
+     "wins": 4,
+     "losses": 2,
+     "pct": ".667",
+     "gb": "1.5",
+     "streak": "L1",
+     "home": "2-1",
+     "road": "2-1",
+     "last10": "4-2",
+     "seed": 5,
+     "diff": "+5.2"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "DAL",
+     "name": "Dallas Mavericks",
+     "wins": 4,
+     "losses": 2,
+     "pct": ".667",
+     "gb": "1.5",
+     "streak": "W3",
+     "home": "2-1",
+     "road": "2-1",
+     "last10": "4-2",
+     "diff": "+2.5"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "MIN",
+     "name": "Minnesota Timberwolves",
+     "wins": 4,
+     "losses": 2,
+     "pct": ".667",
+     "gb": "1.5",
+     "streak": "W1",
+     "home": "2-1",
+     "road": "2-1",
+     "last10": "4-2",
+     "seed": 7,
+     "diff": "+14.8"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "SA",
+     "name": "San Antonio Spurs",
+     "wins": 3,
+     "losses": 2,
+     "pct": ".600",
+     "gb": "2",
+     "streak": "W3",
+     "home": "1-2",
+     "road": "2-0",
+     "last10": "3-2",
+     "seed": 8,
+     "diff": "+6.6"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "DEN",
+     "name": "Denver Nuggets",
+     "wins": 3,
+     "losses": 2,
+     "pct": ".600",
+     "gb": "2",
+     "streak": "W2",
+     "home": "1-1",
+     "road": "2-1",
+     "last10": "3-2",
+     "seed": 9,
+     "diff": "-1.2"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "GS",
+     "name": "Golden State Warriors",
+     "wins": 3,
+     "losses": 3,
+     "pct": ".500",
+     "gb": "2.5",
+     "streak": "W3",
+     "home": "1-1",
+     "road": "2-2",
+     "last10": "3-3",
+     "seed": 10,
+     "diff": "+1.4"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "PHX",
+     "name": "Phoenix Suns",
+     "wins": 1,
+     "losses": 3,
+     "pct": ".250",
+     "gb": "3.5",
+     "streak": "L2",
+     "home": "1-1",
+     "road": "0-2",
+     "last10": "1-3",
+     "seed": 11,
+     "diff": "-12.5"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "UTAH",
+     "name": "Utah Jazz",
+     "wins": 1,
+     "losses": 4,
+     "pct": ".200",
+     "gb": "4",
+     "streak": "L3",
+     "home": "1-3",
+     "road": "0-1",
+     "last10": "1-4",
+     "seed": 12,
+     "diff": "-7.8"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "NO",
+     "name": "New Orleans Pelicans",
+     "wins": 1,
+     "losses": 4,
+     "pct": ".200",
+     "gb": "4",
+     "streak": "W1",
+     "home": "1-2",
+     "road": "0-2",
+     "last10": "1-4",
+     "seed": 13,
+     "diff": "-2.2"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "LAC",
+     "name": "LA Clippers",
+     "wins": 1,
+     "losses": 4,
+     "pct": ".200",
+     "gb": "4",
+     "streak": "L4",
+     "home": "1-1",
+     "road": "0-3",
+     "last10": "1-4",
+     "seed": 14,
+     "diff": "-6.4"
+    },
+    {
+     "conference": "Conférence Ouest",
+     "abbr": "SAC",
+     "name": "Sacramento Kings",
+     "wins": 0,
+     "losses": 5,
+     "pct": ".000",
+     "gb": "5",
+     "streak": "L5",
+     "home": "0-2",
+     "road": "0-3",
+     "last10": "0-5",
+     "seed": 15,
+     "diff": "-16.6"
+    }
+   ]
+  }
+ ],
+ "auto_translate": true,
+ "activity": {
+  "tasks": [
+   {
+    "kind": "traduction",
+    "match": {
+     "id": 401910093,
+     "away": "UTAH",
+     "home": "ATL",
+     "awayName": "Utah Jazz",
+     "homeName": "Atlanta Hawks"
+    },
+    "label": "Transcription des commentateurs",
+    "pct": 40,
+    "paused": false,
+    "watched": false
+   }
+  ],
+  "queued": [
+   {
+    "kind": "traduction",
+    "match": {
+     "id": 401910090,
+     "away": "ATL",
+     "home": "LAL",
+     "awayName": "Atlanta Hawks",
+     "homeName": "Los Angeles Lakers"
+    }
+   }
+  ],
+  "watching": false
+ },
+ "vf_count": {
+  "ready": 2,
+  "running": 1,
+  "partial": 1,
+  "todo": 5
+ },
+ "idle_text": "Aucun traitement en cours.",
+ "night_window_label": "en continu"
+}

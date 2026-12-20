@@ -1,0 +1,62 @@
+package app.basketland.ui.day
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Button
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import app.basketland.ui.common.CenterMessage
+import app.basketland.ui.common.LoadState
+import app.basketland.ui.common.MatchCard
+import app.basketland.ui.common.frenchDay
+
+@Composable
+fun DayScreen(vm: DayViewModel, absolute: (String) -> String, onOpen: (Int) -> Unit) {
+    val state by vm.state.collectAsState()
+    LoadState(state, onRetry = vm::reload) { page ->
+        val day = page.day
+        val firstCard = remember { FocusRequester() }
+        val nav = remember { FocusRequester() }
+        Column(Modifier.fillMaxSize().padding(start = 32.dp, top = 24.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Button(onClick = vm::previous, enabled = day?.prev != null, modifier = Modifier.focusRequester(nav)) { Text("‹ Veille") }
+                Text(frenchDay(page.selected ?: ""), style = MaterialTheme.typography.headlineMedium)
+                Button(onClick = vm::next, enabled = day?.next != null) { Text("Lendemain ›") }
+            }
+            val games = day?.games.orEmpty()
+            if (games.isEmpty()) {
+                CenterMessage("Aucun match ce jour-là")
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(300.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(4.dp),
+                ) {
+                    items(games, key = { it.id }) { m ->
+                        val mod = if (m === games.first()) Modifier.focusRequester(firstCard) else Modifier
+                        MatchCard(m, absolute, mod) { onOpen(m.id) }
+                    }
+                }
+            }
+            LaunchedEffect(page) { runCatching { if (games.isEmpty()) nav.requestFocus() else firstCard.requestFocus() } }
+        }
+    }
+}

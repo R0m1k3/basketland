@@ -36,11 +36,5 @@
             </intent-filter>
         </activity>
 
-        <!-- Lecteur natif (TV) : ouvert par le site via le pont, revient à la fiche du match. -->
-        <activity
-            android:name=".PlayerActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
-            android:exported="false"
-            android:theme="@style/Theme.BasketLand.Player" />
     </application>
 </manifest>

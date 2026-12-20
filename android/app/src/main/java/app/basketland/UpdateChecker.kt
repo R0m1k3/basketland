@@ -24,7 +24,7 @@ object UpdateChecker {
     private const val KEY_LAST = "last_check"
     private const val DAY_MS = 24 * 3600 * 1000L
 
-    fun checkLater(activity: MainActivity) {
+    fun checkLater(activity: android.app.Activity) {
         if (BuildConfig.VERSION_NAME.endsWith("-dev")) return
         val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -78,7 +78,7 @@ object UpdateChecker {
         return 0
     }
 
-    private fun offer(activity: MainActivity, r: Release) {
+    private fun offer(activity: android.app.Activity, r: Release) {
         AlertDialog.Builder(activity)
             .setTitle(R.string.update_title)
             .setMessage(activity.getString(R.string.update_body, r.version, BuildConfig.VERSION_NAME))
@@ -87,7 +87,7 @@ object UpdateChecker {
             .show()
     }
 
-    private fun download(activity: MainActivity, r: Release) {
+    private fun download(activity: android.app.Activity, r: Release) {
         if (!TrustedUrls.isApk(r.apkUrl, BuildConfig.RELEASES_API)) return
         // Android 8+ : l'appli doit être autorisée à installer des applications.
         if (!activity.packageManager.canRequestPackageInstalls()) {

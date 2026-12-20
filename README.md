@@ -466,19 +466,20 @@ Traefik…).
   en commentaire, les capacités à garder avec `cap_drop: [ALL]` (à essayer
   sur le NAS avant de les activer).
 
-## Application Android (téléphone, Android TV, Google TV, Fire TV)
+## Application Fire TV
 
-Le dossier `android/` contient une petite application Kotlin (`app.basketland`) qui
-ouvre `https://land.vonrodbox.eu` en plein écran. Tout le contenu vient du site :
-une évolution du site arrive dans l'appli sans nouvel APK. L'appli ajoute le plein
-écran vidéo, les touches de la télécommande (lecture/pause, avance et retour rapides,
-Menu, Retour), les contrôles de lecture dans la notification et sur l'écran
-verrouillé du téléphone, les commandes vocales du Fire TV (« Alexa, pause ») et
-garde l'écran allumé pendant la lecture. Un seul APK sert partout.
+Le dossier `android/` contient l'application Fire TV (`app.basketland`), entièrement
+native (Kotlin, Jetpack Compose for TV, Media3) : plus de page web à l'intérieur.
+Elle n'appelle que l'API JSON du conteneur (`https://land.vonrodbox.eu/api/…`) avec
+sa propre session (cookie `bl_session`, gardé 30 jours). Écrans : connexion par
+code, accueil (replays en rangées), calendrier jour par jour, fiche match (VO, VF
+sous-titrée, VF doublée quand elle est prête, reprise), lecteur intégré,
+classement NBA, Euroleague. L'administration (réglages, lancer une traduction ou un
+doublage) reste sur le site. Les scores sont toujours affichés. Conception :
+`docs/superpowers/specs/2026-12-19-firetv-native-design.md`.
 
 - **Télécharger** : Paramètres › Mes appareils › « télécharger l'APK », ou
   `https://git.vonrodbox.eu/api/packages/michael/generic/basketland-apk/latest/basketland.apk`.
-- **Téléphone** : ouvrir le lien, autoriser l'installation depuis le navigateur.
 - **Fire TV Cube / Fire TV** : installer l'application *Downloader* (Amazon
   Appstore), puis Paramètres › Ma Fire TV › Options pour les développeurs ›
   Installer des applications inconnues › Downloader : activé. Dans Downloader,
@@ -498,9 +499,10 @@ la TV se connecte toute seule. Le code vaut 10 minutes et ne sert qu'une fois ;
 ouvertes (navigateurs, TV) et permet de les déconnecter.
 
 **À la télécommande** : la croix déplace le focus (cadre orange), OK valide.
-Dans le lecteur : la lecture part en plein écran ; OK = lecture/pause, ←/→ =
-10 s (appui long : 30 s puis 60 s), ↑ = barre de contrôle, Menu = réglages
-(qualité, VF), Retour = fermer le menu, puis la barre, puis le plein écran.
+Le menu de gauche mène à Accueil, Calendrier, Classement, Euroleague, Déconnexion.
+Dans le lecteur : OK = lecture/pause, ←/→ = 10 s (appui long : 30 s puis 60 s),
+↑/↓ = barre de contrôle, Menu (☰) = qualité (replays MP4), Retour = masquer la
+barre, puis revenir à la fiche (la position est gardée pour « Reprendre »).
 
 **Publier une version** (CI `.github/workflows/android.yml`) : pousser un tag
 `android-vX.Y.Z` ; la CI construit l'APK signé et crée la Release. La clé de
