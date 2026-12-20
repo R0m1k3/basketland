@@ -133,6 +133,7 @@ pub struct VoiceSession {
     worker: JsonWorker,
     closed: Arc<AtomicBool>,
     pub sample_rate: u32,
+    pub(crate) batch_size: usize,
 }
 
 impl VoiceSession {
@@ -203,6 +204,7 @@ impl VoiceSession {
             worker,
             closed: Arc::new(AtomicBool::new(false)),
             sample_rate: 24_000,
+            batch_size: 0,
         };
         let loaded = tokio::select! {
             r = tokio::time::timeout(load_timeout(), ready) => r,
@@ -224,6 +226,9 @@ impl VoiceSession {
             Ok(msg) => {
                 if let Some(sr) = msg.get("sample_rate").and_then(Value::as_u64) {
                     s.sample_rate = sr as u32;
+                }
+                if let Some(size) = msg.get("batch_size").and_then(Value::as_u64) {
+                    s.batch_size = size.min(8) as usize;
                 }
                 let device = msg.get("device").map(js_string).unwrap_or_default();
                 println!(
@@ -341,6 +346,23 @@ impl VoiceSession {
             .and_then(Value::as_u64)
             .map_or(self.sample_rate, |s| s as u32);
         Ok((d, sr))
+    }
+
+    /// Le worker écrit un WAV par ligne, dans l'ordre des répliques.
+    pub(crate) async fn synth_batch(
+        &self,
+        lines: &[Value],
+        signal: Option<&AbortSignal>,
+    ) -> Result<Vec<f64>, VoiceError> {
+        let msg = self
+            .call(json!({ "op": "synth_batch", "lines": lines }), signal)
+            .await?;
+        let durations: Vec<f64> = serde_json::from_value(msg["durations"].clone())
+            .map_err(|e| VoiceError::Failed(e.to_string()))?;
+        if durations.len() != lines.len() || durations.iter().any(|d| !d.is_finite() || *d <= 0.0) {
+            return Err(VoiceError::Failed("durées de synthèse invalides".into()));
+        }
+        Ok(durations)
     }
 
     /// Oublie une voix.

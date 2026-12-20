@@ -106,6 +106,31 @@ pub fn pick_reference(
     best.map(|(_, c)| c)
 }
 
+/// Conserver le relâchement du dernier mot dans l'audio réel. Ne pas
+/// inclure le mot suivant ni entamer la marge d'un autre commentateur.
+pub(super) fn reference_end(
+    clip: &RefClip,
+    words: &[RefWord],
+    target: u32,
+    turns: &[(f64, f64, Option<u32>)],
+) -> f64 {
+    let mut end = (clip.end + 0.56).min(clip.start + REF_MAX_SEC);
+    for w in words.iter().filter(|w| w.end > clip.end) {
+        let margin = if w.speaker == Some(target) {
+            0.08
+        } else {
+            MARGIN
+        };
+        end = end.min(w.start - margin);
+    }
+    for &(start, stop, who) in turns {
+        if who != Some(target) && stop > clip.end {
+            end = end.min(start - MARGIN);
+        }
+    }
+    end.max(clip.end)
+}
+
 /// Personne d'autre ne parle à moins de [`MARGIN`] de l'extrait `[i, j]`.
 fn clean_around(
     words: &[RefWord],
@@ -216,6 +241,17 @@ mod tests {
                 w(if k == 0 { "Curry" } else { "drives" }, a, a + 0.5, Some(s))
             })
             .collect()
+    }
+
+    #[test]
+    fn fin_de_reference_sans_mot_ni_voix_en_plus() {
+        let mut words = phrase(0.0, 10, 0);
+        let c = pick_reference(&words, 0, &[]).unwrap();
+        let end = |words: &[RefWord], turns: &[_]| reference_end(&c, words, 0, turns);
+        assert_eq!(end(&words, &[]), c.end + 0.56);
+        assert!(end(&words, &[(c.end + 0.45, 9.0, None)]) <= c.end + 0.151);
+        words.push(w("ball", c.end + 0.20, c.end + 0.7, Some(0)));
+        assert!(end(&words, &[]) <= c.end + 0.121);
     }
 
     #[test]

@@ -7,8 +7,7 @@
 use super::refs::{estimate_f0, gender_from_f0, pick_reference, RefWord};
 use super::stats::{dub_stats_key, DubStats};
 use super::text::{
-    cues_signature, emphasize, fit_cue, group_cues, next_dub_chunk, place_clips, speech_ranges,
-    SLOT_TAIL_SEC,
+    cues_signature, fit_cue, group_cues, next_dub_chunk, place_clips, speech_ranges, SLOT_TAIL_SEC,
 };
 use super::{
     clock, dub_dir, erase_files, short, AssembleClip, Dub, DubControl, DubDeps, DubFailureKind,
@@ -347,7 +346,10 @@ impl Work<'_> {
         // Nouvelle voix : référence propre ou voix standard.
         let clip = {
             let (words, turns) = self.load_words().clone();
-            pick_reference(&words, sp, &turns).map(|c| (c, words))
+            pick_reference(&words, sp, &turns).map(|mut c| {
+                c.end = super::refs::reference_end(&c, &words, sp, &turns);
+                (c, words)
+            })
         };
         let mut gender = "male";
         if let Some((clip, words)) = clip {
@@ -591,6 +593,12 @@ impl Work<'_> {
             let speakers = self.cue_speakers(cues);
             let groups = group_cues(cues, &speakers);
             to_say = groups.len();
+            let following: HashMap<_, _> = all_cues
+                .windows(2)
+                .map(|pair| (pair[0].seq, pair[1].start_ts))
+                .collect();
+            let mut pending = std::collections::VecDeque::new();
+            let mut batching = true;
             for (said, g) in groups.iter().enumerate() {
                 let first = &cues[g.idx[0]];
                 let last_cue = &cues[g.idx[g.idx.len() - 1]];
@@ -604,13 +612,49 @@ impl Work<'_> {
                 }
                 let session = self.open_session().await?;
                 let out = self.tmp.join(format!("cue-{}.wav", first.seq));
-                files.push(out.clone());
-                let text = emphasize(&g.text, g.emphasis);
+                let next_start = following.get(&last_cue.seq).copied();
+                let slot = fit_cue(0.0, g.start, g.end, next_start).slot;
+                let text = super::text::spoken(g, slot);
                 let key = voice_key(id, sp);
                 let t0 = Instant::now();
-                let mut r = session
-                    .synth(&key, &text, &s(&out), Some(&self.signal))
-                    .await;
+                if pending.is_empty() && batching && session.batch_size > 0 {
+                    let mut lines = Vec::new();
+                    for part in groups.iter().skip(said).take(session.batch_size) {
+                        let who = u32::try_from(part.speaker.unwrap_or(0)).unwrap_or(0);
+                        if !self.ready.contains(&who) {
+                            break;
+                        }
+                        let seq = cues[part.idx[0]].seq;
+                        let last = &cues[part.idx[part.idx.len() - 1]];
+                        let next = following.get(&last.seq).copied();
+                        let room = fit_cue(0.0, part.start, part.end, next).slot;
+                        let path = self.tmp.join(format!("cue-{seq}.wav"));
+                        lines.push(json!({
+                            "key": voice_key(id, who), "out": s(&path),
+                            "text": super::text::spoken(part, room), "slot": room,
+                        }));
+                        files.push(path);
+                    }
+                    match session.synth_batch(&lines, Some(&self.signal)).await {
+                        Ok(durations) => pending.extend(durations),
+                        Err(e) => {
+                            check_aborted(&self.signal)?;
+                            batching = false;
+                            self.dub.log_error(&format!(
+                                "[doublage] match {id} : retour au mode individuel ({})",
+                                short(&e.message())
+                            ));
+                        }
+                    }
+                }
+                let mut r = if let Some(duration) = pending.pop_front() {
+                    Ok((duration, session.sample_rate))
+                } else {
+                    files.push(out.clone());
+                    session
+                        .synth(&key, &text, &s(&out), Some(&self.signal))
+                        .await
+                };
                 if matches!(r, Err(VoiceError::UnknownVoice)) {
                     // Moteur redémarré ou cache vidé : la voix est rechargée, une fois.
                     self.ready.remove(&sp);
@@ -644,8 +688,6 @@ impl Work<'_> {
                     }
                 };
                 self.stats.voice_sec += duration;
-                let k = all_cues.iter().position(|x| x.seq == last_cue.seq);
-                let next_start = k.and_then(|k| all_cues.get(k + 1)).map(|c| c.start_ts);
                 let fit = fit_cue(duration, g.start, g.end, next_start);
                 if fit.tempo > 1.0 {
                     self.stats.accelerated += 1;

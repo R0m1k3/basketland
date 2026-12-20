@@ -874,6 +874,8 @@ fn count(o: &TranslateContext, pick: impl Fn(&TranslateStats) -> &AtomicU64) {
 /// Contexte d'une traduction.
 #[derive(Clone, Default)]
 pub struct TranslateContext {
+    /// Phrases du moteur MT, partagées uniquement pendant ce match.
+    pub mt_cache: Option<Arc<MtCache>>,
     /// Mesures du travail en cours (facultatif).
     pub stats: Option<Arc<TranslateStats>>,
     /// « Retraduire ce passage » : traduction actuelle de la ligne, jugée
@@ -2519,6 +2521,39 @@ pub fn split_proportional(fr: &str, weights: &[f64]) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Deux lots simultanés peuvent rencontrer la même phrase. Un seul
+/// interroge le modèle. Une erreur ou une annulation laisse la cellule vide.
+#[derive(Default)]
+pub struct MtCache(Mutex<std::collections::HashMap<String, MtEntry>>);
+
+type MtEntry = Arc<tokio::sync::OnceCell<String>>;
+
+async fn translate_cached(
+    en: &str,
+    cfg: &CommentaryConfig,
+    o: &TranslateContext,
+) -> Result<Option<String>, ServiceError> {
+    let Some(cache) = o.mt_cache.as_ref().filter(|_| o.previous.is_none()) else {
+        return mt_translate_one(en, cfg, o).await;
+    };
+    let cell = {
+        let mut entries = cache.0.lock().unwrap_or_else(|e| e.into_inner());
+        entries.entry(en.to_owned()).or_default().clone()
+    };
+    let result = cell
+        .get_or_try_init(|| async {
+            match mt_translate_one(en, cfg, o).await {
+                Ok(Some(fr)) if names_kept(en, &fr, o.roster.as_ref()) => Ok(fr),
+                other => Err(other),
+            }
+        })
+        .await;
+    match result {
+        Ok(fr) => Ok(Some(fr.clone())),
+        Err(other) => other,
+    }
+}
+
 /// Une phrase par le modèle de traduction pur : deux essais. Une traduction
 /// valide qui perd un joueur de l'effectif (nom traduit ou oublié) est
 /// redemandée ; à défaut de mieux, elle est gardée. `previous` (« Retraduire
@@ -2569,7 +2604,7 @@ pub async fn translate_batch_mt(
                 .map(|l| js::trim(&l.en).to_string())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let fr = mt_translate_one(&en, cfg, o).await?;
+            let fr = translate_cached(&en, cfg, o).await?;
             let weights: Vec<f64> = g.iter().map(|l| js::utf16_len(&l.en) as f64).collect();
             let parts = fr.as_deref().and_then(|f| split_proportional(f, &weights));
             if let Some(parts) = parts {
@@ -2579,8 +2614,12 @@ pub async fn translate_batch_mt(
                 }
                 continue;
             }
+            // Une ligne seule a déjà épuisé ses essais dans mt_translate_one.
+            if g.len() == 1 {
+                continue;
+            }
             for l in g {
-                if let Some(one) = mt_translate_one(&l.en, cfg, o).await? {
+                if let Some(one) = translate_cached(&l.en, cfg, o).await? {
                     done.lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(l.i, one);

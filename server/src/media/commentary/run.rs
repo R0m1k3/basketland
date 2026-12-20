@@ -398,10 +398,10 @@ pub(crate) fn short(e: &str) -> String {
 }
 
 /// Fin d'une traduction lancée en tâche (une panique devient une erreur).
-async fn join_translation(
-    h: tokio::task::JoinHandle<Result<(), CommentaryError>>,
+fn join_translation(
+    result: Result<Result<(), CommentaryError>, tokio::task::JoinError>,
 ) -> Result<(), CommentaryError> {
-    match h.await {
+    match result {
         Ok(r) => r,
         Err(e) => Err(CommentaryError::Other(format!(
             "traduction interrompue : {e}"
@@ -796,31 +796,42 @@ impl RunCtx {
             }
         }
         let audio = chunk_audio(&self.dir, plan);
-        if let Some(pending) = prefetched.remove(&plan.index) {
-            let _ = pending.await; // un échec est retenté ci-dessous
-        }
-        if !audio.exists() {
-            (self.report)(
-                CommentaryPhase::Extraction,
-                self.done_len(),
-                self.total as f64,
-            );
-            self.clone().extract(*plan, audio.clone()).await?;
-        }
-        self.check_aborted()?;
-        let asr = locked(&self.asr).clone();
-        let asr = match asr {
-            Some(a) => a,
-            None => {
-                (self.report)(CommentaryPhase::Preparation, 0.0, 0.0);
-                let a = match &self.deps.open_transcriber {
-                    Some(open) => open(self.cfg.clone(), self.signal.clone()).await?,
-                    None => remote_transcriber(self.cfg.clone(), self.deps.transcribe.clone()),
-                };
-                *locked(&self.asr) = Some(a.clone());
-                a
+        // Sur un premier tronçon, le chargement du modèle peut masquer
+        // l'attente du flux. Aucun des deux ne démarre sur un cache valide.
+        let prepare_audio = async {
+            if let Some(pending) = prefetched.remove(&plan.index) {
+                let _ = pending.await; // un échec est retenté ci-dessous
             }
+            if !audio.exists() {
+                (self.report)(
+                    CommentaryPhase::Extraction,
+                    self.done_len(),
+                    self.total as f64,
+                );
+                self.clone().extract(*plan, audio.clone()).await?;
+            }
+            self.check_aborted()?;
+            Ok::<(), RunFail>(())
         };
+        let prepare_asr = async {
+            let asr = locked(&self.asr).clone();
+            let asr = match asr {
+                Some(a) => a,
+                None => {
+                    (self.report)(CommentaryPhase::Preparation, 0.0, 0.0);
+                    let a = match &self.deps.open_transcriber {
+                        Some(open) => open(self.cfg.clone(), self.signal.clone()).await?,
+                        None => remote_transcriber(self.cfg.clone(), self.deps.transcribe.clone()),
+                    };
+                    *locked(&self.asr) = Some(a.clone());
+                    a
+                }
+            };
+            Ok::<_, RunFail>(asr)
+        };
+        let (audio_ready, asr) = tokio::join!(prepare_audio, prepare_asr);
+        audio_ready?;
+        let asr = asr?;
         (self.report)(
             CommentaryPhase::Transcription,
             self.done_len(),
@@ -828,13 +839,20 @@ impl RunCtx {
         );
         let audio_s = path_str(&audio);
         let t0 = std::time::Instant::now();
-        let mut transcript = (asr.transcribe)(
+        let recognize = (asr.transcribe)(
             audio_s.clone(),
             self.prompt.clone(),
             self.signal.clone(),
             self.hotwords.clone(),
-        )
-        .await?;
+        );
+        let energy = async {
+            match &self.deps.envelope {
+                Some(f) => f(audio_s, self.signal.clone()).await,
+                None => None,
+            }
+        };
+        let (transcript, env) = tokio::join!(recognize, energy);
+        let mut transcript = transcript?;
         println!(
             "[commentaires] match {} tronçon {}/{} : transcrit en {:.1} s",
             self.match_id,
@@ -842,11 +860,6 @@ impl RunCtx {
             self.total,
             t0.elapsed().as_secs_f64()
         );
-        // Intensité de la voix mot par mot, tant que l'audio est là.
-        let env = match &self.deps.envelope {
-            Some(f) => f(audio_s, self.signal.clone()).await,
-            None => None,
-        };
         self.check_aborted()?;
         if let Some(env) = env {
             transcript = with_energy(&transcript, &env);
@@ -963,7 +976,8 @@ impl RunCtx {
                     continue;
                 }
                 let mut context: Vec<String> = before.clone();
-                context.extend(cues[..k].iter().map(|c| c.text.clone()));
+                let from = k.saturating_sub(CONTEXT_LINES);
+                context.extend(cues[from..k].iter().map(|c| c.text.clone()));
                 let context = context[context.len().saturating_sub(CONTEXT_LINES)..].to_vec();
                 let lines = todo
                     .iter()
@@ -1262,6 +1276,7 @@ impl Commentary {
         let roster = roster_index(&roster_list);
         let lot_slots = Arc::new(tokio::sync::Semaphore::new(lot_slots(&cfg)));
         let leftover_ctx = TranslateContext {
+            mt_cache: Some(Arc::default()),
             slots: Some(lot_slots.clone()),
             match_label: Some(format!("{} @ {}", m.away_name, m.home_name)),
             roster: Some(roster.clone()),
@@ -1521,14 +1536,15 @@ impl Commentary {
                         ..c
                     })
                     .collect();
-                // Traductions terminées : relevées (un échec arrête le travail) ;
-                // file pleine : la plus ancienne se termine d'abord.
-                while inflight.front().is_some_and(|(_, h)| h.is_finished())
-                    || inflight.len() >= ahead
+                // Conserver les handles pour l'annulation, mais libérer la
+                // première place disponible, même si le premier lot est lent.
+                while !inflight.is_empty()
+                    && (inflight.len() >= ahead || inflight.iter().any(|(_, h)| h.is_finished()))
                 {
-                    if let Some((_, h)) = inflight.pop_front() {
-                        join_translation(h).await?;
-                    }
+                    let pending = inflight.iter_mut().map(|(_, h)| h);
+                    let (result, pos, _) = futures_util::future::select_all(pending).await;
+                    inflight.remove(pos);
+                    join_translation(result)?;
                 }
                 if overlap_enabled() {
                     let c = ctx.clone();
@@ -1541,7 +1557,7 @@ impl Commentary {
                 }
             }
             while let Some((_, h)) = inflight.pop_front() {
-                join_translation(h).await?;
+                join_translation(h.await)?;
             }
             // Piste complète : seconde passe sur les lignes restées en anglais
             // (ratées pendant ce travail ou un précédent), une à une, pendant
@@ -1572,8 +1588,7 @@ impl Commentary {
         for (_, h) in prefetched.drain() {
             let _ = h.await;
         }
-        ctx.close_asr().await;
-        ctx.close_mt().await;
+        tokio::join!(ctx.close_asr(), ctx.close_mt());
         // Bilan du travail, même interrompu ou en échec : c'est lui qui dit
         // où part le temps (débit du modèle, reprises, prompt réévalué).
         let done_now = locked(&done).len().saturating_sub(done_at_start);

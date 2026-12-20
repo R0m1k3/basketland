@@ -386,7 +386,33 @@ class Worker:
         self.prints[key] = None
         return {"ok": True, "name": name}
 
-    def op_synth(self, req: dict) -> dict:
+    def op_synth_batch(self, req: dict) -> dict:
+        lines = req.get("lines")
+        if not isinstance(lines, list) or not 1 <= len(lines) <= 8:
+            raise ValueError("invalid batch")
+        texts, voices = [], []
+        for line in lines:
+            voice = self.voices.get(self.key_of(line))
+            if voice is None:
+                raise ValueError("unknown voice")
+            text = line.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("empty text")
+            texts.append(text.strip())
+            voices.append(voice)
+        start = time.monotonic()
+        if len(lines) == 1:
+            durations = [self.op_synth(lines[0])["duration"]]
+        else:
+            waves = self.tts.generate(texts, voices, language="fr")
+            if len(waves) != len(lines):
+                raise RuntimeError("incomplete synthesis batch")
+            durations = [self.op_synth(line, wave)["duration"]
+                         for line, wave in zip(lines, waves)]
+        log(f"{len(lines)} répliques, {sum(durations):.2f} s de voix en {time.monotonic() - start:.2f} s")
+        return {"ok": True, "durations": durations}
+
+    def op_synth(self, req: dict, generated=None) -> dict:
         import numpy as np
         import soundfile as sf
 
@@ -403,12 +429,29 @@ class Worker:
             raise ValueError("unknown voice")
         language = req.get("language") or "fr"
         t = time.time()
-        audio = np.asarray(self.tts.generate(text, v, language=language), dtype=np.float32).reshape(-1)
-        took = time.time() - t
+        single = generated is None
+        if single:
+            generated = self.tts.generate(text, v, language=language)
+        audio = np.asarray(generated, dtype=np.float32).reshape(-1)
         if len(audio) == 0 or not np.isfinite(audio).all():
             raise RuntimeError("synthesis produced no usable audio")
         limit = max(MIN_TEXT_SEC, 4.0 * len(text) / 15.0)
         truncated = len(audio) / self.sr > limit
+        # Le montage absorbe les petits écarts. Une seconde prise bornée
+        # évite de pousser systématiquement le tempo à sa limite (1,30).
+        slot = self.number(req, "slot") if "slot" in req else 0
+        seconds = len(audio) / self.sr
+        if not truncated and slot > 0 and seconds > max(1.15 * slot, slot + 0.12):
+            target = max(seconds / 1.16, slot - 0.055) + 0.20
+            if target < seconds:
+                try:
+                    take = self.tts.generate(text, v, language=language, duration=target)
+                    take = np.asarray(take, dtype=np.float32).reshape(-1)
+                    if 0.80 * len(audio) <= len(take) < len(audio) and np.isfinite(take).all():
+                        audio = take
+                except Exception as exc:
+                    log(f"{key} : première prise conservée ({exc})")
+        took = time.time() - t
         if truncated:
             log(f"{key} : {len(audio) / self.sr:.1f} s pour {len(text)} caractères, coupé à {limit:.1f} s")
             audio = audio[: int(limit * self.sr)].copy()
@@ -424,7 +467,8 @@ class Worker:
             if os.path.exists(part):
                 os.unlink(part)
         dur = len(audio) / self.sr
-        log(f"{key} : {dur:.2f} s de voix en {took:.1f} s ({took / dur:.2f}× le temps réel)")
+        if single:
+            log(f"{key} : {dur:.2f} s de voix en {took:.1f} s ({took / dur:.2f}× le temps réel)")
         res = {"ok": True, "duration": round(dur, 3), "sample_rate": self.sr}
         if truncated:
             res["truncated"] = True
@@ -447,7 +491,8 @@ class Worker:
 
     def handle(self, req: dict) -> dict:
         op = req.get("op")
-        fn = {"voice": self.op_voice, "preset": self.op_preset, "synth": self.op_synth, "drop": self.op_drop}.get(op)
+        fn = {"voice": self.op_voice, "preset": self.op_preset, "synth": self.op_synth,
+              "synth_batch": self.op_synth_batch, "drop": self.op_drop}.get(op)
         if fn is None:
             raise ValueError(f"unknown op {op!r}")
         return fn(req)
@@ -480,7 +525,11 @@ def main() -> int:
         log("chargement impossible : " + traceback.format_exc())
         send({"event": "error", "error": str(e)})
         return 1
-    send({"event": "ready", "device": w.device, "model": MODEL, "sample_rate": w.sr})
+    # 0 désactive le protocole par lots, 1 garde le calage sur CPU.
+    size = os.environ.get("VOICE_BATCH_SIZE", "4")
+    size = int(size) if re.fullmatch(r"[0-8]", size) else 4
+    send({"event": "ready", "device": w.device, "model": MODEL, "sample_rate": w.sr,
+          "batch_size": size if w.device == "cuda" else min(size, 1)})
     for line in sys.stdin:
         line = line.strip()
         if not line:
