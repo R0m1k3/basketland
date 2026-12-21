@@ -122,6 +122,22 @@ jobs:
           DISK_MIN_FREE_MB: '0'
         run: cargo test --manifest-path server/Cargo.toml --locked --features ocr
 
+      # Exercer aussi les vrais filtres audio sur les runners sans FFmpeg.
+      # Conserver les dépendances des autres suites, notamment les fixtures OCR.
+      - name: Doublage et comparaison PCM avec FFmpeg
+        env:
+          TMPDIR: /dev/shm
+          DISK_MIN_FREE_MB: '0'
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+          python3 --version
+          cargo test --manifest-path server/Cargo.toml --locked --features ocr --lib media::dub::
+          cargo test --manifest-path server/Cargo.toml --locked --features ocr --test dub
+
   docker:
     needs: [node, rust]
     runs-on: ubuntu-latest

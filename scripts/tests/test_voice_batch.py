@@ -1,0 +1,83 @@
+"""Protocole réel du worker Reverb, sans modèle ni dépendance native."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import voice_worker as worker
+
+
+class Wave:
+    def __init__(self, ticks, valid=True):
+        self.ticks = ticks
+        self.valid = valid
+
+    def reshape(self, size):
+        return self
+
+    def __len__(self):
+        return self.ticks
+
+    def all(self):
+        return self.valid
+
+
+def write(path, audio, sr, **kwargs):
+    Path(path).write_text(str(len(audio)))
+
+
+class VoiceBatch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.w = worker.Worker.__new__(worker.Worker)
+        self.w.sr = 100
+        self.w.voices = {"a": "A", "b": "B"}
+        self.w.tts = Mock()
+        self.lines = [
+            {"text": "Il marque !", "key": "a", "slot": 1.5, "out": tmp.name + "/a.wav"},
+            {"text": "Et le rebond !", "key": "b", "slot": 2, "out": tmp.name + "/b.wav"},
+        ]
+        numpy = SimpleNamespace(asarray=lambda v, dtype: v, float32=float, isfinite=lambda v: v)
+        modules = {"numpy": numpy, "soundfile": SimpleNamespace(write=write)}
+        for p in (patch.dict(sys.modules, modules), patch.object(worker, "normalize", lambda x: x)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def batch(self):
+        return self.w.handle({"op": "synth_batch", "lines": self.lines})["durations"]
+
+    def test_order_and_single_inference(self):
+        generate = self.w.tts.generate
+        generate.return_value = [Wave(100), Wave(180)]
+        self.assertEqual(self.batch(), [1, 1.8])
+        generate.assert_called_once_with(["Il marque !", "Et le rebond !"], ["A", "B"], language="fr")
+        self.assertEqual([Path(l["out"]).read_text() for l in self.lines], ["100", "180"])
+
+    def test_only_overlong_line_retried(self):
+        generate = self.w.tts.generate
+        generate.side_effect = [[Wave(210), Wave(205)], Wave(185)]
+        self.assertEqual(self.batch(), [1.85, 2.05])
+        self.assertEqual(generate.call_count, 2)
+        self.assertEqual(generate.call_args.args, ("Il marque !", "A"))
+        self.assertIn("duration", generate.call_args.kwargs)
+
+    def test_bad_second_take_keeps_original(self):
+        for take in [Wave(25), Wave(220), Wave(185, False), RuntimeError("model")]:
+            self.w.tts.generate.side_effect = [[Wave(210), Wave(100)], take]
+            self.assertEqual(self.batch(), [2.1, 1])
+
+    def test_unknown_voice_and_partial_output(self):
+        self.w.tts.generate.return_value = [Wave(100)]
+        with self.assertRaises(RuntimeError):
+            self.batch()
+        self.w.voices.clear()
+        with self.assertRaisesRegex(ValueError, "unknown voice"):
+            self.batch()
+
+
+if __name__ == "__main__":
+    unittest.main()

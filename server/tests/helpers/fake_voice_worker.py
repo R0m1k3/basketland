@@ -31,7 +31,27 @@ print("[voix] chargement du faux modèle", file=sys.stderr, flush=True)
 if "--download-only" in args:
     send({"event": "downloaded"})
     sys.exit(0)
-send({"event": "ready", "device": "cpu", "model": "fake-reverb", "sample_rate": SR})
+def synth(req):
+    key, text = req["key"], req["text"]
+    if key not in voices:
+        raise ValueError("unknown voice")
+    if "ECHEC" in text:
+        raise ValueError("synthèse impossible")
+    dur = max(0.4, 0.06 * len(text))
+    hz = voices[key]["hz"]
+    with wave.open(req["out"], "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        n = int(dur * SR)
+        w.writeframes(b"".join(
+            struct.pack("<h", int(8000 * math.sin(2 * math.pi * hz * i / SR))) for i in range(n)))
+    return dur
+
+
+batch = os.environ.get("FAKE_VOICE_BATCH")
+send({"event": "ready", "device": "cpu", "model": "fake-reverb", "sample_rate": SR,
+      "batch_size": 4 if batch in ("yes", "fail") else 0})
 
 for line in sys.stdin:
     if log:
@@ -59,23 +79,11 @@ for line in sys.stdin:
             voices[key] = {"hz": 120 if req.get("gender") == "male" else 240}
             send({"ok": True, "name": req.get("gender", "male") + "-1"})
         elif op == "synth":
-            if key not in voices:
-                send({"ok": False, "error": "unknown voice"})
-                continue
-            text = req["text"]
-            if "ECHEC" in text:
-                send({"ok": False, "error": "synthèse impossible"})
-                continue
-            dur = max(0.4, 0.06 * len(text))
-            hz = voices[key]["hz"]
-            with wave.open(req["out"], "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(SR)
-                n = int(dur * SR)
-                w.writeframes(b"".join(
-                    struct.pack("<h", int(8000 * math.sin(2 * math.pi * hz * i / SR))) for i in range(n)))
-            send({"ok": True, "duration": dur, "sample_rate": SR})
+            send({"ok": True, "duration": synth(req), "sample_rate": SR})
+        elif op == "synth_batch":
+            if batch == "fail":
+                raise ValueError("batch failed")
+            send({"ok": True, "durations": [synth(row) for row in req["lines"]]})
         elif op == "drop":
             voices.pop(key, None)
             send({"ok": True})

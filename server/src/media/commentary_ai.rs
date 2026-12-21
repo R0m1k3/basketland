@@ -380,7 +380,9 @@ pub fn commentary_config(s: &Settings) -> CommentaryConfig {
             // API en ligne (MiniMax) : 8 lots à la fois par défaut, comme Node.
             int_env("TRANSLATE_PARALLEL", 8.0, 1.0, 16.0) as usize
         } else {
-            translate_parallel()
+            settings::translate_tuning(s)
+                .parallel
+                .unwrap_or_else(translate_parallel)
         },
         chunk_sec: int_env("COMMENTARY_CHUNK_SEC", 120.0, 30.0, 3600.0) as u32,
         disabled_reason: disabled_reason.map(String::from),
@@ -771,6 +773,8 @@ pub struct TranslateLine {
 /// bilan écrit dans le journal en fin de travail ([`TranslateStats::summary`]).
 #[derive(Debug, Default)]
 pub struct TranslateStats {
+    /// Phrases déjà traduites pendant ce match, y compris les attentes partagées.
+    pub mt_hits: AtomicU64,
     /// Requêtes envoyées au modèle (tous essais).
     pub requests: AtomicU64,
     /// Requêtes sans réponse exploitable (réseau, délai dépassé, HTTP ≥ 400).
@@ -822,6 +826,7 @@ impl TranslateStats {
         let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
         json!({
             "requests": g(&self.requests),
+            "mtHits": g(&self.mt_hits),
             "failed": g(&self.failed),
             "wholeRetries": g(&self.whole_retries),
             "targetedRetries": g(&self.targeted_retries),
@@ -874,6 +879,8 @@ fn count(o: &TranslateContext, pick: impl Fn(&TranslateStats) -> &AtomicU64) {
 /// Contexte d'une traduction.
 #[derive(Clone, Default)]
 pub struct TranslateContext {
+    /// Phrases du moteur MT, partagées uniquement pendant ce match.
+    pub mt_cache: Option<Arc<MtCache>>,
     /// Mesures du travail en cours (facultatif).
     pub stats: Option<Arc<TranslateStats>>,
     /// « Retraduire ce passage » : traduction actuelle de la ligne, jugée
@@ -2519,6 +2526,46 @@ pub fn split_proportional(fr: &str, weights: &[f64]) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Deux lots simultanés peuvent rencontrer la même phrase. Un seul
+/// interroge le modèle. Une erreur ou une annulation laisse la cellule vide.
+#[derive(Default)]
+pub struct MtCache(Mutex<std::collections::HashMap<String, MtEntry>>);
+
+type MtEntry = Arc<tokio::sync::OnceCell<String>>;
+
+async fn translate_cached(
+    en: &str,
+    cfg: &CommentaryConfig,
+    o: &TranslateContext,
+) -> Result<Option<String>, ServiceError> {
+    let Some(cache) = o.mt_cache.as_ref().filter(|_| o.previous.is_none()) else {
+        return mt_translate_one(en, cfg, o).await;
+    };
+    let cell = {
+        let mut entries = cache.0.lock().unwrap_or_else(|e| e.into_inner());
+        entries.entry(en.to_owned()).or_default().clone()
+    };
+    let mut reused = true;
+    let result = cell
+        .get_or_try_init(|| async {
+            reused = false;
+            match mt_translate_one(en, cfg, o).await {
+                Ok(Some(fr)) if names_kept(en, &fr, o.roster.as_ref()) => Ok(fr),
+                other => Err(other),
+            }
+        })
+        .await;
+    match result {
+        Ok(fr) => {
+            if reused {
+                count(o, |s| &s.mt_hits);
+            }
+            Ok(Some(fr.clone()))
+        }
+        Err(other) => other,
+    }
+}
+
 /// Une phrase par le modèle de traduction pur : deux essais. Une traduction
 /// valide qui perd un joueur de l'effectif (nom traduit ou oublié) est
 /// redemandée ; à défaut de mieux, elle est gardée. `previous` (« Retraduire
@@ -2569,7 +2616,7 @@ pub async fn translate_batch_mt(
                 .map(|l| js::trim(&l.en).to_string())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let fr = mt_translate_one(&en, cfg, o).await?;
+            let fr = translate_cached(&en, cfg, o).await?;
             let weights: Vec<f64> = g.iter().map(|l| js::utf16_len(&l.en) as f64).collect();
             let parts = fr.as_deref().and_then(|f| split_proportional(f, &weights));
             if let Some(parts) = parts {
@@ -2579,8 +2626,12 @@ pub async fn translate_batch_mt(
                 }
                 continue;
             }
+            // Une ligne seule a déjà épuisé ses essais dans mt_translate_one.
+            if g.len() == 1 {
+                continue;
+            }
             for l in g {
-                if let Some(one) = mt_translate_one(&l.en, cfg, o).await? {
+                if let Some(one) = translate_cached(&l.en, cfg, o).await? {
                     done.lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(l.i, one);
@@ -2612,6 +2663,45 @@ pub async fn translate_batch_mt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mt_cache_partage_les_repetitions_et_ignore_les_retraductions() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = CommentaryConfig {
+            translate_url: format!("http://{}", listener.local_addr().unwrap()),
+            parallel: 2,
+            ..commentary_config(&Settings::default())
+        };
+        let app = axum::Router::new().route(
+            "/api/generate",
+            axum::routing::post(|| async { axum::Json(json!({"response": "Il marque !"})) }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let stats = Arc::new(TranslateStats::default());
+        let mut ctx = TranslateContext {
+            mt_cache: Some(Arc::default()),
+            stats: Some(stats.clone()),
+            ..Default::default()
+        };
+        let lines = [1, 2].map(|i| TranslateLine {
+            i,
+            en: "He scores!".into(),
+            strong: false,
+        });
+        let out = translate_batch_mt(&lines, &cfg, &ctx).await.unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|l| l.fr == "Il marque !" && !l.untranslated));
+        assert_eq!(stats.requests.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.mt_hits.load(Ordering::Relaxed), 1);
+        ctx.previous = Some("Panier !".into());
+        translate_batch_mt(&lines[..1], &cfg, &ctx).await.unwrap();
+        assert_eq!(stats.requests.load(Ordering::Relaxed), 2);
+        ctx.previous = Some("Il marque !".into());
+        let rejected = translate_batch_mt(&lines[..1], &cfg, &ctx).await.unwrap();
+        assert!(rejected[0].untranslated);
+        assert_eq!(stats.requests.load(Ordering::Relaxed), 5);
+        server.abort();
+    }
 
     /// Préfixe stable d'un lot à l'autre (cache de prompt d'Ollama) : match et
     /// joueurs d'abord, puis ce qui change (jargon, contexte, lignes). Repose

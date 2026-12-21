@@ -28,6 +28,43 @@ fn helper(name: &str) -> String {
         .into_owned()
 }
 
+#[test]
+fn protocole_reverb_sans_gpu() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts/tests/test_voice_batch.py");
+    let status = Command::new("python3").arg(script).status().unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn synthese_par_lots_et_repli_individuel() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    for mode in ["yes", "fail"] {
+        let t = setup().await;
+        set_env("FAKE_VOICE_BATCH", mode);
+        let (r, _) = run(&t).await;
+        set_env("FAKE_VOICE_BATCH", "no");
+        assert!(r.unwrap().ok);
+        assert_eq!(t.dub.manifest(A).status, "ready");
+        let o = ops(&t.log);
+        let mut count = 0;
+        for batch in o.iter().filter(|x| x["op"] == "synth_batch") {
+            let lines = batch["lines"].as_array().unwrap();
+            assert!((1..=4).contains(&lines.len()));
+            assert!(lines.iter().all(|l| l["slot"].as_f64().unwrap() > 0.0));
+            count += lines.len();
+        }
+        assert!(count > 0);
+        assert_eq!(o.iter().any(|x| x["op"] == "synth"), mode == "fail");
+    }
+}
+
 fn ffmpeg_ok() -> bool {
     Command::new("ffmpeg").arg("-version").output().is_ok()
         && Command::new("python3").arg("--version").output().is_ok()
@@ -58,6 +95,7 @@ async fn setup_with(real: Option<(String, f64)>) -> T {
     }
     let log = dir.path().join("voice.log").to_string_lossy().into_owned();
     set_env("FAKE_LOG", &log);
+    set_env("FAKE_VOICE_BATCH", "no");
     let (cdeps, _) = fake_deps(Fake::default());
     let (svc, _clock) = service(&db, cdeps.clone());
     let r = svc

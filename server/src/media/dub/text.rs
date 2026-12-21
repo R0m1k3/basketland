@@ -129,6 +129,23 @@ pub struct CueGroup {
     pub speaker: Option<i64>,
 }
 
+/// Version orale seulement. Le sous-titre, les noms et le score restent intacts.
+pub(super) fn spoken(group: &CueGroup, slot: f64) -> String {
+    let mut text = emphasize(&group.text, group.emphasis);
+    if slot < 0.7 || text.chars().count() as f64 > 22.0 * slot {
+        for (long, short) in [
+            ("Il reste encore ", "Il reste "),
+            ("Il va falloir ", "Il faudra "),
+            ("un tir à trois points", "un trois points"),
+            ("Un tir à trois points", "Un trois points"),
+            ("sur la ligne des lancers francs", "aux lancers francs"),
+        ] {
+            text = text.replace(long, short);
+        }
+    }
+    text
+}
+
 /// Morceaux consécutifs d'une même phrase — même locuteur, pas de
 /// ponctuation finale, écart ≤ 0,8 s — réunis jusqu'à 12 s. Sous-titres non
 /// traduits ou vides : ignorés (et ils coupent le groupe).
@@ -185,6 +202,14 @@ pub fn next_dub_chunk(todo: &[(f64, f64)], target: f64) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seuls_les_passages_serres_sont_abreges_a_l_oral() {
+        let cue = row(1, 0.0, 1.0, "Il reste encore 12 secondes pour Curry.");
+        let g = &group_cues(&[cue], &[Some(0)])[0];
+        assert_eq!(spoken(g, 1.0), "Il reste 12 secondes pour Curry.");
+        assert_eq!(spoken(g, 4.0), g.text);
+    }
 
     fn row(seq: i64, start: f64, end: f64, fr: &str) -> CommentaryCueRow {
         CommentaryCueRow {

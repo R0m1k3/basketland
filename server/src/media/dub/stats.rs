@@ -19,6 +19,9 @@ pub struct DubStats {
     pub voice_sec: f64,
     /// Temps passé à synthétiser (s).
     pub compute_sec: f64,
+    pub mix_sec: f64,
+    pub batches: u64,
+    pub batch_fallbacks: u64,
     /// Répliques accélérées (`atempo` > 1).
     pub accelerated: u64,
     /// Répliques encore trop longues après accélération : décalées.
@@ -42,6 +45,9 @@ impl DubStats {
         self.lines += o.lines;
         self.voice_sec += o.voice_sec;
         self.compute_sec += o.compute_sec;
+        self.mix_sec += o.mix_sec;
+        self.batches += o.batches;
+        self.batch_fallbacks += o.batch_fallbacks;
         self.accelerated += o.accelerated;
         self.shifted += o.shifted;
         self.failed += o.failed;
@@ -57,6 +63,9 @@ impl DubStats {
             lines: n("lines") as u64,
             voice_sec: n("voiceSeconds"),
             compute_sec: n("computeSeconds"),
+            mix_sec: n("mixSeconds"),
+            batches: n("batches") as u64,
+            batch_fallbacks: n("batchFallbacks") as u64,
             accelerated: n("accelerated") as u64,
             shifted: n("shifted") as u64,
             failed: n("failed") as u64,
@@ -74,6 +83,9 @@ impl DubStats {
             "lines": self.lines,
             "voiceSeconds": r1(self.voice_sec),
             "computeSeconds": r1(self.compute_sec),
+            "mixSeconds": r1(self.mix_sec),
+            "batches": self.batches,
+            "batchFallbacks": self.batch_fallbacks,
             // Secondes de voix par seconde de calcul : 2 = deux fois plus vite que le temps réel.
             "speed": self.speed().map(r1),
             "accelerated": self.accelerated,

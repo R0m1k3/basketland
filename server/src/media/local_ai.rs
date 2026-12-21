@@ -251,6 +251,12 @@ fn whisper_exit_message(why: &str, tail: &str) -> String {
 /// lignes, plus 1 200 tokens de réponse, débordaient (prompt tronqué, lots
 /// repris par moitiés puis ligne à ligne).
 pub fn ollama_num_ctx() -> u32 {
+    context_length(false)
+}
+
+/// Le moteur MT traite une phrase à la fois, sans le contexte du chat.
+/// Conserver toute valeur explicite choisie par l'administrateur.
+fn context_length(mt: bool) -> u32 {
     std::env::var("OLLAMA_CONTEXT_LENGTH")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
@@ -258,12 +264,18 @@ pub fn ollama_num_ctx() -> u32 {
         .unwrap_or_else(|| {
             // Prompt court (Paramètres) : prompt, effectif, lot et réponse
             // tiennent dans 4096, soit deux fois moins de mémoire par place.
-            if super::commentary_ai::translate_tuning().short_prompt {
+            if mt {
+                2048
+            } else if super::commentary_ai::translate_tuning().short_prompt {
                 4096
             } else {
                 8192
             }
         })
+}
+
+pub(crate) fn translation_context(cfg: &super::commentary_ai::CommentaryConfig) -> u32 {
+    context_length(cfg.translate_engine == super::commentary_ai::TranslateEngine::Mt)
 }
 
 /// Silence toléré pendant le téléchargement d'un modèle (`OLLAMA_PULL_IDLE_MS`,
@@ -725,6 +737,7 @@ pub fn gpu_usage_line(ps: &Value, name: &str) -> Option<String> {
 pub struct OllamaSession {
     child: Mutex<Option<Supervised>>,
     pub base: String,
+    context: u32,
 }
 
 impl OllamaSession {
@@ -738,8 +751,27 @@ impl OllamaSession {
         timeout: Option<Duration>,
         signal: Option<&AbortSignal>,
     ) -> Result<OllamaSession, String> {
+        let parallel = super::commentary_ai::translate_parallel();
+        Self::open_configured(timeout, signal, parallel, ollama_num_ctx()).await
+    }
+
+    pub(crate) async fn open_for_translation(
+        cfg: &super::commentary_ai::CommentaryConfig,
+        signal: &AbortSignal,
+    ) -> Result<OllamaSession, String> {
+        let context = translation_context(cfg);
+        Self::open_configured(None, Some(signal), cfg.parallel, context).await
+    }
+
+    async fn open_configured(
+        timeout: Option<Duration>,
+        signal: Option<&AbortSignal>,
+        parallel: usize,
+        context: u32,
+    ) -> Result<OllamaSession, String> {
         let s = OllamaSession {
             child: Mutex::new(None),
+            context,
             base: embedded_ollama_url(),
         };
         if ollama_up(&s.base).await {
@@ -756,8 +788,6 @@ impl OllamaSession {
         // Clé d'identification d'Ollama (~/.ollama) dans le volume, à côté des modèles.
         let home = models_dir().join("ollama-home");
         std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-        // Même valeur que les lots envoyés en même temps (une seule lecture).
-        let parallel = super::commentary_ai::translate_parallel() as f64;
         let bin = embedded_paths().ollama;
         let mut cmd = Command::new(&bin);
         if let Some(d) = cuda_device("OLLAMA_CUDA_DEVICE") {
@@ -768,8 +798,8 @@ impl OllamaSession {
             .env("OLLAMA_HOST", s.base.trim_start_matches("http://"))
             .env("OLLAMA_MODELS", &models)
             .env("HOME", &home)
-            .env("OLLAMA_NUM_PARALLEL", js_number_string(parallel))
-            .env("OLLAMA_CONTEXT_LENGTH", ollama_num_ctx().to_string())
+            .env("OLLAMA_NUM_PARALLEL", parallel.to_string())
+            .env("OLLAMA_CONTEXT_LENGTH", context.to_string())
             .env("OLLAMA_KEEP_ALIVE", "10m")
             // Mémoire : un seul modèle chargé, attention « flash » et cache
             // des clés/valeurs en 8 bits (moitié moins de mémoire du contexte,
@@ -847,10 +877,8 @@ impl OllamaSession {
                 let card = cuda_device("OLLAMA_CUDA_DEVICE")
                     .map(|d| format!(", carte {d}"))
                     .unwrap_or_default();
-                println!(
-                    "[commentaires] Ollama embarqué prêt ({gpu}{card}, contexte {})",
-                    ollama_num_ctx()
-                );
+                let info = format!("{gpu}{card}, contexte {context}, {parallel} places");
+                println!("[commentaires] Ollama embarqué prêt ({info})");
                 return Ok(s);
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -983,7 +1011,7 @@ impl OllamaSession {
                     "model": name,
                     "prompt": "",
                     "stream": false,
-                    "options": { "num_ctx": ollama_num_ctx() },
+                    "options": { "num_ctx": self.context },
                 })
                 .to_string(),
             )
@@ -1048,8 +1076,10 @@ mod tests {
         let _g = crate::media::ENV_LOCK.blocking_lock();
         let saved = crate::media::set_env(&[("OLLAMA_CONTEXT_LENGTH", None)]);
         assert_eq!(ollama_num_ctx(), 8192);
+        assert_eq!(context_length(true), 2048);
         std::env::set_var("OLLAMA_CONTEXT_LENGTH", "12288");
         assert_eq!(ollama_num_ctx(), 12288);
+        assert_eq!(context_length(true), 12288);
         for bad in ["512", "abc", "999999", ""] {
             std::env::set_var("OLLAMA_CONTEXT_LENGTH", bad);
             assert_eq!(ollama_num_ctx(), 8192, "{bad}");

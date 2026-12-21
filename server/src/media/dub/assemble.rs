@@ -23,8 +23,30 @@ pub struct AssembleClip {
     pub tempo: f64,
 }
 
-/// Arguments de ffmpeg pour un montage .
+/// Chaque branche commence à la première réplique de sa plage. On ne
+/// décale que la branche droite à chaque étage, puis le bloc final.
+/// Les décalages sont des différences de positions arrondies en échantillons.
+fn mix_tree(chains: &mut Vec<String>, offsets: &[u64], first: usize, last: usize) -> String {
+    if last - first == 1 {
+        return format!("[c{first}]");
+    }
+    let mid = first + (last - first) / 2;
+    let left = mix_tree(chains, offsets, first, mid);
+    let right = mix_tree(chains, offsets, mid, last);
+    let delay = offsets[mid] - offsets[first];
+    chains.push(format!("{right}adelay=delays={delay}S:all=1[d{mid}]"));
+    chains.push(format!(
+        "{left}[d{mid}]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[m{mid}]"
+    ));
+    format!("[m{mid}]")
+}
+
+/// Arguments de ffmpeg pour un montage.
 pub fn assemble_args(clips: &[AssembleClip], duration: f64, out_file: &str) -> Vec<String> {
+    mix_args(clips, duration, out_file, clips.len() >= 4)
+}
+
+fn mix_args(clips: &[AssembleClip], duration: f64, out_file: &str, tree: bool) -> Vec<String> {
     let sr = DUB_SAMPLE_RATE;
     let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-t"]
         .map(String::from)
@@ -39,7 +61,12 @@ pub fn assemble_args(clips: &[AssembleClip], duration: f64, out_file: &str) -> V
     if clips.is_empty() {
         args.extend(["-map".into(), "0:a".into()]);
     } else {
-        let chains: Vec<String> = clips
+        let offsets: Vec<u64> = clips
+            .iter()
+            .map(|c| (c.at * sr as f64).round() as u64)
+            .collect();
+        let grouped = tree && offsets.is_sorted();
+        let mut chains: Vec<String> = clips
             .iter()
             .enumerate()
             .map(|(k, c)| {
@@ -48,18 +75,28 @@ pub fn assemble_args(clips: &[AssembleClip], duration: f64, out_file: &str) -> V
                 } else {
                     String::new()
                 };
-                let delay = (c.at * sr as f64).round().max(0.0);
+                let shift = if grouped {
+                    String::new()
+                } else {
+                    format!(",adelay=delays={}S:all=1", offsets[k])
+                };
                 format!(
-                    "[{}:a]aresample={sr},aformat=sample_fmts=fltp:channel_layouts=mono{tempo},adelay=delays={delay}S:all=1[c{k}]",
+                    "[{}:a]aresample={sr},aformat=sample_fmts=fltp:channel_layouts=mono{tempo}{shift}[c{k}]",
                     k + 1
                 )
             })
             .collect();
-        // Répliques sans chevauchement : simple somme (normalize=0), longueur fixée par le silence.
-        let inputs: String = (0..clips.len()).map(|k| format!("[c{k}]")).collect();
+        let (inputs, n) = if grouped {
+            let root = mix_tree(&mut chains, &offsets, 0, clips.len());
+            let delay = offsets[0];
+            chains.push(format!("{root}adelay=delays={delay}S:all=1[voices]"));
+            ("[voices]".to_string(), 2)
+        } else {
+            let labels = (0..clips.len()).map(|k| format!("[c{k}]")).collect();
+            (labels, clips.len() + 1)
+        };
         let mix = format!(
-            "[0:a]{inputs}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[out]",
-            clips.len() + 1
+            "[0:a]{inputs}amix=inputs={n}:duration=first:dropout_transition=0:normalize=0[out]"
         );
         args.push("-filter_complex".into());
         args.push(format!("{};{mix}", chains.join(";")));
@@ -136,5 +173,57 @@ pub async fn assemble_chunk(
             exit_code_text(status.as_ref()),
             js::trim(&jsre!(r"\s+").replace_all(&err, " "))
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn montage_groupe_identique_au_montage_direct() {
+        let bin = ffmpeg_bin();
+        if Command::new(&bin).arg("-version").output().is_err() {
+            eprintln!("FFmpeg indisponible");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("tone.wav");
+        let tone = Command::new(&bin)
+            .args(["-f", "lavfi", "-i", "sine=frequency=550:duration=0.25"])
+            .arg(&wav)
+            .output()
+            .unwrap();
+        assert!(tone.status.success());
+        let clips: Vec<_> = (0..95)
+            .map(|k| AssembleClip {
+                file: wav.to_string_lossy().into_owned(),
+                at: 0.153 + 3.12 * f64::from(k),
+                tempo: if k % 3 == 0 { 1.22 } else { 1.0 },
+            })
+            .collect();
+        let render = |tree| {
+            let mut args = mix_args(&clips, 300.0, "test.m4a", tree);
+            let stop = args.iter().position(|a| a == "-c:a").unwrap();
+            args.truncate(stop);
+            let start = std::time::Instant::now();
+            let out = Command::new(&bin)
+                .args(args)
+                .args(["-f", "s16le", "pipe:1"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{:?}", out.stderr);
+            use std::io::Write;
+            let ms = start.elapsed().as_millis();
+            let label = format!("Mix 95 voix / 300 s, arbre={tree} : {ms} ms");
+            let _ = writeln!(std::io::stderr(), "{label}");
+            out.stdout
+        };
+        let direct = render(false);
+        let grouped = render(true);
+        assert!(direct.iter().any(|b| *b != 0));
+        assert_eq!(direct.len(), grouped.len());
+        assert!(direct == grouped, "échantillons décalés ou modifiés");
     }
 }
