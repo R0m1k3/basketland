@@ -343,19 +343,21 @@ async fn locate_moov(
     Err("index MP4 (moov) introuvable".into())
 }
 
+pub(super) fn cached_index(url: &str) -> Option<Arc<AudioIndex>> {
+    LAST.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(u, _)| u == url)
+        .map(|(_, ix)| ix.clone())
+}
+
 /// Index audio du MP4 `url` : gardé pour le match, sinon lu (en parallèle).
 async fn index_of(
     url: &str,
     h: &SourceHeaders,
     signal: Option<&AbortSignal>,
 ) -> Result<Arc<AudioIndex>, String> {
-    let cached = LAST
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .filter(|(u, _)| u == url)
-        .map(|(_, ix)| ix.clone());
-    if let Some(ix) = cached {
+    if let Some(ix) = cached_index(url) {
         return Ok(ix);
     }
     let (at, size) = locate_moov(url, h, signal).await?;
@@ -382,6 +384,22 @@ async fn index_of(
     let ix = Arc::new(parse_moov(&moov[head..])?);
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((url.to_string(), ix.clone()));
     Ok(ix)
+}
+
+/// Chaque plage terminée libère immédiatement une place, même si une
+/// précédente tarde ou doit être retentée. Seule la restitution est ordonnée.
+async fn collect_ranges<F>(requests: Vec<F>, parallel: usize) -> Result<Vec<Vec<u8>>, String>
+where
+    F: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let mut data = vec![Vec::new(); requests.len()];
+    let mut stream = futures_util::stream::iter(requests.into_iter().enumerate())
+        .map(|(i, request)| async move { (i, request.await) })
+        .buffer_unordered(parallel);
+    while let Some((i, result)) = stream.next().await {
+        data[i] = result?;
+    }
+    Ok(data)
 }
 
 /// Télécharge le son de `[start, start + length[` du MP4 `url` (trames AAC
@@ -411,11 +429,7 @@ pub async fn fetch_audio_range(
                     }
                 })
                 .collect();
-        let mut data: Vec<Vec<u8>> = Vec::with_capacity(ranges.len());
-        let mut stream = futures_util::stream::iter(futs).buffered(fetch_parallel());
-        while let Some(b) = stream.next().await {
-            data.push(b?);
-        }
+        let data = collect_ranges(futs, fetch_parallel()).await?;
         // Trames réécrites en ADTS, dans l'ordre.
         let part = out.with_extension("part");
         let mut f = tokio::fs::File::create(&part)
@@ -463,6 +477,48 @@ pub async fn fetch_audio_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn une_plage_lente_ne_bloque_pas_la_suivante() {
+        let gate = tokio::sync::Notify::new();
+        let requests = (0..3u8)
+            .map(|i| {
+                let gate = &gate;
+                async move {
+                    match i {
+                        0 => gate.notified().await,
+                        2 => gate.notify_one(),
+                        _ => {}
+                    }
+                    Ok(vec![i])
+                }
+            })
+            .collect();
+        // Avec deux places, la troisième doit démarrer avant la fin de la première.
+        let pending = collect_ranges(requests, 2);
+        let data = tokio::time::timeout(std::time::Duration::from_secs(2), pending)
+            .await
+            .expect("la troisième plage doit débloquer la première")
+            .unwrap();
+        assert_eq!(data, vec![vec![0], vec![1], vec![2]]);
+    }
+
+    #[tokio::test]
+    async fn erreur_immediate_meme_si_la_premiere_plage_attend() {
+        let requests = (0..2)
+            .map(|i| async move {
+                if i == 0 {
+                    std::future::pending::<()>().await;
+                }
+                Err("plage refusée".to_string())
+            })
+            .collect();
+        let pending = collect_ranges(requests, 2);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), pending)
+            .await
+            .expect("la plage en erreur doit interrompre le téléchargement");
+        assert_eq!(result.unwrap_err(), "plage refusée");
+    }
 
     #[test]
     fn plages_contigues() {

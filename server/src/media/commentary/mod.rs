@@ -639,6 +639,7 @@ struct Running {
     id: u64,
     job: Job,
     progress: Option<CommentaryProgress>,
+    dub_parallel: bool,
     /// Premier avancement en tronçons de ce travail : (instant en ms, tronçons
     /// faits). Sert à estimer le temps restant.
     pace: Option<(f64, f64)>,
@@ -1070,6 +1071,17 @@ impl Commentary {
         self.st().running.as_ref().map(|r| r.job.match_id)
     }
 
+    /// Le doublage ne peut rejoindre que le travail qui a vérifié la mémoire
+    /// de la carte après sa première publication. Toute relance repart à zéro.
+    pub(crate) fn translation_blocking_dub(&self, match_id: i64) -> Option<i64> {
+        let st = self.st();
+        let r = st.running.as_ref()?;
+        if r.dub_parallel && r.job.match_id == match_id && !r.signal.is_aborted() {
+            return None;
+        }
+        Some(r.job.match_id)
+    }
+
     fn running_ok_id(&self) -> Option<String> {
         self.st().running.as_ref().and_then(|r| r.ok_id.clone())
     }
@@ -1421,6 +1433,7 @@ impl Commentary {
                     job: job.clone(),
                     progress: None,
                     pace: None,
+                    dub_parallel: false,
                     signal: signal.clone(),
                     preempted: false,
                     stopped: false,
@@ -2182,4 +2195,37 @@ fn position_in(queue: &[Job], match_id: i64) -> Option<usize> {
 /// `new Date(ms).toISOString()`.
 pub(crate) fn iso_ms(ms: f64) -> String {
     crate::time::iso_utc(chrono::DateTime::from_timestamp_millis(ms as i64).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::dub::Dub;
+
+    #[tokio::test]
+    async fn seule_la_vf_du_match_autorise_peut_rejoindre_la_traduction() {
+        let c = Commentary::new(Db::new(":memory:".into()), crate::video::Video::new());
+        let dub = Dub::detached(c.clone());
+        let signal = AbortSignal::new();
+        c.st().running = Some(Running {
+            id: 1,
+            job: Job::new(42, false),
+            progress: None,
+            dub_parallel: false,
+            pace: None,
+            ok_id: None,
+            signal: signal.clone(),
+            preempted: false,
+            stopped: false,
+        });
+        assert_eq!(c.translation_blocking_dub(42), Some(42));
+        c.st().running.as_mut().unwrap().dub_parallel = true;
+        assert_eq!(c.translation_blocking_dub(42), None);
+        assert_eq!(c.translation_blocking_dub(43), Some(42));
+        assert!(dub.gpu_busy());
+        signal.abort();
+        assert_eq!(c.translation_blocking_dub(42), Some(42));
+        c.st().running = None;
+        assert!(!dub.gpu_busy());
+    }
 }

@@ -440,6 +440,49 @@ fn overlap_enabled() -> bool {
     std::env::var("COMMENTARY_OVERLAP").ok().as_deref() != Some("0")
 }
 
+/// Deux cartes explicitement séparées. Lecture unique par traduction, après
+/// chargement des modèles, sans déduire la mémoire libre du nom de la carte.
+fn room_for_dub(report: &str, whisper: u32, ollama: u32) -> bool {
+    if whisper == ollama {
+        return false;
+    }
+    let mut have_ollama = false;
+    let mut have_room = false;
+    for line in report.lines() {
+        let mut cols = line.split(',').map(|s| s.trim().parse::<u32>().ok());
+        if let (Some(Some(id)), Some(Some(total)), Some(Some(free))) =
+            (cols.next(), cols.next(), cols.next())
+        {
+            have_ollama |= id == ollama;
+            have_room |= id == whisper && total >= 11 * 1024 && free >= 8 * 1024;
+        }
+    }
+    have_ollama && have_room
+}
+
+async fn check_dub_memory() -> bool {
+    use crate::media::local_ai::cuda_device;
+    let card = |var| cuda_device(var).and_then(|s| s.parse::<u32>().ok());
+    let (Some(w), Some(o)) = (card("WHISPER_CUDA_DEVICE"), card("OLLAMA_CUDA_DEVICE")) else {
+        return false;
+    };
+    if w == o || std::env::var("DUB_OVERLAP").as_deref() == Ok("0") {
+        return false;
+    }
+    let mut cmd = tokio::process::Command::new("nvidia-smi");
+    cmd.kill_on_drop(true).args([
+        "--query-gpu=index,memory.total,memory.free",
+        "--format=csv,noheader,nounits",
+    ]);
+    let limit = std::time::Duration::from_secs(2);
+    match tokio::time::timeout(limit, cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            room_for_dub(&String::from_utf8_lossy(&out.stdout), w, o)
+        }
+        _ => false,
+    }
+}
+
 /// `maxLeadSec` : `COMMENTARY_MAX_LEAD_SEC`, avance maximale sur la lecture
 /// (0 par défaut : aucune, la traduction va au bout du match d'une traite,
 /// pour que les sous-titres soient complets au plus tôt).
@@ -1073,9 +1116,23 @@ impl RunCtx {
             .db()
             .with(|c| cdb::publish_commentary_chunk(c, self.match_id, &self.track, chunk, &rows))
             .map_err(db_err)?;
-        self.first_publish
-            .get_or_init(|| self.started.elapsed().as_secs_f64());
         locked(&self.done).insert(plan.index);
+        let first = self.first_publish.set(self.started.elapsed().as_secs_f64());
+        if first.is_ok()
+            && overlap_enabled()
+            && self.cfg.transcribe_mode == ServiceMode::Embedded
+            && self.cfg.transcribe_model == crate::media::commentary_ai::DEFAULT_TRANSCRIBE_MODEL
+            && check_dub_memory().await
+        {
+            let mut st = self.svc.st();
+            if let Some(r) = st
+                .running
+                .as_mut()
+                .filter(|r| r.job.match_id == self.match_id)
+            {
+                r.dub_parallel = true;
+            }
+        }
         (self.report)(
             CommentaryPhase::Traduction,
             self.done_len(),
@@ -1728,6 +1785,17 @@ mod tests {
     use crate::media::commentary_ai::{
         DEFAULT_TRANSCRIBE_MODEL, PARAKEET_MODEL, WHISPER_LARGE_MODEL,
     };
+
+    #[test]
+    fn doublage_exige_deux_cartes_et_de_la_marge() {
+        let gpu = "0, 16311, 6623\n1, 12288, 10106\n";
+        assert!(room_for_dub(gpu, 1, 0));
+        assert!(!room_for_dub(gpu, 1, 1));
+        assert!(!room_for_dub(gpu, 1, 2));
+        assert!(!room_for_dub(gpu, 0, 1));
+        assert!(!room_for_dub("0,16000,9000\n1,10240,9900", 1, 0));
+        assert!(!room_for_dub("0,16000,9000\n1,12288,N/A", 1, 0));
+    }
 
     /// L'empreinte d'une transcription gardée porte le moteur : passer de
     /// Whisper à Parakeet (ou l'inverse) refait la transcription, et la

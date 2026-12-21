@@ -203,8 +203,11 @@ manque). Le doublage dit les sous-titres traduits existants avec Reverb-TTS
 commentateurs du match** (jusqu'à 4 voix ; un extrait propre de 3 à 12 s de
 chacun, sinon une voix prédéfinie d'homme ou de femme). Le lecteur joue la VF en
 « voix off » : le commentaire d'origine descend à 20 % pendant la parole
-française. Le doublage utilise la carte de Whisper (`WHISPER_CUDA_DEVICE`) et ne
-tourne jamais en même temps qu'une transcription ou une traduction. Le bilan de
+française. Le doublage utilise la carte de Whisper (`WHISPER_CUDA_DEVICE`) et peut
+suivre les sous-titres du même match dès sa première publication. Cela nécessite
+Whisper Turbo embarqué, deux GPU distincts configurés par numéro et au moins
+11 Gio de mémoire dont 8 Gio libres sur la carte de Whisper au contrôle par
+`nvidia-smi`. Sinon la traduction garde la priorité. Le bilan de
 chaque match (vitesse, voix clonées, échecs) est dans Paramètres.
 
 **Mises à jour légères** : les couches lourdes (système, Ollama, Python et
@@ -820,6 +823,7 @@ MiniMax choisi, Ollama n'est pas démarré du tout.
 | `VOICE_BATCH_SIZE` | `4` sur CUDA, `1` sur CPU | Nombre maximal de répliques générées ensemble, de 1 à 8 sur CUDA. La valeur `0` rétablit le protocole individuel sans deuxième prise. Si un lot échoue, le tronçon repasse en mode individuel. |
 | `VOICE_LOAD_TIMEOUT_MS` | `1800000` (30 min) | Délai max de chargement du modèle de voix (premier téléchargement compris). |
 | `VOICE_REQUEST_TIMEOUT_MS` | `300000` (5 min) | Délai max d'une opération du worker de voix (clonage, synthèse d'une réplique). |
+| `DUB_OVERLAP` | automatique | `0` impose de finir la traduction avant la VF. `COMMENTARY_OVERLAP=0` coupe aussi le doublage en parallèle. Le moteur de voix est libéré après deux minutes sans nouveau tronçon. |
 | `DUB_TIMEOUT_MS` | `21600000` (6 h) | Durée max d'un doublage complet : au-delà, il est interrompu et la file continue. |
 | `DUB_REPUMP_MS` | `20000` | Délai avant de réessayer un doublage mis en attente (carte occupée). |
 | `OLLAMA_PULL_IDLE_MS` | `60000` | Silence toléré pendant le téléchargement d'un modèle Ollama : au-delà, le téléchargement est abandonné (panne du service, repris au prochain essai) au lieu de bloquer la file. |

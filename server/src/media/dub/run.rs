@@ -840,11 +840,44 @@ impl Work<'_> {
         let mut first = true;
         loop {
             check_aborted(&self.signal)?;
-            let (chunks, cues) = self.dub.plan(self.job.match_id);
+            // Tester avant la lecture : même si la traduction finit entre les
+            // deux, une dernière vérification inclura le dernier tronçon.
+            let id = self.job.match_id;
+            let translating = self.dub.commentary().running_match_id() == Some(id);
+            let (chunks, cues) = self.dub.plan(id);
             let todo: Vec<&PlannedChunk> = chunks.iter().filter(|c| !c.done).collect();
             self.total = track_total.max(chunks.len() as f64);
             if todo.is_empty() {
-                return Ok(());
+                if !translating {
+                    return Ok(());
+                }
+                self.report(DubProgress {
+                    done: chunks.len() as f64,
+                    total: self.total,
+                    chunk: None,
+                    step: Some("attente des prochains sous-titres français".into()),
+                });
+                let idle = Instant::now();
+                loop {
+                    self.yield_check()?;
+                    if self.session.is_some() && idle.elapsed().as_secs() >= 120 {
+                        self.close_session().await;
+                        self.ready.clear();
+                    }
+                    tokio::select! {
+                        _ = self.signal.aborted() => check_aborted(&self.signal)?,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {}
+                    }
+                    let running = self.dub.commentary().running_match_id();
+                    if running != Some(id) || self.dub.has_work(id) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if translating {
+                // Une nouvelle voix peut désormais disposer de mots de référence.
+                self.words = None;
             }
             self.yield_check()?;
             let target = (self.ctl.target)();
@@ -993,9 +1026,17 @@ impl Dub {
     /// Tronçons traduits publiés, leurs sous-titres, et s'ils sont déjà doublés
     /// (à jour) ; et tous les sous-titres du match.
     fn plan(&self, match_id: i64) -> (Vec<PlannedChunk>, Vec<CommentaryCueRow>) {
-        let cues = self
+        // Une seule lecture sous le verrou de la base : un nouveau tronçon
+        // ne doit pas apparaître entre la lecture des répliques et celle des plages.
+        let (cues, published, voices) = self
             .db()
-            .with(|c| cdb::get_commentary_cues(c, match_id))
+            .with(|c| {
+                Ok((
+                    cdb::get_commentary_cues(c, match_id)?,
+                    cdb::get_commentary_chunks(c, match_id)?,
+                    ddb::get_dub_chunks(c, match_id)?,
+                ))
+            })
             .unwrap_or_default();
         let mut by_chunk: HashMap<i64, Vec<CommentaryCueRow>> = HashMap::new();
         for c in &cues {
@@ -1003,17 +1044,9 @@ impl Dub {
             let idx = (c.seq as f64 / 100_000.0).floor() as i64 - 1;
             by_chunk.entry(idx).or_default().push(c.clone());
         }
-        let dubbed: HashMap<i64, String> = self
-            .db()
-            .with(|c| ddb::get_dub_chunks(c, match_id))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|d| (d.idx, d.cues_sig))
-            .collect();
-        let chunks = self
-            .db()
-            .with(|c| cdb::get_commentary_chunks(c, match_id))
-            .unwrap_or_default()
+        let dubbed: HashMap<i64, String> =
+            voices.into_iter().map(|d| (d.idx, d.cues_sig)).collect();
+        let chunks = published
             .into_iter()
             .map(|r| {
                 let mut list = by_chunk.remove(&r.idx).unwrap_or_default();
