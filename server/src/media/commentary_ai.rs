@@ -941,7 +941,10 @@ pub fn build_user_message(
         }
     }
     if !terms.is_empty() {
-        payload.insert("lexique anglais-français du basket".into(), Value::Object(terms));
+        payload.insert(
+            "lexique anglais-français du basket".into(),
+            Value::Object(terms),
+        );
     }
     let jargon = jargon_in(&lines.iter().map(|l| l.en.as_str()).collect::<Vec<_>>());
     if !jargon.is_empty() {
@@ -2307,7 +2310,7 @@ pub fn is_hy_mt3(model: &str) -> bool {
 }
 
 /// Gabarit officiel de Hy-MT3 (« Default Translation », version anglaise),
-/// ou « Terminology » quand la phrase cite des joueurs de l'effectif : chaque
+/// ou « Terminology » pour le lexique basket et les noms de l'effectif. Chaque
 /// nom « se traduit » par lui-même, pour qu'un nom qui est aussi un mot
 /// anglais (Green, White, Smart…) ne soit pas traduit. Le modèle n'a pas de
 /// prompt système par défaut ; complétion brute avec ses jetons.
@@ -2618,13 +2621,14 @@ async fn mt_translate_one(
     let same = |fr: &str| o.previous.as_deref().is_some_and(|p| fold(p) == fold(fr));
     let attempts = if o.previous.is_some() { 3 } else { 2 };
     let mut fallback = None;
+    let mut literal = None;
     for _ in 0..attempts {
         let fr = mt_complete(en, cfg, o).await?;
         if !valid_translation(en, Some(&fr)) || same(&fr) {
             continue;
         }
         if literal_basket(en, &fr) {
-            fallback.get_or_insert(fr);
+            literal.get_or_insert(fr);
             continue;
         }
         if names_kept(en, &fr, roster) {
@@ -2632,7 +2636,7 @@ async fn mt_translate_one(
         }
         fallback.get_or_insert(fr);
     }
-    Ok(fallback)
+    Ok(fallback.or(literal))
 }
 
 /// `translateBatchMt` : phrase par phrase (`cfg.parallel` à la fois), puis
@@ -2869,7 +2873,10 @@ mod tests {
         );
         assert!(basketball_terms("Fans traveling downtown to see the game").is_empty());
         assert!(literal_basket("another turnover", "un autre renversement"));
-        assert!(!literal_basket("another turnover", "une autre perte de balle"));
+        assert!(!literal_basket(
+            "another turnover",
+            "une autre perte de balle"
+        ));
         assert!(!literal_basket("a bucket of water", "un seau d’eau"));
     }
 

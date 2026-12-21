@@ -560,6 +560,18 @@ impl Work<'_> {
         if ids.contains(&None) && !map.is_empty() {
             recover_speakers(&self.ok_id, ch, reg, map, &mut ids);
         }
+        // Une courte lacune encadrée par le même intervenant peut lui
+        // être rattachée. Ne jamais enjamber un changement de personne.
+        for i in 1..ids.len().saturating_sub(1) {
+            let prev = &ch.cues[i - 1];
+            let next = &ch.cues[i + 1];
+            if ids[i].is_none()
+                && ids[i - 1] == ids[i + 1]
+                && next.start_ts - prev.end_ts <= 1.5
+            {
+                ids[i] = ids[i - 1];
+            }
+        }
         ids
     }
 
@@ -951,7 +963,10 @@ fn recover_speakers(
     ids: &mut [Option<i64>],
 ) {
     let start = (ch.keep_from - CHUNK_OVERLAP_SEC).max(0.0);
-    let prefix = format!("chunk-{:0>5}-", crate::jsval::js_number_string(start.round()));
+    let prefix = format!(
+        "chunk-{:0>5}-",
+        crate::jsval::js_number_string(start.round())
+    );
     let Ok(files) = std::fs::read_dir(work_dir(ok_id)) else {
         return;
     };

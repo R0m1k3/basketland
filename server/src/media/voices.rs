@@ -352,7 +352,9 @@ impl VoiceRegistry {
     /// Seconde écoute au doublage, lorsque le registre est plus riche.
     /// Seules les empreintes initialement inconnues sont réexaminées.
     pub(crate) fn dub_labels(&self, chunk: usize, turns: &[VoiceTurn]) -> Option<Vec<Option<u32>>> {
-        let labels = self.chunk_labels(chunk).filter(|l| l.len() == turns.len())?;
+        let labels = self
+            .chunk_labels(chunk)
+            .filter(|l| l.len() == turns.len())?;
         Some(
             labels
                 .iter()

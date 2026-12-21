@@ -314,6 +314,7 @@ def segmented_turns(words, cuts, mixed):
     """Un mot entier à la fois. Une empreinte ne traverse jamais une zone mixte."""
     from bisect import bisect_right
 
+    # Même sans pause, deux numéros locaux ne partagent pas d'empreinte.
     limits = sorted(cuts + [x for pair in mixed for x in pair])
     turns = []
     prev = None
