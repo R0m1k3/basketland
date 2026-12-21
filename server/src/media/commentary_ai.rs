@@ -993,6 +993,9 @@ pub fn build_plain_message(
     if let Some(r) = roster.filter(|r| !r.full.is_empty()) {
         parts.push(format!("joueurs : {}", r.full.join(", ")));
     }
+    for (src, fr) in basketball_terms(en) {
+        parts.push(format!("Au basket, « {src} » se traduit par « {fr} »."));
+    }
     let jargon = jargon_in(&[en]);
     if !jargon.is_empty() {
         parts.push(format!(
@@ -2056,12 +2059,14 @@ async fn redo_line(
 }
 
 /// Consigne ajoutée pour reprendre une ligne mal traduite.
-const REPAIR_NOTE: &str = "Attention : la traduction précédente de cette ligne était fautive (mots restés en anglais, nom de joueur traduit ou oublié, caractères étrangers ou mots collés). Écris-la entièrement en français, sans aucun mot anglais : seuls restent les noms propres, recopiés exactement (un nom comme Green, White ou Smart ne se traduit jamais), et le jargon de basket d'usage en France (pick-and-roll, close-out, step-back, dunk, lay-up…). Aucun caractère chinois ni symbole parasite.";
+const REPAIR_NOTE: &str = "Attention : la traduction précédente de cette ligne était fautive (contresens sur le basket, mots restés en anglais, nom de joueur traduit ou oublié, caractères étrangers ou mots collés). Écris-la entièrement en français, sans aucun mot anglais : seuls restent les noms propres, recopiés exactement (un nom comme Green, White ou Smart ne se traduit jamais), et le jargon de basket d'usage en France (pick-and-roll, close-out, step-back, dunk, lay-up…). Aucun caractère chinois ni symbole parasite.";
 
 /// Défauts d'une traduction affichée : mots anglais restés, plus les joueurs
-/// perdus (nom traduit ou oublié). 0 : rien à reprendre.
+/// perdus et les contresens littéraux du basket. 0 : rien à reprendre.
 fn repair_score(en: &str, fr: &str, roster: Option<&RosterIndex>) -> usize {
-    english_leftovers(fr).len() + usize::from(!names_kept(en, fr, roster)) * 2
+    english_leftovers(fr).len()
+        + usize::from(!names_kept(en, fr, roster)) * 2
+        + usize::from(literal_basket(en, fr))
 }
 
 /// Une ligne à reprendre : non traduite, traduite avec de l'anglais resté, ou
@@ -2575,8 +2580,10 @@ async fn translate_cached(
     let result = cell
         .get_or_try_init(|| async {
             reused = false;
+            let roster = o.roster.as_ref();
+            let reusable = |fr: &str| names_kept(en, fr, roster) && !literal_basket(en, fr);
             match mt_translate_one(en, cfg, o).await {
-                Ok(Some(fr)) if names_kept(en, &fr, o.roster.as_ref()) => Ok(fr),
+                Ok(Some(fr)) if reusable(&fr) => Ok(fr),
                 other => Err(other),
             }
         })
@@ -2596,15 +2603,21 @@ async fn translate_cached(
 fn literal_basket(en: &str, fr: &str) -> bool {
     let source = en.to_ascii_lowercase();
     let target = fr.to_lowercase();
-    (source.contains("bucket")
-        && !source.contains("bucket of")
+    (jsre!(r"\bbuckets?\b").is_match(&source)
+        && !jsre!(r"\bbuckets? of\b").is_match(&source)
         && jsre!(r"\bseaux?\b").is_match(&target))
         || (source.contains("the paint") && target.contains("peinture"))
         || (source.contains("turnover")
             && jsre!(r"\b(renversements?|chiffre d.affaires)\b").is_match(&target))
-        || (source.contains("three ball") && target.contains("trois balles"))
+        || (jsre!(r"\bthree[- ]ball\b").is_match(&source) && target.contains("trois balles"))
         || (source.contains("off the glass") && target.contains("vitre"))
-        || (source.contains("boards") && target.contains("planches"))
+        || (jsre!(r"\bboards\b").is_match(&source)
+            && !source.contains("advertising boards")
+            && target.contains("planches"))
+        || (jsre!(r"\bblocks\b").is_match(&source)
+            && !source.contains("blocks away")
+            && !source.contains("blocks the")
+            && jsre!(r"\bblocs\b").is_match(&target))
 }
 
 /// Une phrase par le modèle de traduction pur : deux essais. Une traduction
@@ -2878,6 +2891,15 @@ mod tests {
             "une autre perte de balle"
         ));
         assert!(!literal_basket("a bucket of water", "un seau d’eau"));
+        let stats = basketball_terms("Three assists and two free-throws");
+        assert_eq!(stats[0], ("assists", "passes décisives"));
+        assert_eq!(stats[1], ("free-throws", "lancers francs"));
+        assert!(!literal_basket("billboards", "planches"));
+        assert!(!literal_basket("two blocks away", "deux blocs plus loin"));
+        assert!(repair_score("three blocks", "trois blocs", None) > 0);
+        assert_eq!(repair_score("three blocks", "trois contres", None), 0);
+        let plain = build_plain_message("Ten boards", &[], "gemma", None, None);
+        assert!(plain.contains("« boards » se traduit par « rebonds »"));
     }
 
     #[test]

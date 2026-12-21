@@ -378,6 +378,9 @@ impl VoiceRegistry {
     /// place, rejoignent le commentateur le plus proche. `prev` : rattachements
     /// déjà faits, jamais défaits ; seules les voix nouvelles sont placées.
     pub fn dub_speakers(&self, prev: &DubSpeakerMap, max: usize) -> DubSpeakerMap {
+        if self.is_empty() {
+            return prev.clone();
+        }
         let mut map = prev.clone();
         map.retain(|k, _| (*k as usize) < self.voices.len());
         let mut order: Vec<u32> = (0..self.voices.len() as u32)
