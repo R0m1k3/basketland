@@ -639,6 +639,7 @@ struct Running {
     id: u64,
     job: Job,
     progress: Option<CommentaryProgress>,
+    dub_parallel: bool,
     /// Premier avancement en tronçons de ce travail : (instant en ms, tronçons
     /// faits). Sert à estimer le temps restant.
     pace: Option<(f64, f64)>,
@@ -1070,6 +1071,17 @@ impl Commentary {
         self.st().running.as_ref().map(|r| r.job.match_id)
     }
 
+    /// Le doublage ne peut rejoindre que le travail qui a vérifié la mémoire
+    /// de la carte après sa première publication. Toute relance repart à zéro.
+    pub(crate) fn translation_blocking_dub(&self, match_id: i64) -> Option<i64> {
+        let st = self.st();
+        let r = st.running.as_ref()?;
+        if r.dub_parallel && r.job.match_id == match_id && !r.signal.is_aborted() {
+            return None;
+        }
+        Some(r.job.match_id)
+    }
+
     fn running_ok_id(&self) -> Option<String> {
         self.st().running.as_ref().and_then(|r| r.ok_id.clone())
     }
@@ -1421,6 +1433,7 @@ impl Commentary {
                     job: job.clone(),
                     progress: None,
                     pace: None,
+                    dub_parallel: false,
                     signal: signal.clone(),
                     preempted: false,
                     stopped: false,

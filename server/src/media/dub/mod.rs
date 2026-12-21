@@ -10,9 +10,9 @@
 //! renommé) et publiée en base (`dub_chunks`). Le lecteur baisse la VO à 20 %
 //! pendant la parole française (« voix off »).
 //!
-//! GPU PARTAGÉ : le moteur de voix tourne sur la carte de Whisper, jamais en
-//! même temps qu'une traduction ou une analyse vidéo : une traduction qui
-//! démarre fait céder le doublage ([`Dub::release_gpu_for_translation`]) ;
+//! Le moteur de voix peut rejoindre la traduction de son propre match après
+//! publication et contrôle de la mémoire GPU. Une analyse ou une nouvelle
+//! traduction garde la priorité ([`Dub::release_gpu_for_translation]) ;
 //! un doublage demandé fait attendre les traductions de fond des autres
 //! matchs ([`Dub::gpu_reservations`]). PAS DE DOUBLAGE AUTOMATIQUE : seule la
 //! demande explicite ([`Dub::request`]) le lance. Un seul doublage à la fois ;
@@ -694,8 +694,8 @@ impl Dub {
 
     /// `gpuHolder` : ce qui occupe le GPU, vu depuis le match `match_id`.
     fn gpu_holder(&self, match_id: i64) -> Option<&'static str> {
-        if let Some(c) = self.0.commentary.activity().running {
-            return Some(if c.match_id == match_id {
+        if let Some(id) = self.0.commentary.translation_blocking_dub(match_id) {
+            return Some(if id == match_id {
                 "la traduction de ce match"
             } else {
                 "la traduction d’un autre match"
@@ -819,7 +819,7 @@ impl Dub {
         DubControl {
             yield_reason: Arc::new(move || {
                 let d = Dub(w.upgrade()?);
-                if d.gpu_busy() {
+                if d.gpu_holder(id).is_some() {
                     return Some(DubYield::Gpu);
                 }
                 let c = d.commentary();
@@ -950,37 +950,31 @@ impl Dub {
                 if self.disabled_reason().is_some() {
                     st.queue.clear();
                 }
-                if !st.queue.is_empty() && self.gpu_busy() {
-                    self.schedule_repump(); // GPU pris : on attend sa libération
-                } else {
-                    while st.running.is_none() && !st.queue.is_empty() {
-                        // Un travail qui attend ses sous-titres, ou dont l'administrateur
-                        // lit un autre match, reste en file.
-                        let Some(i) = st
-                            .queue
-                            .iter()
-                            .position(|j| !self.must_wait(j) && !self.waits_for_subtitles(j))
-                        else {
-                            self.schedule_repump();
-                            break;
-                        };
-                        let job = st.queue.remove(i);
-                        if !self.has_work(job.match_id) {
-                            continue;
-                        }
-                        st.next_id += 1;
-                        let id = st.next_id;
-                        let signal = AbortSignal::new();
-                        st.running = Some(Running {
-                            id,
-                            job: job.clone(),
-                            progress: None,
-                            signal: signal.clone(),
-                            gpu_yield: false,
-                            stopped: false,
-                        });
-                        start = Some((id, job, signal));
+                while st.running.is_none() && !st.queue.is_empty() {
+                    let Some(i) = st.queue.iter().position(|j| {
+                        self.gpu_holder(j.match_id).is_none()
+                            && !self.must_wait(j)
+                            && !self.waits_for_subtitles(j)
+                    }) else {
+                        self.schedule_repump();
+                        break;
+                    };
+                    let job = st.queue.remove(i);
+                    if !self.has_work(job.match_id) {
+                        continue;
                     }
+                    st.next_id += 1;
+                    let id = st.next_id;
+                    let signal = AbortSignal::new();
+                    st.running = Some(Running {
+                        id,
+                        job: job.clone(),
+                        progress: None,
+                        signal: signal.clone(),
+                        gpu_yield: false,
+                        stopped: false,
+                    });
+                    start = Some((id, job, signal));
                 }
             }
             start
@@ -1350,7 +1344,7 @@ impl Dub {
             self.0.commentary.yield_to_dub(match_id);
         }
         let message = if r.queued && !r.started && translation.is_some() {
-            "Doublage demandé : la traduction des commentaires passe d’abord".to_string()
+            "Doublage demandé, traduction des commentaires en cours".to_string()
         } else {
             r.message.clone()
         };
@@ -1378,7 +1372,9 @@ impl Dub {
                 st.queue.iter().map(|j| j.match_id).collect::<Vec<_>>(),
             )
         };
-        let waiting_for_gpu = running.is_none() && !queued.is_empty() && self.gpu_busy();
+        let waiting_for_gpu = running.is_none()
+            && !queued.is_empty()
+            && queued.iter().all(|&id| self.gpu_holder(id).is_some());
         DubActivity {
             running: running.map(|(match_id, done, total)| DubRunningActivity {
                 match_id,
@@ -1454,7 +1450,7 @@ impl Dub {
         }
         if let Some((position, job)) = waiting_job {
             let reason = if self.waits_for_subtitles(&job) {
-                "traduction des commentaires en cours : le doublage suivra".to_string()
+                "en attente des prochains sous-titres français".to_string()
             } else if let Some(h) = self.gpu_holder(match_id) {
                 format!("en attente du GPU : {h} passe d’abord, le doublage reprend ensuite")
             } else if any_running {

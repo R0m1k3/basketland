@@ -433,6 +433,11 @@ pub async fn extract_hls_chunk_parallel(
     o: &ExtractOptions,
 ) -> Result<String, String> {
     let t0 = std::time::Instant::now();
+    // Même URL déjà reconnue lors du premier tronçon : inutile de relire
+    // le début de la vidéo pour rechercher une playlist à chaque extraction.
+    if super::mp4_audio::cached_index(source_url).is_some() {
+        return Err("pas une playlist HLS (MP4 déjà indexé)".into());
+    }
     let src = std::path::PathBuf::from(format!("{out_file}.src.ts"));
     let stats = super::hls_fetch::fetch_range(
         source_url,
