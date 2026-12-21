@@ -565,10 +565,7 @@ impl Work<'_> {
         for i in 1..ids.len().saturating_sub(1) {
             let prev = &ch.cues[i - 1];
             let next = &ch.cues[i + 1];
-            if ids[i].is_none()
-                && ids[i - 1] == ids[i + 1]
-                && next.start_ts - prev.end_ts <= 1.5
-            {
+            if ids[i].is_none() && ids[i - 1] == ids[i + 1] && next.start_ts - prev.end_ts <= 1.5 {
                 ids[i] = ids[i - 1];
             }
         }

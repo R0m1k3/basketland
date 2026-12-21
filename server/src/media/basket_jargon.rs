@@ -314,7 +314,10 @@ pub(crate) fn basketball_terms(en: &str) -> Vec<(&str, &'static str)> {
             ("finger_roll", "finger roll"),
             ("shot_clock", "chronomètre des tirs"),
             ("free throws", "lancers francs"),
-            ("two for two on the free throws", "deux sur deux aux lancers francs"),
+            (
+                "two for two on the free throws",
+                "deux sur deux aux lancers francs",
+            ),
             ("free throw line", "ligne des lancers francs"),
             ("free throw", "lancer franc"),
             ("loose ball", "ballon disputé"),
