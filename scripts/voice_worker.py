@@ -20,8 +20,8 @@ par ligne, une réponse par ligne (même famille que scripts/whisper_worker.py) 
   ← {"id": n, "ok": false, "error": "…"}   (le processus continue)
 
 - `voice` : l'extrait est coupé EXACTEMENT à [start, end] du fichier (ffmpeg :
-  ogg, m4a, wav… quel que soit le format), sans marge ; seul un fondu de 20 ms
-  aux deux bords évite le clic. La foule et la musique sont retirées avant le
+  ogg, m4a, wav… quel que soit le format), sans inclure les mots voisins. Un fondu de 20 ms
+  aux deux bords et 120 ms de silence final isolent la voix de référence. La foule et la musique sont retirées avant le
   clonage (DeepFilterNet, binaire `deep-filter`, processeur, ≈ 1 s) : sinon le
   clone reproduit le bruit de fond dans chaque réplique. Sans le binaire,
   l'extrait brut sert (signalé dans le journal). La voix (codes du codec + transcription) reste
@@ -67,6 +67,8 @@ MODEL = "software-mansion/Reverb-TTS"
 LOCK = threading.Lock()
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 FADE_SEC = 0.02
+REF_TAIL_MS = 120
+OUTPUT_FADE_SEC = 0.006
 TARGET_RMS = 10 ** (-20 / 20)
 PEAK_MAX = 10 ** (-1 / 20)
 REF_MIN, REF_WARN, REF_MAX = 1.0, 12.0, 20.0
@@ -178,15 +180,23 @@ def fetch(on_progress=None) -> str:
 # ------------------------------------------------------------------ audio
 
 
-def fade_edges(x, sr: int):
+def fade_edges(x, sr: int, seconds: float = FADE_SEC):
     import numpy as np
 
-    n = min(int(FADE_SEC * sr), len(x) // 2)
+    n = min(round(seconds * sr), len(x) // 2)
     if n > 0:
         ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
         x[:n] *= ramp
         x[-n:] *= ramp[::-1]
     return x
+
+
+def prepare_reference(x, sr: int):
+    """Sépare la fin du modèle vocal de la première syllabe à synthétiser."""
+    import numpy as np
+
+    # Ne pas prélever la suite du replay, qui peut contenir un autre mot.
+    return np.pad(fade_edges(x, sr), (0, round(sr * REF_TAIL_MS / 1000)))
 
 
 def cut_reference(path: str, start: float, end: float, sr: int):
@@ -348,7 +358,7 @@ class Worker:
         st = os.stat(file)
         fp = {"file": os.path.abspath(file), "size": st.st_size, "mtime": st.st_mtime_ns,
               "start": round(start, 4), "end": round(end, 4), "text": text, "language": language, "variant": variant(),
-              "clean": CLEAN}
+              "clean": CLEAN, "tail_ms": REF_TAIL_MS}
         if self.prints.get(key) == fp and key in self.voices:
             v = self.voices[key]
             return {"ok": True, "duration": round(v.duration, 3), "cached": True}
@@ -368,7 +378,7 @@ class Worker:
             x = y
         if end - start > REF_WARN:
             log(f"voix {key} : référence de {end - start:.1f} s (idéal 3 à 10 s)")
-        x = fade_edges(x, self.sr)
+        x = prepare_reference(x, self.sr)
         t = time.time()
         v = self.tts.voice(x, text, language=language, sample_rate=self.sr)
         self.voices[key], self.prints[key] = v, fp
@@ -457,7 +467,8 @@ class Worker:
             audio = audio[: int(limit * self.sr)].copy()
             n = min(int(0.05 * self.sr), len(audio))
             audio[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)
-        audio = normalize(audio)
+        # Retour au zéro aux deux bords, sans déplacer ni raccourcir la réplique.
+        audio = fade_edges(normalize(audio), self.sr, OUTPUT_FADE_SEC)
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         part = out + ".part"
         try:
