@@ -43,7 +43,9 @@ class VoiceBatch(unittest.TestCase):
         ]
         numpy = SimpleNamespace(asarray=lambda v, dtype: v, float32=float, isfinite=lambda v: v)
         modules = {"numpy": numpy, "soundfile": SimpleNamespace(write=write)}
-        for p in (patch.dict(sys.modules, modules), patch.object(worker, "normalize", lambda x: x)):
+        self.fade = Mock(side_effect=lambda audio, sr, seconds: audio)
+        for p in (patch.dict(sys.modules, modules), patch.object(worker, "normalize", lambda x: x),
+                  patch.object(worker, "fade_edges", self.fade)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -54,6 +56,7 @@ class VoiceBatch(unittest.TestCase):
         generate = self.w.tts.generate
         generate.return_value = [Wave(100), Wave(180)]
         self.assertEqual(self.batch(), [1, 1.8])
+        self.assertEqual(self.fade.call_count, 2)
         generate.assert_called_once_with(["Il marque !", "Et le rebond !"], ["A", "B"], language="fr")
         self.assertEqual([Path(l["out"]).read_text() for l in self.lines], ["100", "180"])
 
@@ -77,6 +80,36 @@ class VoiceBatch(unittest.TestCase):
         self.w.voices.clear()
         with self.assertRaisesRegex(ValueError, "unknown voice"):
             self.batch()
+
+
+class VoiceEdges(unittest.TestCase):
+    def setUp(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("NumPy absent")
+        self.np = np
+
+    def test_reference_has_silent_tail(self):
+        for sr in (16000, 24000):
+            x = self.np.ones(sr, dtype=self.np.float32)
+            y = worker.prepare_reference(x, sr)
+            self.assertEqual(len(y), sr + round(sr * 0.120))
+            self.assertEqual(y[0], 0)
+            self.assertEqual(y[sr // 2], 1)
+            self.assertFalse(y[sr - 1:].any())
+            self.assertEqual(y.dtype, self.np.float32)
+
+    def test_short_output_fade_preserves_speech_and_timing(self):
+        for size in (0, 20, 24000):
+            x = self.np.ones(size, dtype=self.np.float32)
+            y = worker.fade_edges(x, 24000, worker.OUTPUT_FADE_SEC)
+            self.assertEqual(len(y), size)
+            if size:
+                self.assertEqual((y[0], y[-1]), (0, 0))
+                self.assertEqual(y[size // 2], 1)
+            if size > 300:
+                self.assertTrue((y[144:-144] == 1).all())
 
 
 if __name__ == "__main__":
