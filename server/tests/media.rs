@@ -55,6 +55,7 @@ const ENV_KEYS: &[&str] = &[
     "WHISPER_LOAD_TIMEOUT_MS",
     "OLLAMA_BIN",
     "OLLAMA_PORT",
+    "OLLAMA_PULL_IDLE_MS",
     "MODELS_DIR",
     "FAKE_LOG",
     "FAKE_PARAKEET_FAIL",
@@ -1531,6 +1532,12 @@ async fn ollama_embarque_cycle_de_vie() {
         s.ensure_model("inconnu", None, None).await.unwrap_err(),
         "Ollama : pull model manifest: file does not exist"
     );
+    // La vérification locale reste silencieuse plus longtemps que le délai réseau.
+    set("OLLAMA_PULL_IDLE_MS", "500");
+    s.ensure_model("verification-lente", None, None)
+        .await
+        .unwrap();
+    std::env::remove_var("OLLAMA_PULL_IDLE_MS");
     let steps: Arc<Mutex<Vec<(f64, f64)>>> = Arc::default();
     let s2 = steps.clone();
     let progress = move |d: f64, t: f64| s2.lock().unwrap().push((d, t));
