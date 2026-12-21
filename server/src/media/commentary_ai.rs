@@ -17,7 +17,7 @@
 //! (vérifié par `tests/media_node.rs` sur des sorties du code TypeScript).
 
 use super::abort::{is_aborted, sleep, wait_aborted, AbortSignal};
-use super::basket_jargon::{jargon_in, strip_jargon};
+use super::basket_jargon::{basketball_terms, jargon_in, strip_jargon};
 use super::commentary_cues::{parse_verbose_json, Transcript};
 use super::local_ai::{
     ai_client, embedded_ollama_available, embedded_ollama_url, embedded_whisper_available,
@@ -879,6 +879,8 @@ fn count(o: &TranslateContext, pick: impl Fn(&TranslateStats) -> &AtomicU64) {
 /// Contexte d'une traduction.
 #[derive(Clone, Default)]
 pub struct TranslateContext {
+    /// Début de réplique qui ne peut pas être traduit avec la précédente.
+    pub mt_breaks: Vec<i64>,
     /// Phrases du moteur MT, partagées uniquement pendant ce match.
     pub mt_cache: Option<Arc<MtCache>>,
     /// Mesures du travail en cours (facultatif).
@@ -932,6 +934,18 @@ pub fn build_user_message(
     if let Some(r) = roster.filter(|r| !r.full.is_empty()) {
         payload.insert("joueurs".into(), json!(r.full));
     }
+    let mut terms = Map::new();
+    for line in lines {
+        for (src, fr) in basketball_terms(&line.en) {
+            terms.insert(src.to_owned(), Value::from(fr));
+        }
+    }
+    if !terms.is_empty() {
+        payload.insert(
+            "lexique anglais-français du basket".into(),
+            Value::Object(terms),
+        );
+    }
     let jargon = jargon_in(&lines.iter().map(|l| l.en.as_str()).collect::<Vec<_>>());
     if !jargon.is_empty() {
         payload.insert("jargon".into(), json!(jargon));
@@ -978,6 +992,9 @@ pub fn build_plain_message(
     }
     if let Some(r) = roster.filter(|r| !r.full.is_empty()) {
         parts.push(format!("joueurs : {}", r.full.join(", ")));
+    }
+    for (src, fr) in basketball_terms(en) {
+        parts.push(format!("Au basket, « {src} » se traduit par « {fr} »."));
     }
     let jargon = jargon_in(&[en]);
     if !jargon.is_empty() {
@@ -2042,12 +2059,14 @@ async fn redo_line(
 }
 
 /// Consigne ajoutée pour reprendre une ligne mal traduite.
-const REPAIR_NOTE: &str = "Attention : la traduction précédente de cette ligne était fautive (mots restés en anglais, nom de joueur traduit ou oublié, caractères étrangers ou mots collés). Écris-la entièrement en français, sans aucun mot anglais : seuls restent les noms propres, recopiés exactement (un nom comme Green, White ou Smart ne se traduit jamais), et le jargon de basket d'usage en France (pick-and-roll, close-out, step-back, dunk, lay-up…). Aucun caractère chinois ni symbole parasite.";
+const REPAIR_NOTE: &str = "Attention : la traduction précédente de cette ligne était fautive (contresens sur le basket, mots restés en anglais, nom de joueur traduit ou oublié, caractères étrangers ou mots collés). Écris-la entièrement en français, sans aucun mot anglais : seuls restent les noms propres, recopiés exactement (un nom comme Green, White ou Smart ne se traduit jamais), et le jargon de basket d'usage en France (pick-and-roll, close-out, step-back, dunk, lay-up…). Aucun caractère chinois ni symbole parasite.";
 
 /// Défauts d'une traduction affichée : mots anglais restés, plus les joueurs
-/// perdus (nom traduit ou oublié). 0 : rien à reprendre.
+/// perdus et les contresens littéraux du basket. 0 : rien à reprendre.
 fn repair_score(en: &str, fr: &str, roster: Option<&RosterIndex>) -> usize {
-    english_leftovers(fr).len() + usize::from(!names_kept(en, fr, roster)) * 2
+    english_leftovers(fr).len()
+        + usize::from(!names_kept(en, fr, roster)) * 2
+        + usize::from(literal_basket(en, fr))
 }
 
 /// Une ligne à reprendre : non traduite, traduite avec de l'anglais resté, ou
@@ -2296,18 +2315,22 @@ pub fn is_hy_mt3(model: &str) -> bool {
 }
 
 /// Gabarit officiel de Hy-MT3 (« Default Translation », version anglaise),
-/// ou « Terminology » quand la phrase cite des joueurs de l'effectif : chaque
+/// ou « Terminology » pour le lexique basket et les noms de l'effectif. Chaque
 /// nom « se traduit » par lui-même, pour qu'un nom qui est aussi un mot
 /// anglais (Green, White, Smart…) ne soit pas traduit. Le modèle n'a pas de
 /// prompt système par défaut ; complétion brute avec ses jetons.
 pub fn hy_mt3_prompt(en: &str, names: &[String]) -> String {
-    let body = if names.is_empty() {
+    let terms = basketball_terms(en);
+    let body = if names.is_empty() && terms.is_empty() {
         format!("Translate the following text into French. Note that you should only output the translated result without any additional explanation:\n\n{en}")
     } else {
-        let refs: String = names
+        let mut refs: String = names
             .iter()
             .map(|n| format!("{n} translates to {n}\n"))
             .collect();
+        for (src, fr) in terms {
+            refs.push_str(&format!("{src} translates to {fr}\n"));
+        }
         format!("Reference the following translations:\n{refs}\nTranslate the following text into French. Note that you must ONLY output the translated result without any additional explanation:\n\n{en}")
     };
     format!("<|startoftext|>{body}<|extra_0|>")
@@ -2456,10 +2479,18 @@ pub async fn mt_complete(
 /// `groupSentences` : sous-titres consécutifs regroupés en phrases
 /// (ponctuation finale, 4 lignes ou 300 caractères au plus).
 pub fn group_sentences(lines: &[TranslateLine]) -> Vec<Vec<TranslateLine>> {
+    group_runs(lines, &[])
+}
+
+fn group_runs(lines: &[TranslateLine], breaks: &[i64]) -> Vec<Vec<TranslateLine>> {
     let mut groups = Vec::new();
     let mut cur: Vec<TranslateLine> = Vec::new();
     let mut len = 0;
     for l in lines {
+        if !cur.is_empty() && breaks.contains(&l.i) {
+            groups.push(std::mem::take(&mut cur));
+            len = 0;
+        }
         cur.push(l.clone());
         len += js::utf16_len(&l.en) + 1;
         if jsre!(r#"[.!?…]["»”')\]]*$"#).is_match(js::trim(&l.en)) || cur.len() >= 4 || len >= 300
@@ -2549,8 +2580,10 @@ async fn translate_cached(
     let result = cell
         .get_or_try_init(|| async {
             reused = false;
+            let roster = o.roster.as_ref();
+            let reusable = |fr: &str| names_kept(en, fr, roster) && !literal_basket(en, fr);
             match mt_translate_one(en, cfg, o).await {
-                Ok(Some(fr)) if names_kept(en, &fr, o.roster.as_ref()) => Ok(fr),
+                Ok(Some(fr)) if reusable(&fr) => Ok(fr),
                 other => Err(other),
             }
         })
@@ -2564,6 +2597,27 @@ async fn translate_cached(
         }
         Err(other) => other,
     }
+}
+
+/// Une mauvaise traduction ne se détecte pas par le français seul.
+fn literal_basket(en: &str, fr: &str) -> bool {
+    let source = en.to_ascii_lowercase();
+    let target = fr.to_lowercase();
+    (jsre!(r"\bbuckets?\b").is_match(&source)
+        && !jsre!(r"\bbuckets? of\b").is_match(&source)
+        && jsre!(r"\bseaux?\b").is_match(&target))
+        || (source.contains("the paint") && target.contains("peinture"))
+        || (source.contains("turnover")
+            && jsre!(r"\b(renversements?|chiffre d.affaires)\b").is_match(&target))
+        || (jsre!(r"\bthree[- ]ball\b").is_match(&source) && target.contains("trois balles"))
+        || (source.contains("off the glass") && target.contains("vitre"))
+        || (jsre!(r"\bboards\b").is_match(&source)
+            && !source.contains("advertising boards")
+            && target.contains("planches"))
+        || (jsre!(r"\bblocks\b").is_match(&source)
+            && !source.contains("blocks away")
+            && !source.contains("blocks the")
+            && jsre!(r"\bblocs\b").is_match(&target))
 }
 
 /// Une phrase par le modèle de traduction pur : deux essais. Une traduction
@@ -2580,9 +2634,14 @@ async fn mt_translate_one(
     let same = |fr: &str| o.previous.as_deref().is_some_and(|p| fold(p) == fold(fr));
     let attempts = if o.previous.is_some() { 3 } else { 2 };
     let mut fallback = None;
+    let mut literal = None;
     for _ in 0..attempts {
         let fr = mt_complete(en, cfg, o).await?;
         if !valid_translation(en, Some(&fr)) || same(&fr) {
+            continue;
+        }
+        if literal_basket(en, &fr) {
+            literal.get_or_insert(fr);
             continue;
         }
         if names_kept(en, &fr, roster) {
@@ -2590,7 +2649,7 @@ async fn mt_translate_one(
         }
         fallback.get_or_insert(fr);
     }
-    Ok(fallback)
+    Ok(fallback.or(literal))
 }
 
 /// `translateBatchMt` : phrase par phrase (`cfg.parallel` à la fois), puis
@@ -2602,7 +2661,7 @@ pub async fn translate_batch_mt(
     o: &TranslateContext,
 ) -> Result<Vec<TranslatedLine>, ServiceError> {
     o.release_held();
-    let groups = group_sentences(lines);
+    let groups = group_runs(lines, &o.mt_breaks);
     let next = AtomicUsize::new(0);
     let done: Mutex<std::collections::HashMap<i64, String>> = Mutex::new(Default::default());
     let (next_r, done_r, groups_r) = (&next, &done, &groups);
@@ -2801,6 +2860,46 @@ mod tests {
             b["prompt"],
             "<|startoftext|>Reference the following translations:\nGreen translates to Green\nWhite translates to White\n\nTranslate the following text into French. Note that you must ONLY output the translated result without any additional explanation:\n\nAnd Green finds White in the corner<|extra_0|>"
         );
+    }
+
+    #[test]
+    fn ne_pas_repartir_la_reponse_sur_les_deux_interlocuteurs() {
+        let lines = [1, 2, 3].map(|i| TranslateLine {
+            i,
+            en: "and".into(),
+            strong: false,
+        });
+        let groups = group_runs(&lines, &[2]);
+        assert_eq!(groups[0], lines[..1]);
+        assert_eq!(groups[1], lines[1..]);
+    }
+
+    #[test]
+    fn le_lexique_du_match_complete_les_noms_sans_traduire_le_voyage_des_supporters() {
+        let prompt = hy_mt3_prompt("Green: ten boards, three blocks.", &["Green".into()]);
+        assert!(prompt.contains("Green translates to Green"));
+        assert!(prompt.contains("boards translates to rebonds"));
+        assert!(prompt.contains("blocks translates to contres"));
+        assert_eq!(
+            basketball_terms("points in the paint"),
+            [("points in the paint", "points dans la raquette")]
+        );
+        assert!(basketball_terms("Fans traveling downtown to see the game").is_empty());
+        assert!(literal_basket("another turnover", "un autre renversement"));
+        assert!(!literal_basket(
+            "another turnover",
+            "une autre perte de balle"
+        ));
+        assert!(!literal_basket("a bucket of water", "un seau d’eau"));
+        let stats = basketball_terms("Three assists and two free-throws");
+        assert_eq!(stats[0], ("assists", "passes décisives"));
+        assert_eq!(stats[1], ("free-throws", "lancers francs"));
+        assert!(!literal_basket("billboards", "planches"));
+        assert!(!literal_basket("two blocks away", "deux blocs plus loin"));
+        assert!(repair_score("three blocks", "trois blocs", None) > 0);
+        assert_eq!(repair_score("three blocks", "trois contres", None), 0);
+        let plain = build_plain_message("Ten boards", &[], "gemma", None, None);
+        assert!(plain.contains("« boards » se traduit par « rebonds »"));
     }
 
     #[test]

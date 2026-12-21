@@ -51,6 +51,9 @@ pub struct VoiceTurn {
 
 impl VoiceTurn {
     pub fn to_json(&self) -> Value {
+        if self.emb.is_empty() {
+            return json!({ "start": self.start, "end": self.end, "overlap": true });
+        }
         json!({ "start": self.start, "end": self.end, "emb": self.emb })
     }
 
@@ -58,6 +61,14 @@ impl VoiceTurn {
     pub fn from_json(v: &Value) -> Option<VoiceTurn> {
         let start = v.get("start")?.as_f64()?;
         let end = v.get("end")?.as_f64()?;
+        // Intervalle à plusieurs voix, sans empreinte exploitable pour le clonage.
+        if v.get("overlap").and_then(Value::as_bool) == Some(true) && end > start {
+            return Some(VoiceTurn {
+                start,
+                end,
+                emb: Vec::new(),
+            });
+        }
         let emb = v
             .get("emb")?
             .as_array()?
@@ -148,6 +159,20 @@ impl VoiceRegistry {
             .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
+    /// Un mot bref peut retrouver une voix connue sans modifier son centre.
+    /// En cas de doute entre deux personnes, garder la prise non attribuée.
+    fn confident_voice(&self, e: &[f32]) -> Option<u32> {
+        let (k, score) = self.nearest(e)?;
+        let other = self
+            .voices
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != k as usize)
+            .map(|(_, v)| dot(&normed(&v.sum), e))
+            .fold(0.0_f32, f32::max);
+        (score >= 0.40 && score - other >= 0.12).then_some(k)
+    }
+
     fn feed(&mut self, k: u32, center: &[f32], seconds: f64) {
         let voice = &mut self.voices[k as usize];
         add_scaled(&mut voice.sum, center, seconds.min(MAX_WEIGHT));
@@ -167,7 +192,7 @@ impl VoiceRegistry {
         let mut groups: Vec<Group> = turns
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.duration() >= RELIABLE_SEC)
+            .filter(|(_, t)| !t.emb.is_empty() && t.duration() >= RELIABLE_SEC)
             .map(|(i, t)| {
                 let mut sum = Vec::new();
                 add_scaled(&mut sum, &embs[i], t.duration());
@@ -224,11 +249,8 @@ impl VoiceRegistry {
 
         // 3. Prises de parole courtes (ou restées sans voix) : la plus proche.
         for (i, e) in embs.iter().enumerate() {
-            if labels[i].is_none() {
-                labels[i] = self
-                    .nearest(e)
-                    .filter(|(_, s)| *s >= KNOWN_SIM)
-                    .map(|(k, _)| k);
+            if labels[i].is_none() && !e.is_empty() {
+                labels[i] = self.confident_voice(e);
             }
         }
         self.chunks.insert(chunk, labels.clone());
@@ -327,6 +349,27 @@ impl VoiceRegistry {
         self.voices.get(k as usize).map_or(0.0, |v| v.seconds)
     }
 
+    /// Seconde écoute au doublage, lorsque le registre est plus riche.
+    /// Seules les empreintes initialement inconnues sont réexaminées.
+    pub(crate) fn dub_labels(&self, chunk: usize, turns: &[VoiceTurn]) -> Option<Vec<Option<u32>>> {
+        let labels = self
+            .chunk_labels(chunk)
+            .filter(|l| l.len() == turns.len())?;
+        Some(
+            labels
+                .iter()
+                .zip(turns)
+                .map(|(label, turn)| {
+                    if turn.emb.is_empty() {
+                        None
+                    } else {
+                        label.or_else(|| self.confident_voice(&normed(&turn.emb)))
+                    }
+                })
+                .collect(),
+        )
+    }
+
     /// Regroupe les voix du registre en au plus `max` commentateurs, sur tout
     /// le match : les voix assez parlantes (≥ [`DUB_SMALL_SEC`]) d'abord, la
     /// plus bavarde en premier ; chacune rejoint le commentateur qui lui
@@ -335,7 +378,11 @@ impl VoiceRegistry {
     /// place, rejoignent le commentateur le plus proche. `prev` : rattachements
     /// déjà faits, jamais défaits ; seules les voix nouvelles sont placées.
     pub fn dub_speakers(&self, prev: &DubSpeakerMap, max: usize) -> DubSpeakerMap {
+        if self.is_empty() {
+            return prev.clone();
+        }
         let mut map = prev.clone();
+        map.retain(|k, _| (*k as usize) < self.voices.len());
         let mut order: Vec<u32> = (0..self.voices.len() as u32)
             .filter(|k| !map.contains_key(k))
             .collect();
@@ -365,6 +412,11 @@ impl VoiceRegistry {
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             let target = match nearest {
                 Some((s, sim)) if sim >= DUB_MERGE_SIM => s,
+                // Une voix déjà confirmée mais très différente ne doit pas
+                // rester collée au premier commentateur dès le premier tronçon.
+                Some((_, sim)) if sim < 0.25 && v.seconds >= NEW_VOICE_SEC && count < max => {
+                    count as u32
+                }
                 _ if v.seconds >= DUB_SMALL_SEC && count < max => count as u32,
                 Some((s, _)) => s,
                 None => 0,
@@ -379,12 +431,19 @@ impl VoiceRegistry {
 /// (les prises de parole sont faites des mots eux-mêmes, à 0,1 s près).
 fn word_voice(w: &AsrWord, turns: &[VoiceTurn], labels: &[Option<u32>]) -> Option<u32> {
     let mid = (w.start + w.end) / 2.0;
+    if turns
+        .iter()
+        .any(|t| t.emb.is_empty() && mid >= t.start && mid < t.end)
+    {
+        return None;
+    }
     turns
         .iter()
         .zip(labels)
+        .filter(|(t, _)| !t.emb.is_empty())
         .filter(|(t, _)| mid >= t.start - 0.1 && mid <= t.end + 0.1)
         .min_by(|(a, _), (b, _)| {
-            let d = |t: &VoiceTurn| (mid - (t.start + t.end) / 2.0).abs();
+            let d = |t: &VoiceTurn| (t.start - mid).max(mid - t.end).max(0.0);
             d(a).total_cmp(&d(b))
         })
         .and_then(|(_, l)| *l)
@@ -453,6 +512,24 @@ mod tests {
             vec![Some(1), Some(0)]
         );
         assert_eq!(r.len(), 2);
+    }
+
+    #[test]
+    fn le_chevauchement_ne_cree_pas_de_voix_et_une_interjection_peut_etre_reconnue_apres() {
+        let mut r = VoiceRegistry::default();
+        let mix = VoiceTurn::from_json(&json!({"start":1,"end":6,"overlap":true})).unwrap();
+        assert_eq!(VoiceTurn::from_json(&mix.to_json()).unwrap(), mix);
+        let turns = [turn(0.0, 0.9, 1), mix];
+        assert_eq!(r.label_chunk(0, &turns), [None, None]);
+        assert!(r.is_empty());
+        r.label_chunk(1, &[turn(0.0, 5.0, 0), turn(5.0, 9.5, 1)]);
+        assert_eq!(r.dub_labels(0, &turns).unwrap(), [Some(1), None]);
+        assert_eq!(r.chunk_labels(0).unwrap(), [None, None]);
+        let map = r.dub_speakers(&DubSpeakerMap::new(), 4);
+        assert_ne!(map[&0], map[&1]);
+        let mut both = emb(0, 0.0);
+        both[1] = 1.0;
+        assert_eq!(r.confident_voice(&normed(&both)), None);
     }
 
     #[test]

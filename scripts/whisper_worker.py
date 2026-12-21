@@ -237,23 +237,128 @@ def turns_of(words) -> list:
     return turns
 
 
+# Les trois numéros de pyannote sont locaux à une fenêtre de 10 s.
+# On ne garde que les coupures et les zones de parole simultanée.
+_SEGMENTER = None
+_SEGMENT_FAILED = False
+
+
+def voice_regions(audio):
+    global _SEGMENTER, _SEGMENT_FAILED
+    if _SEGMENT_FAILED or os.getenv("COMMENTARY_SEGMENTATION", "1").strip() == "0":
+        return None
+    try:
+        import numpy as np
+        import onnxruntime as ort
+
+        if _SEGMENTER is None:
+            import hashlib
+            from pathlib import Path
+            from huggingface_hub import hf_hub_download
+
+            path = hf_hub_download(
+                "onnx-community/pyannote-segmentation-3.0", "onnx/model.onnx",
+                revision="733a93b6473d019a773298e08cefa686894b1854",
+            )
+            data = Path(path).read_bytes()
+            if hashlib.sha256(data).hexdigest() != "057ee564753071c0b09b5b611648b50ac188d50846bff5f01e9f7bbf1591ea25":
+                raise ValueError("modèle de segmentation inattendu")
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 2
+            opts.inter_op_num_threads = 1
+            _SEGMENTER = ort.InferenceSession(data, opts, providers=["CPUExecutionProvider"])
+            log("segmentation des voix prête")
+        cuts, mixed = [], []
+        # 2 s de contexte de chaque côté. Les fenêtres ne partagent pas les identités.
+        for pos in range(0, len(audio), 6 * SR):
+            start = max(0, min(pos - 2 * SR, len(audio) - 10 * SR))
+            x = audio[start:start + 10 * SR]
+            if len(x) < 10 * SR:
+                x = np.pad(x, (0, 10 * SR - len(x)))
+            scores = _SEGMENTER.run(None, {"input_values": x[None, None, :]})[0][0]
+            if scores.shape != (589, 7):
+                raise ValueError("dimensions de segmentation inattendues")
+            lo, hi = pos / SR, min(len(audio) / SR, pos / SR + 6)
+            for a, b, overlap in boundaries(scores.argmax(axis=1), start / SR):
+                if overlap:
+                    if a < hi and b > lo:
+                        mixed.append((max(a, lo), min(b, hi)))
+                elif lo <= a < hi:
+                    cuts.append(a)
+        return cuts, mixed
+    except Exception as exc:
+        _SEGMENT_FAILED = True
+        log(f"segmentation indisponible ({type(exc).__name__}), découpage par pauses")
+        return None
+
+
+def boundaries(labels, offset):
+    """Trames de 270 échantillons, classes 1–3 seules et 4–6 à deux voix."""
+    from itertools import groupby
+
+    last, i = None, 0
+    for label, run in groupby(labels):
+        n = sum(1 for _ in run)
+        a = offset + (i * 270 + 360) / SR
+        i += n
+        b = offset + (i * 270 + 360) / SR
+        if label >= 4 and n >= 7:
+            yield a, b, True
+        elif 1 <= label <= 3 and n >= 14:
+            if last is not None and label != last:
+                yield a, a, False
+            last = label
+
+
+def segmented_turns(words, cuts, mixed):
+    """Un mot entier à la fois. Une empreinte ne traverse jamais une zone mixte."""
+    from bisect import bisect_right
+
+    # Même sans pause, deux numéros locaux ne partagent pas d'empreinte.
+    limits = sorted(cuts + [x for pair in mixed for x in pair])
+    turns = []
+    prev = None
+    for w in words:
+        mid = (w["start"] + w["end"]) * 0.5
+        slot = bisect_right(limits, mid)
+        if any(a <= mid < b for a, b in mixed):
+            continue
+        a = max(w["start"], limits[slot - 1]) if slot else w["start"]
+        b = min(w["end"], limits[slot]) if slot < len(limits) else w["end"]
+        if b <= a:
+            continue
+        if prev == slot and a - turns[-1][1] < TURN_GAP and b - turns[-1][0] <= TURN_MAX:
+            turns[-1][1] = max(turns[-1][1], b)
+        else:
+            turns.append([a, b])
+        prev = slot
+    return turns
+
+
 def voice_turns(audio, words) -> list:
     """`[{start, end, emb}]` : empreinte (arrondie au millième) de chaque prise de parole."""
     embed = voice_embedder()
     if embed is None:
         return []
     total = len(audio) / SR
-    out = []
-    for start, end in turns_of(words):
+    regions = voice_regions(audio) if words else None
+    cuts, mixed = regions or ([], [])
+    turns = segmented_turns(words, cuts, mixed) if regions else turns_of(words)
+    out = [{"start": round(a, 3), "end": round(b, 3), "overlap": True} for a, b in mixed]
+    for start, end in turns:
         a, b = start, end
-        if b - a < EMBED_MIN:
+        if regions and (cuts or mixed):
+            # Ne jamais ajouter au mot bref le son du voisin ou d’un chevauchement.
+            if b - a < 0.35:
+                continue
+        elif b - a < EMBED_MIN:
             mid = (a + b) / 2
             a = max(0.0, min(mid - EMBED_MIN / 2, total - EMBED_MIN))
             b = min(total, a + EMBED_MIN)
         e = embed(audio[int(a * SR) : int(b * SR)])
         if e is not None:
             out.append({"start": round(start, 3), "end": round(end, 3), "emb": [round(float(v), 3) for v in e]})
-    return out
+    return sorted(out, key=lambda t: t["start"])
 
 
 def to_verbose(segments, info) -> dict:

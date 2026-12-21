@@ -886,7 +886,8 @@ pub fn build_cues(input: &[AsrWord], opts: &CueOptions) -> Vec<Cue> {
                 _ => false,
             };
             // Un autre commentateur prend la parole : nouvelle ligne.
-            let other_voice = matches!((prev.speaker, w.speaker), (Some(a), Some(b)) if a != b);
+            let last_voice = cur.iter().rev().find_map(|word| word.speaker);
+            let other_voice = matches!((last_voice, w.speaker), (Some(a), Some(b)) if a != b);
             if gap >= o.hard_gap || other_voice {
                 groups.push(std::mem::take(&mut cur));
             } else if too_long(&cur, &w) {
@@ -1011,6 +1012,17 @@ mod tests {
     //! vérifiée par tests/media_node.rs.
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn un_mot_inconnu_ne_fusionne_pas_deux_commentateurs() {
+        let mut ws = words("He shoots Yes!", 0.0, 0.3, 0.28);
+        ws[0].speaker = Some(0);
+        ws[2].speaker = Some(1);
+        let cues = build_cues(&ws, &CueOptions::default());
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].speaker, Some(0));
+        assert_eq!(cues[1].speaker, Some(1));
+    }
 
     fn words(text: &str, t0: f64, step: f64, len: f64) -> Vec<AsrWord> {
         text.split(' ')

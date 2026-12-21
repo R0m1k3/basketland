@@ -294,6 +294,108 @@ pub fn strip_jargon(s: &str) -> String {
     compiled().any.replace_all(s, " ").into_owned()
 }
 
+/// Traductions propres au commentaire sportif, seulement quand la forme
+/// anglaise est présente. Les expressions composées passent avant les mots.
+pub(crate) fn basketball_terms(en: &str) -> Vec<(&str, &'static str)> {
+    static TABLE: OnceLock<Vec<(Regex, &str)>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        [
+            ("paint area", "raquette"),
+            ("in the paint", "dans la raquette"),
+            ("into the paint", "dans la raquette"),
+            ("points in the paint", "points dans la raquette"),
+            ("three_ball", "tir à trois points"),
+            ("three_pointer", "tir à trois points"),
+            ("from downtown", "à trois points"),
+            ("hits the triple", "marque à trois points"),
+            ("from deep", "de loin"),
+            ("beyond the arc", "derrière la ligne à trois points"),
+            ("off the glass", "avec la planche"),
+            ("finger_roll", "finger roll"),
+            ("shot_clock", "chronomètre des tirs"),
+            ("free_throws", "lancers francs"),
+            (
+                "two for two on the free throws",
+                "deux sur deux aux lancers francs",
+            ),
+            ("free_throw line", "ligne des lancers francs"),
+            ("free_throw", "lancer franc"),
+            ("loose ball", "ballon disputé"),
+            ("offensive board", "rebond offensif"),
+            ("defensive board", "rebond défensif"),
+            ("offensive boards", "rebonds offensifs"),
+            ("defensive boards", "rebonds défensifs"),
+            ("boards", "rebonds"),
+            ("blocks", "contres"),
+            ("blocked shot", "tir contré"),
+            ("turnovers", "pertes de balle"),
+            ("turnover", "perte de balle"),
+            ("assists", "passes décisives"),
+            ("the assist", "la passe décisive"),
+            ("an assist", "une passe décisive"),
+            ("fouled out", "exclu pour fautes"),
+            ("in foul trouble", "pénalisé par les fautes"),
+            ("shooting foul", "faute sur un tir"),
+            ("steals", "interceptions"),
+            ("the steal", "l’interception"),
+            ("gets the steal", "réussit l’interception"),
+            ("a steal", "une interception"),
+            ("bucket", "panier"),
+            ("buckets", "paniers"),
+            ("at the rim", "près du cercle"),
+            ("to the rim", "vers le cercle"),
+            ("fast break", "contre-attaque"),
+            ("out of bounds", "en touche"),
+            ("put_back", "claquette"),
+            ("second_chance points", "points sur seconde chance"),
+            ("double_team", "prise à deux"),
+            ("shot clock violation", "violation des 24 secondes"),
+            ("offensive foul", "faute offensive"),
+            ("technical foul", "faute technique"),
+            ("jump ball", "entre-deux"),
+            ("shooting from the field", "réussite aux tirs"),
+            ("three_point play", "action à trois points"),
+            ("four_point play", "action à quatre points"),
+            ("from three_point range", "à trois points"),
+            ("on the shot_clock", "à l’horloge des tirs"),
+            ("field goals", "paniers marqués dans le jeu"),
+            ("field goal percentage", "pourcentage de réussite aux tirs"),
+            ("lay_up", "lay-up"),
+            ("pick_(?:and|n|&)_roll", "pick-and-roll"),
+            ("alley_oop", "alley-oop"),
+            ("step_back", "step-back"),
+            ("catch_and_shoot", "catch-and-shoot"),
+            ("fade_away", "fadeaway"),
+            ("pull_up jumper", "tir en sortie de dribble"),
+        ]
+        .into_iter()
+        .map(|(pat, fr)| (Regex::new(&format!("(?i){}", compile(pat))).unwrap(), fr))
+        .collect()
+    });
+    let lower = en.to_ascii_lowercase();
+    let mut hits: Vec<_> = table
+        .iter()
+        .filter_map(|(re, fr)| re.find(en).map(|m| (m, *fr)))
+        .filter(|(_, fr)| match *fr {
+            "panier" | "paniers" => !lower.contains("bucket of") && !lower.contains("buckets of"),
+            "contres" => !lower.contains("blocks away") && !lower.contains("blocks the"),
+            "rebonds" => !lower.contains("advertising boards"),
+            _ => true,
+        })
+        .collect();
+    hits.sort_by_key(|(m, _)| (m.start(), std::cmp::Reverse(m.len())));
+    let mut end = 0;
+    let mut terms = Vec::new();
+    for (m, fr) in hits {
+        if m.start() >= end {
+            terms.push((m.as_str(), fr));
+            end = m.end();
+        }
+    }
+    terms.truncate(8);
+    terms
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

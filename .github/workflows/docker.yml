@@ -135,6 +135,7 @@ jobs:
           ffmpeg -version
           ffprobe -version
           python3 --version
+          python3 scripts/tests/test_speaker_turns.py
           cargo test --manifest-path server/Cargo.toml --locked --features ocr --lib media::dub::
           cargo test --manifest-path server/Cargo.toml --locked --features ocr --test dub
 

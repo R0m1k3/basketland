@@ -175,7 +175,6 @@ struct Work<'a> {
     stream: Option<StreamInfo>,
     /// Mots et prises de parole du match (chargés au premier besoin de référence).
     words: Option<RefData>,
-    last_speaker: u32,
     dubbed: usize,
     overruns: usize,
     failed_cues: usize,
@@ -546,22 +545,31 @@ impl Work<'_> {
         r
     }
 
-    /// Commentateur du doublage de chaque sous-titre : celui de sa voix dans le
-    /// registre ; voix inconnue : le même que le sous-titre d'avant.
-    fn cue_speakers(&mut self, cues: &[CommentaryCueRow]) -> Vec<Option<i64>> {
-        let mut out = Vec::with_capacity(cues.len());
-        let mut prev = self.last_speaker;
-        for c in cues {
-            let sp = c
-                .speaker
-                .and_then(|k| u32::try_from(k).ok())
-                .and_then(|k| self.state.map.get(&k).copied())
-                .unwrap_or(prev);
-            prev = sp;
-            out.push(Some(i64::from(sp)));
+    /// La proximité d'une réplique se mesure dans la vidéo, jamais dans
+    /// l'ordre de traitement (qui peut changer quand le spectateur avance).
+    fn cue_speakers(&self, ch: &PlannedChunk, reg: &VoiceRegistry) -> Vec<Option<i64>> {
+        let map = &self.state.map;
+        let mut ids: Vec<_> = ch
+            .cues
+            .iter()
+            .map(|c| {
+                let key = u32::try_from(c.speaker?).ok()?;
+                map.get(&key).copied().map(i64::from)
+            })
+            .collect();
+        if ids.contains(&None) && !map.is_empty() {
+            recover_speakers(&self.ok_id, ch, reg, map, &mut ids);
         }
-        self.last_speaker = prev;
-        out
+        // Une courte lacune encadrée par le même intervenant peut lui
+        // être rattachée. Ne jamais enjamber un changement de personne.
+        for i in 1..ids.len().saturating_sub(1) {
+            let prev = &ch.cues[i - 1];
+            let next = &ch.cues[i + 1];
+            if ids[i].is_none() && ids[i - 1] == ids[i + 1] && next.start_ts - prev.end_ts <= 1.5 {
+                ids[i] = ids[i - 1];
+            }
+        }
+        ids
     }
 
     async fn dub_chunk_files(
@@ -590,7 +598,7 @@ impl Work<'_> {
             // Commentateurs du match (registre des voix de la traduction).
             let reg = load_registry(&self.ok_id);
             self.state.map = reg.dub_speakers(&self.state.map, DUB_MAX_VOICES);
-            let speakers = self.cue_speakers(cues);
+            let speakers = self.cue_speakers(ch, &reg);
             let groups = group_cues(cues, &speakers);
             to_say = groups.len();
             let following: HashMap<_, _> = all_cues
@@ -942,6 +950,65 @@ async fn decode_f32(path: &Path) -> Result<Vec<f32>, String> {
         .collect())
 }
 
+/// Relire les empreintes locales si une réplique publiée est sans voix.
+/// Pas de seconde transcription, ni de modification des extraits de clonage.
+fn recover_speakers(
+    ok_id: &str,
+    ch: &PlannedChunk,
+    reg: &VoiceRegistry,
+    map: &DubSpeakerMap,
+    ids: &mut [Option<i64>],
+) {
+    let start = (ch.keep_from - CHUNK_OVERLAP_SEC).max(0.0);
+    let prefix = format!(
+        "chunk-{:0>5}-",
+        crate::jsval::js_number_string(start.round())
+    );
+    let Ok(files) = std::fs::read_dir(work_dir(ok_id)) else {
+        return;
+    };
+    let mut candidates = files.flatten().filter(|f| {
+        let name = f.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with(&prefix) && name.ends_with(".json")
+    });
+    let Some(file) = candidates.next() else {
+        return;
+    };
+    if candidates.next().is_some() {
+        return;
+    }
+    let Some(v) = std::fs::read_to_string(file.path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    else {
+        return;
+    };
+    let turns = crate::media::voices::parse_voices(v["transcript"].get("voices"));
+    let Some(labels) = reg.dub_labels(ch.idx as usize, &turns) else {
+        return;
+    };
+    for (cue, id) in ch.cues.iter().zip(ids) {
+        if id.is_some() {
+            continue;
+        }
+        let t = cue.start_ts - start;
+        // La fin du sous-titre inclut du temps de lecture. Se fier au début parlé.
+        let mut found = None;
+        for (turn, label) in turns.iter().zip(&labels) {
+            if t + 0.08 < turn.start || t >= turn.end {
+                continue;
+            }
+            if turn.emb.is_empty() {
+                found = None;
+                break;
+            }
+            found = label.and_then(|k| map.get(&k).copied()).map(i64::from);
+        }
+        *id = found;
+    }
+}
+
 /// Mots horodatés (temps absolus de la vidéo) et prises de parole du match,
 /// d'après les transcriptions gardées par la traduction (`chunk-*.json` du
 /// dossier de travail) et le registre des voix, étiquetés par commentateur du
@@ -1012,7 +1079,7 @@ fn collect_words(dub: &Dub, match_id: i64, ok_id: &str, map: &DubSpeakerMap) -> 
         for (i, tn) in transcript.voices.iter().enumerate() {
             let (a, b) = (tn.start + plan.start, tn.end + plan.start);
             let mid = (a + b) / 2.0;
-            if mid >= plan.keep_from && mid < plan.keep_to {
+            if tn.emb.is_empty() || (mid >= plan.keep_from && mid < plan.keep_to) {
                 let lab = labels.and_then(|l| l.get(i).copied().flatten());
                 turns.push((a, b, who(lab)));
             }
@@ -1127,7 +1194,6 @@ impl Dub {
             ready: HashSet::new(),
             stream: None,
             words: None,
-            last_speaker: 0,
             dubbed: 0,
             overruns: 0,
             failed_cues: 0,

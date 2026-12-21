@@ -529,7 +529,11 @@ pub fn asr_settings(model: &str) -> String {
         env("WHISPER_VAD_MIN_SILENCE_MS"),
         env("WHISPER_VAD_PAD_MS"),
         if crate::media::local_ai::voices_enabled() {
-            "|voix"
+            if env("COMMENTARY_SEGMENTATION").trim() == "0" {
+                "|voix"
+            } else {
+                "|voix-seg1"
+            }
         } else {
             ""
         },
@@ -821,6 +825,19 @@ impl RunCtx {
         )))
     }
 
+    /// Un ancien fichier sans segmentation ne doit pas bloquer le
+    /// préchargement de l'audio quand on relance un match.
+    fn cached_transcript(&self, path: &Path) -> Option<Value> {
+        let v = read_json(path)?;
+        // Accepter aussi le modèle de repli de la session en cours.
+        let opened = locked(&self.asr).as_ref().and_then(|a| a.model.clone());
+        let model = v.get("model").and_then(Value::as_str).unwrap_or_default();
+        let valid = (model == self.cfg.transcribe_model || Some(model) == opened.as_deref())
+            && v.get("asr").and_then(Value::as_str) == Some(asr_settings(model).as_str())
+            && js::truthy(v.get("transcript"));
+        valid.then_some(v)
+    }
+
     /// Transcription d'un tronçon : cache, sinon extraction (si besoin) puis Whisper.
     async fn transcribe_chunk(
         self: &Arc<Self>,
@@ -828,17 +845,8 @@ impl RunCtx {
         prefetched: &mut HashMap<usize, tokio::task::JoinHandle<Result<(), RunFail>>>,
     ) -> Result<Transcript, RunFail> {
         let cache_json = chunk_json(&self.dir, plan);
-        if let Some(v) = read_json(&cache_json) {
-            // Transcription gardée : faite par le modèle voulu, ou par celui
-            // de la session en cours (Whisper turbo après un repli de Parakeet).
-            let opened = locked(&self.asr).as_ref().and_then(|a| a.model.clone());
-            let model = v.get("model").and_then(Value::as_str).unwrap_or_default();
-            if (model == self.cfg.transcribe_model || Some(model) == opened.as_deref())
-                && v.get("asr").and_then(Value::as_str) == Some(asr_settings(model).as_str())
-                && js::truthy(v.get("transcript"))
-            {
-                return Ok(parse_verbose_json(&v["transcript"]));
-            }
+        if let Some(v) = self.cached_transcript(&cache_json) {
+            return Ok(parse_verbose_json(&v["transcript"]));
         }
         let audio = chunk_audio(&self.dir, plan);
         // Sur un premier tronçon, le chargement du modèle peut masquer
@@ -1059,6 +1067,16 @@ impl RunCtx {
                 // La place du lot : rendue par la traduction avant ses reprises
                 // et ses phrases à part, qui en prennent chacune une (R18).
                 let mut lot_ctx = self.leftover_ctx.clone();
+                if self.cfg.translate_engine == TranslateEngine::Mt {
+                    lot_ctx.mt_breaks = todo
+                        .windows(2)
+                        .filter(|pair| {
+                            let (a, b) = (pair[0], pair[1]);
+                            a.speaker != b.speaker || b.seq != a.seq + 1 || b.start - a.end > 0.8
+                        })
+                        .map(|pair| pair[1].seq)
+                        .collect();
+                }
                 let held = Arc::new(Mutex::new(Some(permit)));
                 lot_ctx.held = Some(held.clone());
                 let res = (self.deps.translate)(lines, context, self.cfg.clone(), lot_ctx).await?;
@@ -1607,7 +1625,8 @@ impl Commentary {
                 if let Some(next) = next_chunk(&plans, &with_current, (ctl.target)()).copied() {
                     if let Entry::Vacant(slot) = prefetched.entry(next.index) {
                         let file = chunk_audio(&dir, &next);
-                        if !file.exists() && !chunk_json(&dir, &next).exists() {
+                        let cache = chunk_json(&dir, &next);
+                        if !file.exists() && ctx.cached_transcript(&cache).is_none() {
                             slot.insert(tokio::spawn(ctx.clone().extract(next, file)));
                         }
                     }
@@ -1811,11 +1830,12 @@ mod tests {
             ("WHISPER_VAD_MIN_SILENCE_MS", None),
             ("WHISPER_VAD_PAD_MS", None),
             ("COMMENTARY_VOICES", None),
+            ("COMMENTARY_SEGMENTATION", None),
         ]);
         let p = asr_settings(PARAKEET_MODEL);
         let w = asr_settings(DEFAULT_TRANSCRIBE_MODEL);
-        assert_eq!(p, "parakeet|v1|quant=|vad=,,|voix");
-        assert_eq!(w, "whisper|v2|beam=5|compute=|vad=,,|voix");
+        assert_eq!(p, "parakeet|v1|quant=|vad=,,|voix-seg1");
+        assert_eq!(w, "whisper|v2|beam=5|compute=|vad=,,|voix-seg1");
         assert_eq!(asr_settings(WHISPER_LARGE_MODEL), w);
         std::env::set_var("PARAKEET_QUANTIZATION", "fp16");
         assert_ne!(asr_settings(PARAKEET_MODEL), p);
