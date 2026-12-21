@@ -1125,7 +1125,11 @@ impl RunCtx {
             && check_dub_memory().await
         {
             let mut st = self.svc.st();
-            if let Some(r) = st.running.as_mut().filter(|r| r.job.match_id == self.match_id) {
+            if let Some(r) = st
+                .running
+                .as_mut()
+                .filter(|r| r.job.match_id == self.match_id)
+            {
                 r.dub_parallel = true;
             }
         }

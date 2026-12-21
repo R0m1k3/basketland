@@ -2196,3 +2196,36 @@ fn position_in(queue: &[Job], match_id: i64) -> Option<usize> {
 pub(crate) fn iso_ms(ms: f64) -> String {
     crate::time::iso_utc(chrono::DateTime::from_timestamp_millis(ms as i64).unwrap_or_default())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::dub::Dub;
+
+    #[tokio::test]
+    async fn seule_la_vf_du_match_autorise_peut_rejoindre_la_traduction() {
+        let c = Commentary::new(Db::new(":memory:".into()), crate::video::Video::new());
+        let dub = Dub::detached(c.clone());
+        let signal = AbortSignal::new();
+        c.st().running = Some(Running {
+            id: 1,
+            job: Job::new(42, false),
+            progress: None,
+            dub_parallel: false,
+            pace: None,
+            ok_id: None,
+            signal: signal.clone(),
+            preempted: false,
+            stopped: false,
+        });
+        assert_eq!(c.translation_blocking_dub(42), Some(42));
+        c.st().running.as_mut().unwrap().dub_parallel = true;
+        assert_eq!(c.translation_blocking_dub(42), None);
+        assert_eq!(c.translation_blocking_dub(43), Some(42));
+        assert!(dub.gpu_busy());
+        signal.abort();
+        assert_eq!(c.translation_blocking_dub(42), Some(42));
+        c.st().running = None;
+        assert!(!dub.gpu_busy());
+    }
+}
