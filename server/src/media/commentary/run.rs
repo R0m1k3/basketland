@@ -529,7 +529,11 @@ pub fn asr_settings(model: &str) -> String {
         env("WHISPER_VAD_MIN_SILENCE_MS"),
         env("WHISPER_VAD_PAD_MS"),
         if crate::media::local_ai::voices_enabled() {
-            "|voix"
+            if env("COMMENTARY_SEGMENTATION").trim() == "0" {
+                "|voix"
+            } else {
+                "|voix-seg1"
+            }
         } else {
             ""
         },
@@ -1059,6 +1063,16 @@ impl RunCtx {
                 // La place du lot : rendue par la traduction avant ses reprises
                 // et ses phrases à part, qui en prennent chacune une (R18).
                 let mut lot_ctx = self.leftover_ctx.clone();
+                if self.cfg.translate_engine == TranslateEngine::Mt {
+                    lot_ctx.mt_breaks = todo
+                        .windows(2)
+                        .filter(|pair| {
+                            let (a, b) = (pair[0], pair[1]);
+                            a.speaker != b.speaker || b.seq != a.seq + 1 || b.start - a.end > 0.8
+                        })
+                        .map(|pair| pair[1].seq)
+                        .collect();
+                }
                 let held = Arc::new(Mutex::new(Some(permit)));
                 lot_ctx.held = Some(held.clone());
                 let res = (self.deps.translate)(lines, context, self.cfg.clone(), lot_ctx).await?;
@@ -1811,11 +1825,12 @@ mod tests {
             ("WHISPER_VAD_MIN_SILENCE_MS", None),
             ("WHISPER_VAD_PAD_MS", None),
             ("COMMENTARY_VOICES", None),
+            ("COMMENTARY_SEGMENTATION", None),
         ]);
         let p = asr_settings(PARAKEET_MODEL);
         let w = asr_settings(DEFAULT_TRANSCRIBE_MODEL);
-        assert_eq!(p, "parakeet|v1|quant=|vad=,,|voix");
-        assert_eq!(w, "whisper|v2|beam=5|compute=|vad=,,|voix");
+        assert_eq!(p, "parakeet|v1|quant=|vad=,,|voix-seg1");
+        assert_eq!(w, "whisper|v2|beam=5|compute=|vad=,,|voix-seg1");
         assert_eq!(asr_settings(WHISPER_LARGE_MODEL), w);
         std::env::set_var("PARAKEET_QUANTIZATION", "fp16");
         assert_ne!(asr_settings(PARAKEET_MODEL), p);

@@ -656,8 +656,13 @@ worker Whisper calcule l'**empreinte de la voix** de chaque prise de parole
 serveur les regroupe sur tout le match (`server/src/media/voices.rs`,
 registre gardé dans `voices.json` du dossier de travail), si bien qu'un
 commentateur garde sa couleur d'un bout à l'autre, même quand les tronçons
-sont traduits dans le désordre. Mesuré sur VoxConverse (débats télévisés) :
-98 % du temps de parole attribué au bon intervenant. Les couleurs
+sont traduits dans le désordre. Le modèle de segmentation
+[pyannote 3.0 en ONNX](https://huggingface.co/onnx-community/pyannote-segmentation-3.0)
+repère aussi les changements de voix sans pause et les chevauchements. Les
+plages mixtes sont exclues des références de clonage. Ce traitement local
+conserve une transcription unique. Il ne reconstitue pas les mots couverts
+par une autre voix. Le doublage réexamine les empreintes inconnues avec le
+registre disponible, sans les réutiliser pour entraîner les voix. Les couleurs
 n'apparaissent que si deux voix au moins sont reconnues, et se coupent dans
 le menu ⚙ du lecteur (« Couleur par commentateur »). Les matchs traduits
 avant cette version n'ont pas de couleurs : « Relancer la traduction » les
@@ -799,6 +804,7 @@ MiniMax choisi, Ollama n'est pas démarré du tout.
 | `OLLAMA_CONTEXT_LENGTH` | `2048` en mode `mt`, `4096` en chat court ou `8192` en chat complet | Le serveur embarqué et le préchargement emploient la même fenêtre. Une valeur explicite entre 2048 et 131072 est prioritaire. En mode `mt`, chaque requête traduit une phrase sans historique. Le chat conserve la place nécessaire aux effectifs, à la consigne et au lot complet. |
 | `WHISPER_DEVICE` | `auto` | `cuda`, `cpu` ou `auto` (GPU si visible, sinon processeur). |
 | `WHISPER_BATCH_SIZE` | `0` | Transcription par lots (mode « batched » de faster-whisper, p. ex. `8` sur GPU, ou `auto` : 8 sur carte NVIDIA, 0 sur processeur) : nettement plus rapide avec le même modèle, **mais** faster-whisper désactive alors le filtre des hallucinations pendant les silences (`hallucination_silence_threshold`) et les nouvelles tentatives à d'autres températures : plus de risque de phrases inventées pendant les pauses. `0` : mode séquentiel (par défaut). |
+| `COMMENTARY_SEGMENTATION` | activé | Modèle ONNX de 6 Mo sur CPU avec vérification SHA-256. Si le téléchargement ou le calcul échoue, retour au découpage par pauses. `0` désactive cette étape. Les pistes publiées ne sont pas modifiées. Une relance complète avec cette option active recalcule les anciennes empreintes. |
 | `COMMENTARY_VOICES` | activé | Reconnaît les commentateurs (empreinte de la voix de chaque prise de parole, Whisper embarqué seulement) : une couleur par commentateur dans les sous-titres. `0` désactive (plus de calcul d'empreintes, sous-titres sans couleur). |
 | `WHISPER_BEAM_SIZE` | `5` | Largeur du faisceau de Whisper (1 à 10). `5` : plus juste quand le public couvre les commentateurs ; `1` (décodage glouton) : 1,5 à 2 fois plus rapide, moins juste sur l'audio bruité. |
 | `WHISPER_VAD_THRESHOLD` | `0.35` | Seuil de détection de la parole (Silero VAD, 0,5 par défaut chez faster-whisper) : plus bas, moins de passages couverts par le public écartés comme « pas de parole ». |
@@ -888,7 +894,10 @@ intraduisible reste en anglais en base, sans être affichée. Pour Qwen3,
 **Mode `mt`** (Hy-MT3, MiLMMT et autres modèles de traduction purs) : une
 phrase à la fois, gabarit officiel du modèle (décodage glouton, sauf Hy-MT3 :
 réglages de Tencent ci-dessus) ; le français est réparti sur les sous-titres de la
-phrase au prorata de l'anglais. Le prompt système ne s'applique pas.
+phrase au prorata de l'anglais. Un changement de voix, une réplique manquante
+ou une pause de plus de 0,8 s coupe cette répartition. Hy-MT3 reçoit les
+équivalents français des expressions de basket repérées dans chaque phrase
+et les noms des joueurs. Le prompt système ne s'applique pas.
 
 **Temps estimé** par match (2 h) : pas encore mesuré sur le NAS avec
 Parakeet et Hy-MT3 (le bilan par match dans les Paramètres et le banc de

@@ -162,7 +162,8 @@ pub fn group_cues(cues: &[CommentaryCueRow], speakers: &[Option<i64>]) -> Vec<Cu
         }
         let joinable = cur.is_some_and(|g| {
             let g = &groups[g];
-            g.speaker == sp
+            sp.is_some()
+                && g.speaker == sp
                 && !jsre!(r#"[.!?…:;]["'»”’)\]\s]*$"#).is_match(&g.text)
                 && c.start_ts - g.end <= max_gap
                 && c.end_ts - g.start <= max_sec
@@ -270,6 +271,7 @@ mod tests {
         assert_eq!(g.len(), 2);
         assert_eq!(g[0].text, "Et voilà pour trois points.");
         assert_eq!(g[0].idx, vec![0, 1]);
+        assert_eq!(group_cues(&cues, &[None, None, None]).len(), 3);
         // Autre locuteur : pas réunis.
         let g = group_cues(&cues, &[Some(0), Some(1), Some(1)]);
         assert_eq!(g.len(), 3);
