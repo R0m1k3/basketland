@@ -332,11 +332,14 @@ impl VoiceSession {
         key: &str,
         text: &str,
         out: &str,
+        slot: f64,
+        emphasis: i64,
         signal: Option<&AbortSignal>,
     ) -> Result<(f64, u32), VoiceError> {
         let m = self
             .call(
-                json!({ "op": "synth", "key": key, "text": text, "language": "fr", "out": out }),
+                json!({ "op": "synth", "key": key, "text": text, "language": "fr", "out": out,
+                        "slot": slot, "emphasis": emphasis }),
                 signal,
             )
             .await?;

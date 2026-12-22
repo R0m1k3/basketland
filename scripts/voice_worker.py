@@ -13,7 +13,8 @@ par ligne, une réponse par ligne (même famille que scripts/whisper_worker.py) 
   ← {"id": 1, "ok": true, "duration": 7.5}
   → {"id": 2, "op": "preset", "key": "m123-s3", "gender": "male" | "female"}
   ← {"id": 2, "ok": true, "name": "fr_male_standard"}
-  → {"id": 3, "op": "synth", "key": "m123-s0", "text": "Texte français", "language": "fr", "out": "/abs/line-0003.wav"}
+  → {"id": 3, "op": "synth", "key": "m123-s0", "text": "Texte français", "language": "fr",
+     "slot": 2.5, "emphasis": 1, "out": "/abs/line-0003.wav"}
   ← {"id": 3, "ok": true, "duration": 2.31, "sample_rate": 24000}
   → {"id": 4, "op": "drop", "key": "m123-s0"}
   ← {"id": 4, "ok": true}
@@ -32,7 +33,9 @@ par ligne, une réponse par ligne (même famille que scripts/whisper_worker.py) 
   fr_female_standard), pour les voix qu'on ne peut pas cloner.
 - `synth` : clé inconnue → ok:false, error "unknown voice" (le serveur renvoie
   alors `voice` ou `preset`). Le wav (mono, 16 bits) est écrit en `<out>.part`
-  puis renommé. Niveau normalisé (RMS −20 dBFS visé, plafonné par une crête de −1 dBFS).
+  puis renommé. La cible RMS varie de −20 à −18 dBFS selon l’emphase de la VO
+  (0, 1 ou 2), avec une crête maximale de −1 dBFS. Le paramètre « slot » donne
+  le temps disponible en secondes pour la réplique.
   Garde-fous : texte vide → erreur ; sortie plafonnée à 4 × (caractères / 15) s
   (coupée avec un fondu de sortie, signalé par `"truncated": true`).
 - `drop` : oublie la voix (mémoire ET fichier du cache disque).
@@ -247,15 +250,19 @@ def denoise(x, sr: int):
     return y if len(y) >= len(x) * 0.9 else None
 
 
-def normalize(x):
-    """RMS de la réplique ramené à TARGET_RMS, sans dépasser la crête PEAK_MAX."""
+def normalize(x, emphasis=0):
+    """Conserver un peu du relief de la VO sans dépasser la crête PEAK_MAX."""
     import numpy as np
 
     peak = float(np.abs(x).max()) if len(x) else 0.0
     if peak < 1e-4:
         return x
     rms = float(np.sqrt(np.mean(x**2)))
-    gain = min(TARGET_RMS / max(rms, 1e-6), PEAK_MAX / peak)
+    # La ponctuation pilote l'intonation de Reverb. Retrouver aussi l'écart de
+    # niveau entre analyse, montée et action forte, sans reproduire la foule.
+    boost_db = {1: 1.0, 2: 2.0}.get(emphasis, 0.0)
+    target = TARGET_RMS * 10 ** (boost_db / 20)
+    gain = min(target / max(rms, 1e-6), PEAK_MAX / peak)
     return (x * gain).astype(np.float32)
 
 
@@ -468,7 +475,7 @@ class Worker:
             n = min(int(0.05 * self.sr), len(audio))
             audio[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)
         # Retour au zéro aux deux bords, sans déplacer ni raccourcir la réplique.
-        audio = fade_edges(normalize(audio), self.sr, OUTPUT_FADE_SEC)
+        audio = fade_edges(normalize(audio, req.get("emphasis", 0)), self.sr, OUTPUT_FADE_SEC)
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         part = out + ".part"
         try:

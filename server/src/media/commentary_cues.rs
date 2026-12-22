@@ -761,6 +761,55 @@ fn weak_end(w: &str) -> bool {
     WEAK_END.split(' ').any(|x| x == w)
 }
 
+/// Une empreinte peut changer en pleine action (bruit, voix qui monte,
+/// fenêtre de quatre secondes). Ne rattacher que des fragments contigus
+/// d'une même phrase, en laissant les réactions à leur interlocuteur.
+fn continues_sentence(left: &str, right: &str, gap: f64) -> bool {
+    let left = left.trim_end();
+    let right = right.trim_start();
+    if !(-0.15..=0.45).contains(&gap)
+        || left.is_empty()
+        || right.is_empty()
+        || jsre!(r#"[.!?…:;—–-]["'»”’)\]]*$"#).is_match(left)
+        || jsre!(r#"^["“—–-]|^(?:yes|yeah|yep|nope|oh|wow|bang|well|exactly|absolutely|okay|sure|hey|what a|i|you know|that['’]s right)\b|^(?:right|no)(?:[,.!?]|$)"#, "i").is_match(right)
+    {
+        return false;
+    }
+    let last = left
+        .split_whitespace()
+        .next_back()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    weak_end(&last)
+        || matches!(last.as_str(), "finds" | "feeds" | "gives" | "because")
+        || jsre!(r"^(?:and|but|who|which|because|while)\b", "i").is_match(right)
+        || right.chars().next().is_some_and(char::is_lowercase)
+}
+
+/// Première voix identifiée de la phrase, même si les premiers mots n'ont
+/// pas d'empreinte. Les données acoustiques de clonage restent indépendantes.
+pub(super) fn sentence_speakers<'a, T: Copy>(
+    cues: impl IntoIterator<Item = (&'a str, f64, f64, Option<T>)>,
+) -> Vec<Option<T>> {
+    let mut ids = Vec::new();
+    let mut first = 0;
+    let mut start = 0.0;
+    let mut previous = ("", 0.0);
+    for (text, from, to, speaker) in cues {
+        if to - start > 12.0 || !continues_sentence(previous.0, text, from - previous.1) {
+            first = ids.len();
+            start = from;
+        }
+        let known = ids.get(first).copied().flatten();
+        if known.is_none() && speaker.is_some() {
+            ids[first..].fill(speaker);
+        }
+        ids.push(known.or(speaker));
+        previous = (text, to);
+    }
+    ids
+}
+
 /// Meilleur point de coupure dans un groupe trop long (indice du premier mot
 /// de la seconde partie).
 fn best_split(group: &[AsrWord], o: &Opts) -> usize {
@@ -930,10 +979,17 @@ pub fn build_cues(input: &[AsrWord], opts: &CueOptions) -> Vec<Cue> {
             speaker: cue_speaker(g),
         });
     }
+    // Utiliser les pauses réellement entendues, avant l'allongement des
+    // sous-titres pour la lecture. Le découpage et les identifiants restent stables.
+    let speakers = sentence_speakers(
+        cues.iter()
+            .map(|c| (c.text.as_str(), c.start, c.end, c.speaker)),
+    );
     let r2 = |x: f64| js::round(x * 100.0) / 100.0;
     for i in 0..cues.len() {
         let next_start = cues.get(i + 1).map(|n| n.start);
         let c = &mut cues[i];
+        c.speaker = speakers[i];
         let reading = (len16(&c.text) * FR_EXPANSION) / o.reading_cps;
         let mut end = js::max(
             js::max(c.end + o.reading_tail, c.start + o.min_duration),
@@ -1291,6 +1347,51 @@ mod tests {
         );
         assert_eq!(w.split('\n').count(), 2);
         assert!(w.split('\n').all(|l| js::utf16_len(l) <= 42));
+    }
+
+    #[test]
+    fn les_fragments_d_une_phrase_gardent_la_premiere_voix_identifiee() {
+        let ids = sentence_speakers([
+            ("Brown passes to", 0.0, 0.9, None),
+            ("White on the", 1.0, 1.8, Some(2)),
+            ("wing and", 1.9, 2.4, None),
+            ("he scores!", 2.4, 3.1, Some(0)),
+            ("what a play!", 3.1, 4.0, Some(1)),
+            ("He's got", 4.0, 4.6, Some(1)),
+            ("the ball", 5.3, 5.8, Some(0)), // pause franche
+            ("i disagree", 5.9, 6.7, Some(2)),
+            ("here's the replay.", 6.2, 7.1, Some(1)), // chevauchement
+        ]);
+        assert_eq!(ids, [2, 2, 2, 2, 1, 1, 0, 2, 1].map(Some));
+    }
+
+    #[test]
+    fn changement_d_empreinte_au_milieu_d_une_passe() {
+        let mut input = words(
+            "Tatum kicks it out to White for three! Yes!",
+            0.0,
+            0.3,
+            0.25,
+        );
+        for (i, w) in input.iter_mut().enumerate() {
+            w.speaker = Some(if i < 5 {
+                1
+            } else if i < 8 {
+                0
+            } else {
+                2
+            });
+        }
+        let cues = build_cues(&input, &CueOptions::default());
+        assert_eq!(
+            texts(&cues),
+            ["Tatum kicks it out to", "White for three!", "Yes!"]
+        );
+        assert_eq!(
+            cues.iter().map(|c| c.speaker).collect::<Vec<_>>(),
+            [Some(1), Some(1), Some(2)]
+        );
+        assert_eq!(input[5].speaker, Some(0));
     }
 
     #[test]

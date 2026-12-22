@@ -559,15 +559,8 @@ impl Work<'_> {
             .collect();
         if ids.contains(&None) && !map.is_empty() {
             recover_speakers(&self.ok_id, ch, reg, map, &mut ids);
-        }
-        // Une courte lacune encadrée par le même intervenant peut lui
-        // être rattachée. Ne jamais enjamber un changement de personne.
-        for i in 1..ids.len().saturating_sub(1) {
-            let prev = &ch.cues[i - 1];
-            let next = &ch.cues[i + 1];
-            if ids[i].is_none() && ids[i - 1] == ids[i + 1] && next.start_ts - prev.end_ts <= 1.5 {
-                ids[i] = ids[i - 1];
-            }
+            // Les empreintes récupérées ne doivent pas scinder une phrase.
+            ids = phrase_voices(&ch.cues, ids);
         }
         ids
     }
@@ -637,6 +630,7 @@ impl Work<'_> {
                         lines.push(json!({
                             "key": voice_key(id, who), "out": s(&path),
                             "text": super::text::spoken(part, room), "slot": room,
+                            "emphasis": part.emphasis,
                         }));
                         files.push(path);
                     }
@@ -664,14 +658,14 @@ impl Work<'_> {
                     let key = voice_key(id, sp);
                     files.push(out.clone());
                     let result = session
-                        .synth(&key, &text, &s(&out), Some(&self.signal))
+                        .synth(&key, &text, &s(&out), slot, g.emphasis, Some(&self.signal))
                         .await;
                     if matches!(result, Err(VoiceError::UnknownVoice)) {
                         // Moteur redémarré ou cache vidé : recharger la voix une fois.
                         self.ready.remove(&sp);
                         self.ensure_voice(sp).await?;
                         session
-                            .synth(&key, &text, &s(&out), Some(&self.signal))
+                            .synth(&key, &text, &s(&out), slot, g.emphasis, Some(&self.signal))
                             .await
                     } else {
                         result
@@ -950,6 +944,20 @@ async fn decode_f32(path: &Path) -> Result<Vec<f32>, String> {
         .collect())
 }
 
+fn phrase_voices(
+    cues: &[CommentaryCueRow],
+    speakers: impl IntoIterator<Item = Option<i64>>,
+) -> Vec<Option<i64>> {
+    crate::media::commentary_cues::sentence_speakers(cues.iter().zip(speakers).map(|(c, id)| {
+        let en = if c.untranslated == 0 {
+            c.text_en.as_str()
+        } else {
+            ""
+        };
+        (en, c.start_ts, c.end_ts, id)
+    }))
+}
+
 /// Relire les empreintes locales si une réplique publiée est sans voix.
 /// Pas de seconde transcription, ni de modification des extraits de clonage.
 fn recover_speakers(
@@ -1095,7 +1103,7 @@ impl Dub {
     fn plan(&self, match_id: i64) -> (Vec<PlannedChunk>, Vec<CommentaryCueRow>) {
         // Une seule lecture sous le verrou de la base : un nouveau tronçon
         // ne doit pas apparaître entre la lecture des répliques et celle des plages.
-        let (cues, published, voices) = self
+        let (mut cues, published, voices) = self
             .db()
             .with(|c| {
                 Ok((
@@ -1105,6 +1113,14 @@ impl Dub {
                 ))
             })
             .unwrap_or_default();
+        // Traiter les phrases dans l'ordre de la vidéo, avant de répartir les
+        // répliques par tronçon. Une phrase à cheval sur deux tronçons garde
+        // la même voix, même après un saut du lecteur. Si le début arrive
+        // ensuite, seule une attribution modifiée change l'empreinte du son.
+        let speakers = phrase_voices(&cues, cues.iter().map(|c| c.speaker));
+        for (c, speaker) in cues.iter_mut().zip(speakers) {
+            c.speaker = speaker;
+        }
         let mut by_chunk: HashMap<i64, Vec<CommentaryCueRow>> = HashMap::new();
         for c in &cues {
             // Voir `chunk_seq_base`.

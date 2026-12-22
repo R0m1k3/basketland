@@ -44,7 +44,7 @@ class VoiceBatch(unittest.TestCase):
         numpy = SimpleNamespace(asarray=lambda v, dtype: v, float32=float, isfinite=lambda v: v)
         modules = {"numpy": numpy, "soundfile": SimpleNamespace(write=write)}
         self.fade = Mock(side_effect=lambda audio, sr, seconds: audio)
-        for p in (patch.dict(sys.modules, modules), patch.object(worker, "normalize", lambda x: x),
+        for p in (patch.dict(sys.modules, modules), patch.object(worker, "normalize", lambda x, emphasis: x),
                   patch.object(worker, "fade_edges", self.fade)):
             p.start()
             self.addCleanup(p.stop)
@@ -89,6 +89,16 @@ class VoiceEdges(unittest.TestCase):
         except ImportError:
             self.skipTest("NumPy absent")
         self.np = np
+
+    def test_energy_follows_the_original_call_without_clipping(self):
+        np = self.np
+        x = np.sin(np.arange(24000, dtype=np.float32) * 0.1)
+        for level in (0, 1, 2):
+            y = worker.normalize(x, level)
+            self.assertAlmostEqual(20 * np.log10(np.sqrt(np.mean(y ** 2))), -20 + level, places=4)
+            self.assertEqual(len(y), len(x))
+        x[0] = 100
+        self.assertLessEqual(np.max(np.abs(worker.normalize(x, 2))), worker.PEAK_MAX + 1e-6)
 
     def test_reference_has_silent_tail(self):
         for sr in (16000, 24000):
