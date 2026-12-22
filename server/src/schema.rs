@@ -267,9 +267,8 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     // Une vidéo ok.ru = un seul match : doublons existants réglés, puis index
     // unique (sa propre transaction, jamais bloquante pour le démarrage).
     unique_video_ok_id(c);
-    // Tables du doublage (idempotent : les bases d'avant la migration 2).
-    c.execute_batch(DUB_SCHEMA_SQL)?;
-    Ok(())
+    dub_tables(c)?;
+    commentary_speech_end(c)
 }
 
 /// Migrations de colonnes, sans l'index unique.
@@ -337,14 +336,6 @@ fn migrate_columns(c: &Connection) -> rusqlite::Result<()> {
     {
         c.execute_batch("ALTER TABLE commentary_cues ADD COLUMN speaker INTEGER")?;
     }
-    // La fin du dernier mot précède souvent la fin d'affichage du sous-titre.
-    // Les anciennes pistes gardent NULL jusqu'à leur prochaine traduction.
-    if !columns(c, "commentary_cues")?
-        .iter()
-        .any(|n| n == "speech_end_ts")
-    {
-        c.execute_batch("ALTER TABLE commentary_cues ADD COLUMN speech_end_ts REAL")?;
-    }
     // Libellé des sessions ouvertes par code (« Fire TV », « Google TV »…), NULL pour un navigateur.
     if !columns(c, "sessions")?.iter().any(|n| n == "label") {
         c.execute_batch("ALTER TABLE sessions ADD COLUMN label TEXT")?;
@@ -360,10 +351,23 @@ pub type Migration = fn(&Connection) -> rusqlite::Result<()>;
 /// 1 = schéma et colonnes jusqu'ici (idempotent : les bases d'avant les
 /// numéros, à 0, y passent sans dommage). 2 = tables du doublage français
 /// (la version 1 les effaçait, le doublage étant alors retiré).
-pub const MIGRATIONS: &[Migration] = &[baseline, dub_tables];
+/// 3 = fin du dernier mot, distincte de la fin d'affichage du sous-titre.
+pub const MIGRATIONS: &[Migration] = &[baseline, dub_tables, commentary_speech_end];
 
 fn dub_tables(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(DUB_SCHEMA_SQL)
+}
+
+// Certaines bases créées en version 2 ont déjà la colonne. Les autres
+// gardent NULL sur les anciens sous-titres, dont la fin de parole est inconnue.
+fn commentary_speech_end(c: &Connection) -> rusqlite::Result<()> {
+    if !columns(c, "commentary_cues")?
+        .iter()
+        .any(|n| n == "speech_end_ts")
+    {
+        c.execute_batch("ALTER TABLE commentary_cues ADD COLUMN speech_end_ts REAL")?;
+    }
+    Ok(())
 }
 
 /// Version du schéma que ce binaire sait lire et écrire.
