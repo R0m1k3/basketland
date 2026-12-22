@@ -299,6 +299,49 @@ fn traduction_apres_mise_a_jour_d_une_base_v2() {
 }
 
 #[test]
+fn seul_l_echec_speech_end_ts_est_retire_du_cache() {
+    use basketland_server::db::{kv_get, kv_set};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("basketland.db");
+    let c = base_v2_avec_sous_titre(&file);
+    let reason = "Traduction des commentaires impossible : table commentary_cues has no column named speech_end_ts";
+    let failed = json!({"ok": false, "reason": reason, "failures": 4});
+    kv_set(&c, "commentary:1", &failed).unwrap();
+    let keep = [
+        (
+            "commentary:2",
+            json!({"ok": false, "reason": "autre erreur"}),
+        ),
+        ("commentary:3", json!({"ok": true, "reason": reason})),
+        ("commentary:1:stats", failed.clone()),
+        ("commentary-stopped:1", json!({"at": "2026-10-28"})),
+        ("dub:1", failed),
+    ];
+    for (key, value) in &keep {
+        kv_set(&c, key, value).unwrap();
+    }
+    // Une entrée illisible ne doit ni bloquer le démarrage ni annuler la reprise.
+    c.execute_batch(
+        "INSERT INTO kv_cache (key, value, updated_at) VALUES ('commentary:4', '{', 'x')",
+    )
+    .unwrap();
+    drop(c);
+    ensure_schema(&file).unwrap();
+    ensure_schema(&file).unwrap();
+    let c = Connection::open(&file).unwrap();
+    assert_eq!(kv_get(&c, "commentary:1", None).unwrap(), None);
+    for (key, value) in keep {
+        assert_eq!(kv_get(&c, key, None).unwrap(), Some(value), "{key}");
+    }
+    assert_eq!(
+        cdb::get_commentary_cues(&c, 1).unwrap()[0].text_fr,
+        "Le ballon."
+    );
+}
+
+#[test]
 fn base_v2_avec_fin_de_parole_deja_enregistree() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("basketland.db");

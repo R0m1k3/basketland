@@ -515,6 +515,52 @@ async fn job_periodique_piste_d_un_ancien_modele_refaite() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reprise_apres_correction_de_speech_end_ts() {
+    use basketland_server::schema::{ensure_schema, run_migrations, MIGRATIONS};
+
+    let _g = LOCK.lock().await;
+    let dir = env_setup();
+    set_env("COMMENTARY_CHUNK_SEC", "600");
+    let file = dir.path().join("basketland.db");
+    // Ancienne base v2 : la publication échoue après traduction du premier tronçon.
+    let c = rusqlite::Connection::open(&file).unwrap();
+    run_migrations(&c, &MIGRATIONS[..2]).unwrap();
+    let db = Db::new(file.clone());
+    insert_match(&db, A, Some(DURATION));
+    let (deps, _) = fake_deps(Fake::default());
+    let (svc, _) = service(&db, deps);
+    svc.enqueue(A, opts(true, false, true));
+    svc.idle().await;
+    assert_eq!(
+        svc.status(A).to_json(),
+        json!({
+            "status": "failed",
+            "reason": "Traduction des commentaires impossible : table commentary_cues has no column named speech_end_ts"
+        })
+    );
+
+    // L'image précédente a déjà posé la colonne mais conserve l'échec et le délai.
+    run_migrations(&c, &MIGRATIONS[..3]).unwrap();
+    svc.prioritize_on_view_with(A, true);
+    assert_eq!(svc.status(A).status, "failed");
+    drop((svc, db, c));
+
+    ensure_schema(&file).unwrap();
+    let (deps, calls) = fake_deps(Fake::default());
+    let (svc, _) = service(&Db::new(file), deps);
+    // Le lecteur demande le démarrage automatique uniquement si le statut le permet.
+    assert_eq!(svc.status(A).status, "none");
+    svc.prioritize_on_view_with(A, true);
+    svc.idle().await;
+    assert_eq!(svc.status(A).status, "ready");
+    assert_eq!(calls.lock().unwrap().transcribe, vec![1, 2]);
+    assert!(svc
+        .served_cues(A)
+        .iter()
+        .any(|cue| cue.speech_end_ts.is_some()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ouverture_de_la_fiche_et_backoff() {
     let _g = LOCK.lock().await;
     let t = setup(&[A, B, C]);
