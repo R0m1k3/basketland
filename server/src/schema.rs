@@ -370,6 +370,29 @@ fn commentary_speech_end(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// La migration 3 a réparé la table, mais un échec mémorisé bloque encore
+/// le lancement à la lecture. Les bases déjà migrées sont aussi concernées.
+/// Seul le dernier résultat de ces traductions expire, sans toucher au journal,
+/// aux pistes ou aux arrêts demandés par l'utilisateur.
+fn recover_commentary_retries(c: &Connection) -> rusqlite::Result<usize> {
+    const REASON: &str = "Traduction des commentaires impossible : table commentary_cues has no column named speech_end_ts";
+    crate::db::tx_immediate(c, || {
+        let n = c.execute(
+            "DELETE FROM kv_cache
+             WHERE key GLOB 'commentary:[0-9]*' AND key NOT GLOB 'commentary:*[^0-9]*'
+               AND CASE WHEN json_valid(value) THEN
+                 json_type(value, '$.ok') = 'false' AND json_extract(value, '$.reason') = ?1
+               END",
+            [REASON],
+        )?;
+        if n > 0 {
+            // Ne valider la reprise que si la colonne existe réellement.
+            commentary_speech_end(c)?;
+        }
+        Ok(n)
+    })
+}
+
 /// Version du schéma que ce binaire sait lire et écrire.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -506,6 +529,15 @@ pub fn ensure_schema(file: &Path) -> Result<(), String> {
     run().map_err(|e| format!("schéma de la base ({}) : {e}", file.display()))?;
     run_migrations(&c, MIGRATIONS)
         .map_err(|e| format!("schéma de la base ({}) : {e}", file.display()))?;
+    match recover_commentary_retries(&c) {
+        Ok(0) => {}
+        Ok(n) => println!(
+            "[schema] reprise autorisée pour {n} traduction(s) bloquée(s) par speech_end_ts"
+        ),
+        Err(e) => eprintln!(
+            "[schema] reprise des traductions bloquées par speech_end_ts impossible : {e}"
+        ),
+    }
     unique_video_ok_id(&c);
     retire_openai_settings(&c);
     Ok(())
