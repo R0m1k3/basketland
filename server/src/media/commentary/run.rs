@@ -1073,7 +1073,7 @@ impl RunCtx {
                         if prev.is_some_and(|p| {
                             p.speaker != cue.speaker
                                 || cue.seq != p.seq + 1
-                                || cue.start - p.end > 0.8
+                                || cue.start - p.speech_end > 0.8
                         }) || (prev.is_none() && cue.seq != lot[0].seq)
                         {
                             lot_ctx.mt_breaks.push(cue.seq);
@@ -1120,6 +1120,7 @@ impl RunCtx {
                         seq: c.seq,
                         start_ts: c.start,
                         end_ts: c.end,
+                        speech_end_ts: c.speech_end,
                         text_en: c.text.clone(),
                         text_fr: translated.map_or_else(|| c.text.clone(), |t| t.fr.clone()),
                         untranslated: translated.is_none(),
@@ -1188,7 +1189,10 @@ impl Commentary {
                 }
                 let previous = cdb::previous_cue(db, match_id, start)?;
                 Ok(previous
-                    .filter(|p| p.speaker == speaker && start - p.end_ts <= 0.8)
+                    .filter(|p| {
+                        p.speaker == speaker
+                            && p.speech_end_ts.is_some_and(|end| start - end <= 0.8)
+                    })
                     .map(|p| vec![p.text_en])
                     .unwrap_or_default())
             })

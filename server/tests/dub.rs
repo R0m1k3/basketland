@@ -325,10 +325,12 @@ async fn meme_voix_pour_la_passe_entre_deux_troncons_puis_reaction_distincte() {
     t.db.with(|c| {
         c.execute("DELETE FROM commentary_cues WHERE match_id = ?1 AND start_ts BETWEEN 590 AND 610", [A])?;
         c.execute(
-            "INSERT INTO commentary_cues (match_id, seq, start_ts, end_ts, text_en, text_fr, untranslated, emphasis, speaker) VALUES
-            (?1, 199999, 598, 599.95, 'Tatum kicks it out to', 'Tatum ressort pour', 0, 0, 1),
-            (?1, 290001, 600, 601.5, 'White for three!', 'White à trois points.', 0, 2, 0),
-            (?1, 290002, 601.6, 603, 'What a shot!', 'Quel tir.', 0, 2, 0)",
+            "INSERT INTO commentary_cues (match_id, seq, start_ts, end_ts, speech_end_ts, text_en, text_fr, untranslated, emphasis, speaker) VALUES
+            (?1, 199999, 598, 599.95, 599.90, 'Tatum kicks it out to', 'Tatum ressort pour', 0, 0, 1),
+            (?1, 290001, 600, 601.5, 601.4, 'White for three!', 'White à trois points.', 0, 2, 0),
+            (?1, 290002, 601.6, 603, 602.8, 'What a shot!', 'Quel tir.', 0, 2, 0),
+            (?1, 290003, 604, 605.2, 604.6, 'He''s got', 'Il a', 0, 0, 1),
+            (?1, 290004, 605.3, 606.5, 605.8, 'the ball.', 'le ballon.', 0, 0, 0)",
             [A]
         )
     }).unwrap();
@@ -345,6 +347,9 @@ async fn meme_voix_pour_la_passe_entre_deux_troncons_puis_reaction_distincte() {
     assert_eq!(key("Tatum ressort pour"), format!("m{A}-s1"));
     assert_eq!(key("White à trois points !"), key("Tatum ressort pour"));
     assert_eq!(key("Quel tir !"), format!("m{A}-s0"));
+    // L'écran laisse 0,1 s entre les deux lignes, la parole s'arrête 0,7 s.
+    assert_eq!(key("Il a"), format!("m{A}-s1"));
+    assert_eq!(key("le ballon."), format!("m{A}-s0"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

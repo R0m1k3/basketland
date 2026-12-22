@@ -949,12 +949,12 @@ fn phrase_voices(
     speakers: impl IntoIterator<Item = Option<i64>>,
 ) -> Vec<Option<i64>> {
     crate::media::commentary_cues::sentence_speakers(cues.iter().zip(speakers).map(|(c, id)| {
-        let en = if c.untranslated == 0 {
-            c.text_en.as_str()
-        } else {
-            ""
-        };
-        (en, c.start_ts, c.end_ts, id)
+        // Sans horodatage de la parole (ancienne piste), conserver la voix
+        // publiée. La durée d'affichage ne permet pas de déduire une pause.
+        match (c.untranslated, c.speech_end_ts) {
+            (0, Some(end)) => (c.text_en.as_str(), c.start_ts, end, id),
+            _ => ("", c.start_ts, c.start_ts, id),
+        }
     }))
 }
 

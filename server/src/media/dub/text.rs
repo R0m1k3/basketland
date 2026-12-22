@@ -139,6 +139,7 @@ pub fn cues_signature(cues: &[CommentaryCueRow]) -> String {
             c.seq,
             c.start_ts,
             c.end_ts,
+            c.speech_end_ts,
             c.text_en,
             c.text_fr,
             c.speaker,
@@ -187,6 +188,7 @@ pub fn group_cues(cues: &[CommentaryCueRow], speakers: &[Option<i64>]) -> Vec<Cu
     let (max_sec, max_gap) = (12.0, 0.8);
     let mut groups: Vec<CueGroup> = Vec::new();
     let mut cur: Option<usize> = None;
+    let mut previous_speech_end = 0.0;
     for (i, c) in cues.iter().enumerate() {
         let utterance = commentary_clock::french(&c.text_en, &c.text_fr);
         let text = js::trim(&utterance);
@@ -196,12 +198,14 @@ pub fn group_cues(cues: &[CommentaryCueRow], speakers: &[Option<i64>]) -> Vec<Cu
             continue;
         }
         let text = intonation(&c.text_en, text);
+        let gap = c.start_ts - previous_speech_end;
+        previous_speech_end = c.speech_end_ts.unwrap_or(c.end_ts);
         let joinable = cur.is_some_and(|g| {
             let g = &groups[g];
             sp.is_some()
                 && g.speaker == sp
                 && !jsre!(r#"[.!?…:;]["'»”’)\]\s]*$"#).is_match(&g.text)
-                && c.start_ts - g.end <= max_gap
+                && gap <= max_gap
                 && c.end_ts - g.start <= max_sec
         });
         match cur {
@@ -209,7 +213,7 @@ pub fn group_cues(cues: &[CommentaryCueRow], speakers: &[Option<i64>]) -> Vec<Cu
                 let g = &mut groups[g];
                 g.idx.push(i);
                 // Une pause audible n'est pas une simple coupure de ligne.
-                if c.start_ts - g.end >= 0.3 && !g.text.ends_with([',', '—', '-']) {
+                if gap >= 0.3 && !g.text.ends_with([',', '—', '-']) {
                     g.text.push(',');
                 }
                 g.text.push(' ');
@@ -270,6 +274,7 @@ mod tests {
             seq,
             start_ts: start,
             end_ts: end,
+            speech_end_ts: Some(end),
             text_en: String::new(),
             text_fr: fr.into(),
             untranslated: 0,

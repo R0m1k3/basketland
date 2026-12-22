@@ -126,6 +126,7 @@ fn ancienne_base_migree_comme_node() {
         "chunks_total".to_string()
     ]));
     assert!(cols("commentary_cues").contains(&"emphasis".to_string()));
+    assert!(cols("commentary_cues").contains(&"speech_end_ts".to_string()));
     // Pistes antérieures, écrites d'un bloc : complètes.
     let complete: i64 = c
         .query_row(

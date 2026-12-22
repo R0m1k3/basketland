@@ -154,6 +154,7 @@ fn full_track(db: &Db, id: i64, model: &str) {
         seq: 1,
         start_ts: 1.0,
         end_ts: 2.0,
+        speech_end_ts: 2.0,
         text_en: "Hi".into(),
         text_fr: "Salut".into(),
         untranslated: false,
@@ -733,12 +734,13 @@ async fn extrait_transcrit_traduit_et_stocke() {
     let mut ex = calls.lock().unwrap().extract.clone();
     ex.sort_by(|a, b| a.partial_cmp(b).unwrap());
     assert_eq!(ex, vec![0.0, 597.0, 1197.0]);
-    let cues: Vec<(f64, String, String)> =
-        t.db.with(|c| cdb::get_commentary_cues(c, A))
-            .unwrap()
-            .into_iter()
-            .map(|c| (c.start_ts, c.text_en, c.text_fr))
-            .collect();
+    let rows = t.db.with(|c| cdb::get_commentary_cues(c, A)).unwrap();
+    assert!(rows.iter().all(|c| c.speech_end_ts.is_some()));
+    assert!(rows.iter().any(|c| c.speech_end_ts.unwrap() < c.end_ts));
+    let cues: Vec<(f64, String, String)> = rows
+        .into_iter()
+        .map(|c| (c.start_ts, c.text_en, c.text_fr))
+        .collect();
     assert_eq!(
         cues,
         vec![
@@ -1750,6 +1752,7 @@ async fn reprise_avec_une_autre_duree_garde_les_troncons() {
         seq: cdb::chunk_seq_base(0) + 1,
         start_ts: 1.0,
         end_ts: 2.0,
+        speech_end_ts: 2.0,
         text_en: "Hi".into(),
         text_fr: "Salut".into(),
         untranslated: false,

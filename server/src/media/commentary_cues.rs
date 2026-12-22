@@ -140,6 +140,8 @@ pub struct Cue {
     pub seq: u32,
     pub start: f64,
     pub end: f64,
+    /// Fin du dernier mot avant adaptation de la durée de lecture.
+    pub speech_end: f64,
     pub text: String,
     /// Mise en relief : 1 voix qui monte, 2 moment fort (absent : ton normal).
     pub emphasis: Option<u8>,
@@ -974,6 +976,7 @@ pub fn build_cues(input: &[AsrWord], opts: &CueOptions) -> Vec<Cue> {
             seq: 0,
             start: g[0].start,
             end: g[g.len() - 1].end,
+            speech_end: g[g.len() - 1].end,
             text,
             emphasis: (emphasis > 0).then_some(emphasis),
             speaker: cue_speaker(g),
@@ -983,7 +986,7 @@ pub fn build_cues(input: &[AsrWord], opts: &CueOptions) -> Vec<Cue> {
     // sous-titres pour la lecture. Le découpage et les identifiants restent stables.
     let speakers = sentence_speakers(
         cues.iter()
-            .map(|c| (c.text.as_str(), c.start, c.end, c.speaker)),
+            .map(|c| (c.text.as_str(), c.start, c.speech_end, c.speaker)),
     );
     let r2 = |x: f64| js::round(x * 100.0) / 100.0;
     for i in 0..cues.len() {
