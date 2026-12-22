@@ -33,6 +33,7 @@ pub mod audio_energy;
 pub mod basket_jargon;
 pub mod commentary;
 pub mod commentary_ai;
+mod commentary_clock;
 pub mod commentary_cues;
 pub mod dash_audio;
 pub mod disk_guard;

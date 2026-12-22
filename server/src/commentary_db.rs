@@ -394,6 +394,21 @@ fn cues_query(c: &Connection, sql: &str, match_id: i64) -> rusqlite::Result<Vec<
     rows.collect()
 }
 
+/// Voisin immédiat pour interpréter une réaction à un tir. On vérifie
+/// ensuite la voix et la pause, sans sauter une intervention.
+pub(crate) fn previous_cue(
+    c: &Connection,
+    match_id: i64,
+    t: f64,
+) -> rusqlite::Result<Option<CommentaryCueRow>> {
+    use rusqlite::OptionalExtension;
+    c.query_row(
+        "SELECT * FROM commentary_cues WHERE match_id = ?1 AND start_ts < ?2 ORDER BY start_ts DESC, seq DESC LIMIT 1",
+        (match_id, t),
+        cue_row,
+    ).optional()
+}
+
 pub fn get_commentary_cues(
     c: &Connection,
     match_id: i64,
