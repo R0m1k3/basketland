@@ -3,8 +3,9 @@
 //! relevé par les scripts de fixtures sur une base neuve de `db.ts`), et une
 //! base ancienne reçoit les colonnes ajoutées depuis, comme `migrate`.
 
+use basketland_server::commentary_db as cdb;
 use basketland_server::schema::{
-    ensure_schema, migrate, run_migrations, Migration, SCHEMA_SQL, SCHEMA_VERSION,
+    ensure_schema, migrate, run_migrations, Migration, MIGRATIONS, SCHEMA_SQL, SCHEMA_VERSION,
     VIDEO_OK_ID_INDEX,
 };
 use rusqlite::Connection;
@@ -237,6 +238,84 @@ fn doublons_de_replay_regles_avant_l_index_unique() {
 fn user_version(c: &Connection) -> i64 {
     c.query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap()
+}
+
+fn base_v2_avec_sous_titre(file: &std::path::Path) -> Connection {
+    let c = Connection::open(file).unwrap();
+    run_migrations(&c, &MIGRATIONS[..2]).unwrap();
+    assert_eq!(user_version(&c), 2);
+    c.execute_batch(
+        "INSERT INTO matches (id, espn_id, season, season_type, date_utc, home_abbr, home_name, away_abbr, away_name, status, created_at, updated_at)
+           VALUES (1, 'e1', 2026, 'regular', 'd', 'H', 'Home', 'A', 'Away', 'final', 'x', 'x');
+         INSERT INTO commentary_chunks (match_id, idx, keep_from, keep_to) VALUES (1, 0, 0, 60);
+         INSERT INTO commentary_cues (match_id, seq, start_ts, end_ts, text_en, text_fr, speaker)
+           VALUES (1, 100001, 4, 5.2, 'The ball.', 'Le ballon.', 1);",
+    ).unwrap();
+    c
+}
+
+#[test]
+fn traduction_apres_mise_a_jour_d_une_base_v2() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("basketland.db");
+    drop(base_v2_avec_sous_titre(&file));
+
+    // Même chemin que le démarrage du serveur, puis publication du tronçon suivant.
+    ensure_schema(&file).unwrap();
+    let c = Connection::open(&file).unwrap();
+    let track = cdb::CommentaryTrackMeta {
+        ok_id: "ok".into(),
+        transcribe_model: "w".into(),
+        translate_model: "m".into(),
+        chunk_sec: Some(60.0),
+        chunks_total: Some(2.0),
+    };
+    let chunk = cdb::PublishedChunk {
+        idx: 1,
+        keep_from: 60.0,
+        keep_to: 120.0,
+    };
+    let cue = cdb::CueInput {
+        seq: cdb::chunk_seq_base(1) + 1,
+        start_ts: 64.0,
+        end_ts: 65.2,
+        speech_end_ts: 64.6,
+        text_en: "He scores!".into(),
+        text_fr: "Il marque !".into(),
+        untranslated: false,
+        emphasis: 2.0,
+        speaker: Some(0),
+    };
+    let publication = cdb::publish_commentary_chunk(&c, 1, &track, chunk, &[cue]).unwrap();
+    assert_eq!(publication, (2, true));
+    assert_eq!(user_version(&c), SCHEMA_VERSION);
+    let rows = cdb::get_commentary_cues(&c, 1).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text_fr, "Le ballon.");
+    assert_eq!(rows[0].speaker, Some(1));
+    assert_eq!(rows[0].speech_end_ts, None);
+    assert_eq!(rows[1].speech_end_ts, Some(64.6));
+    assert_eq!(rows[1].end_ts, 65.2);
+}
+
+#[test]
+fn base_v2_avec_fin_de_parole_deja_enregistree() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("basketland.db");
+    let c = base_v2_avec_sous_titre(&file);
+    // Installations neuves de la première image qui enregistrait la fin de parole.
+    c.execute_batch(
+        "ALTER TABLE commentary_cues ADD COLUMN speech_end_ts REAL;
+         UPDATE commentary_cues SET speech_end_ts = 4.6;",
+    )
+    .unwrap();
+    drop(c);
+    ensure_schema(&file).unwrap();
+    ensure_schema(&file).unwrap();
+    let c = Connection::open(&file).unwrap();
+    assert_eq!(user_version(&c), SCHEMA_VERSION);
+    let rows = cdb::get_commentary_cues(&c, 1).unwrap();
+    assert_eq!(rows[0].speech_end_ts, Some(4.6));
 }
 
 /// R4 : une base neuve porte la version du schéma ; une base d'avant les
