@@ -20,7 +20,7 @@ use crate::media::audio_energy::{audio_envelope, with_energy, Envelope};
 use crate::media::commentary_ai::{
     transcribe_audio, translate_batch, whisper_prompt, CommentaryConfig, Service, ServiceMode,
     TranscribeOptions, TranslateContext, TranslateEngine, TranslateLine, TranslateProvider,
-    TranslateStats, TranslatedLine, CONTEXT_LINES,
+    TranslateStats, TranslatedLine,
 };
 use crate::media::commentary_cues::{parse_verbose_json, Transcript};
 use crate::media::local_ai::{OllamaSession, WhisperSession};
@@ -1007,15 +1007,15 @@ impl RunCtx {
             );
         }
         // Contexte du premier lot : les sous-titres déjà publiés juste avant ce tronçon.
-        let needs_context = self.cfg.translate_engine != TranslateEngine::Mt;
-        let before = if needs_context && todo_all > 0 {
-            self.svc
-                .db()
-                .with(|c| {
-                    let start = plan.keep_from;
-                    cdb::commentary_cues_before(c, self.match_id, start, CONTEXT_LINES, None)
-                })
-                .map_err(db_err)?
+        let context_lines = self.cfg.context_lines();
+        let before = if context_lines > 0 && todo_all > 0 {
+            let first = &cues[0];
+            self.svc.context_before(
+                self.match_id,
+                &self.cfg,
+                first.start,
+                first.speaker.map(i64::from),
+            )?
         } else {
             Vec::new()
         };
@@ -1043,10 +1043,10 @@ impl RunCtx {
                     continue;
                 }
                 let mut context = Vec::new();
-                if needs_context {
-                    let prior = before.len().saturating_sub(CONTEXT_LINES.saturating_sub(k));
+                if context_lines > 0 {
+                    let prior = before.len().saturating_sub(context_lines.saturating_sub(k));
                     context.extend_from_slice(&before[prior..]);
-                    let from = k.saturating_sub(CONTEXT_LINES);
+                    let from = k.saturating_sub(context_lines);
                     context.extend(cues[from..k].iter().map(|c| c.text.clone()));
                 }
                 let lines = todo
@@ -1068,14 +1068,18 @@ impl RunCtx {
                 // et ses phrases à part, qui en prennent chacune une (R18).
                 let mut lot_ctx = self.leftover_ctx.clone();
                 if self.cfg.translate_engine == TranslateEngine::Mt {
-                    lot_ctx.mt_breaks = todo
-                        .windows(2)
-                        .filter(|pair| {
-                            let (a, b) = (pair[0], pair[1]);
-                            a.speaker != b.speaker || b.seq != a.seq + 1 || b.start - a.end > 0.8
-                        })
-                        .map(|pair| pair[1].seq)
-                        .collect();
+                    let mut prev = k.checked_sub(1).map(|p| &cues[p]);
+                    for &cue in &todo {
+                        if prev.is_some_and(|p| {
+                            p.speaker != cue.speaker
+                                || cue.seq != p.seq + 1
+                                || cue.start - p.speech_end > 0.8
+                        }) || (prev.is_none() && cue.seq != lot[0].seq)
+                        {
+                            lot_ctx.mt_breaks.push(cue.seq);
+                        }
+                        prev = Some(cue);
+                    }
                 }
                 let held = Arc::new(Mutex::new(Some(permit)));
                 lot_ctx.held = Some(held.clone());
@@ -1116,6 +1120,7 @@ impl RunCtx {
                         seq: c.seq,
                         start_ts: c.start,
                         end_ts: c.end,
+                        speech_end_ts: c.speech_end,
                         text_en: c.text.clone(),
                         text_fr: translated.map_or_else(|| c.text.clone(), |t| t.fr.clone()),
                         untranslated: translated.is_none(),
@@ -1164,6 +1169,36 @@ impl RunCtx {
 const TEAM_PEOPLE_MAX_AGE_MS: i64 = 12 * 3_600_000;
 
 impl Commentary {
+    fn context_before(
+        &self,
+        match_id: i64,
+        cfg: &CommentaryConfig,
+        start: f64,
+        speaker: Option<i64>,
+    ) -> Result<Vec<String>, CommentaryError> {
+        self.db()
+            .with(|db| {
+                if cfg.translate_engine == TranslateEngine::Chat {
+                    return cdb::commentary_cues_before(
+                        db,
+                        match_id,
+                        start,
+                        cfg.context_lines(),
+                        None,
+                    );
+                }
+                let previous = cdb::previous_cue(db, match_id, start)?;
+                Ok(previous
+                    .filter(|p| {
+                        p.speaker == speaker
+                            && p.speech_end_ts.is_some_and(|end| start - end <= 0.8)
+                    })
+                    .map(|p| vec![p.text_en])
+                    .unwrap_or_default())
+            })
+            .map_err(db_err)
+    }
+
     /// Noms du match : feuille de stats, effectifs complets et entraîneurs des
     /// deux équipes (ESPN, gardés 12 h ; une panne n'empêche rien), puis les
     /// « noms à respecter » des Paramètres (commentateurs, surnoms…).
@@ -1272,14 +1307,10 @@ impl Commentary {
                 return Err(CommentaryError::Other(ABORTED.into()));
             }
             on_progress(k as f64);
-            let context = if cfg.translate_engine == TranslateEngine::Mt {
+            let context = if cfg.context_lines() == 0 {
                 Vec::new()
             } else {
-                self.db()
-                    .with(|db| {
-                        cdb::commentary_cues_before(db, match_id, c.start_ts, CONTEXT_LINES, None)
-                    })
-                    .map_err(db_err)?
+                self.context_before(match_id, cfg, c.start_ts, c.speaker)?
             };
             // « Retraduire ce passage » : la ligne garde son ancienne
             // traduction, donnée au modèle comme celle à ne pas refaire, et

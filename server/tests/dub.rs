@@ -57,8 +57,13 @@ async fn synthese_par_lots_et_repli_individuel() {
         for batch in o.iter().filter(|x| x["op"] == "synth_batch") {
             let lines = batch["lines"].as_array().unwrap();
             assert!((1..=4).contains(&lines.len()));
-            assert!(lines.iter().all(|l| l["slot"].as_f64().unwrap() > 0.0));
             count += lines.len();
+        }
+        let batch = o.iter().filter_map(|x| x["lines"].as_array()).flatten();
+        let single = o.iter().filter(|x| x["op"] == "synth");
+        for line in batch.chain(single) {
+            assert!(line["slot"].as_f64().unwrap() > 0.0);
+            assert!(matches!(line["emphasis"].as_i64(), Some(0..=2)));
         }
         assert!(count > 0);
         assert_eq!(o.iter().any(|x| x["op"] == "synth"), mode == "fail");
@@ -286,6 +291,65 @@ async fn effacer_supprime_la_piste_et_les_fichiers() {
     t.dub.erase(A).unwrap();
     assert_eq!(t.dub.manifest(A).status, "none");
     assert!(!basketland_server::media::dub::dub_dir(A).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn meme_voix_pour_la_passe_entre_deux_troncons_puis_reaction_distincte() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let t = setup().await;
+    let dir = basketland_server::media::commentary::work_dir(&ok_id(&t.db, A));
+    let mut reg = VoiceRegistry::default();
+    let labels = reg.label_chunk(
+        0,
+        &[
+            VoiceTurn {
+                start: 5.0,
+                end: 23.0,
+                emb: vec![1.0, 0.0],
+            },
+            VoiceTurn {
+                start: 30.0,
+                end: 46.0,
+                emb: vec![0.0, 1.0],
+            },
+        ],
+    );
+    assert_eq!(labels, [Some(0), Some(1)]);
+    std::fs::write(dir.join("voices.json"), reg.to_json().to_string()).unwrap();
+
+    // À 600 s, une nouvelle fenêtre identifie à tort la voix 0. Elle
+    // n'intervient réellement qu'à la réaction qui suit le tir.
+    t.db.with(|c| {
+        c.execute("DELETE FROM commentary_cues WHERE match_id = ?1 AND start_ts BETWEEN 590 AND 610", [A])?;
+        c.execute(
+            "INSERT INTO commentary_cues (match_id, seq, start_ts, end_ts, speech_end_ts, text_en, text_fr, untranslated, emphasis, speaker) VALUES
+            (?1, 199999, 598, 599.95, 599.90, 'Tatum kicks it out to', 'Tatum ressort pour', 0, 0, 1),
+            (?1, 290001, 600, 601.5, 601.4, 'White for three!', 'White à trois points.', 0, 2, 0),
+            (?1, 290002, 601.6, 603, 602.8, 'What a shot!', 'Quel tir.', 0, 2, 0),
+            (?1, 290003, 604, 605.2, 604.6, 'He''s got', 'Il a', 0, 0, 1),
+            (?1, 290004, 605.3, 606.5, 605.8, 'the ball.', 'le ballon.', 0, 0, 0)",
+            [A]
+        )
+    }).unwrap();
+    let (r, _) = run(&t).await;
+    assert!(r.unwrap().ok);
+    let log = ops(&t.log);
+    let key = |fr: &str| {
+        let line = log
+            .iter()
+            .find(|x| x["op"] == "synth" && x["text"] == fr)
+            .unwrap();
+        line["key"].as_str().unwrap()
+    };
+    assert_eq!(key("Tatum ressort pour"), format!("m{A}-s1"));
+    assert_eq!(key("White à trois points !"), key("Tatum ressort pour"));
+    assert_eq!(key("Quel tir !"), format!("m{A}-s0"));
+    // L'écran laisse 0,1 s entre les deux lignes, la parole s'arrête 0,7 s.
+    assert_eq!(key("Il a"), format!("m{A}-s1"));
+    assert_eq!(key("le ballon."), format!("m{A}-s0"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

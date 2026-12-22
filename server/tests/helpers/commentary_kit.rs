@@ -504,6 +504,9 @@ pub fn snapshot(db: &Db) -> Value {
             .into_iter()
             .map(|mut r| {
                 let o = r.as_object_mut().unwrap();
+                // L'ancien serveur ne conservait que la fin d'affichage.
+                // La fin de parole est vérifiée dans les tests de traduction et de doublage.
+                assert!(o.shift_remove("speech_end_ts").is_some_and(|t| t.is_number()));
                 if o.get("speaker").is_some_and(Value::is_null) {
                     o.shift_remove("speaker");
                 }

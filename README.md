@@ -201,7 +201,12 @@ cette vidéo, jamais automatiquement (la traduction est demandée d'abord si ell
 manque). Le doublage dit les sous-titres traduits existants avec Reverb-TTS
 (licence CC-BY-NC : usage personnel), dont les voix sont **clonées sur les vrais
 commentateurs du match** (jusqu'à 4 voix ; un extrait propre de 3 à 12 s de
-chacun, sinon une voix prédéfinie d'homme ou de femme). Le lecteur joue la VF en
+chacun, sinon une voix prédéfinie d'homme ou de femme). Les questions,
+les exclamations et les suspensions de la VO guident la ponctuation envoyée
+à Reverb. Les moments forts gagnent jusqu’à 2 dB dans la limite des crêtes
+audio. Pour reprendre un match déjà traduit, un administrateur peut utiliser
+« Relancer la traduction » puis demander la VF. « Refaire la VF doublée »
+seul reprend le texte existant. Le lecteur joue la VF en
 « voix off » : le commentaire d'origine descend à 20 % pendant la parole
 française. Le doublage utilise la carte de Whisper (`WHISPER_CUDA_DEVICE`) et peut
 suivre les sous-titres du même match dès sa première publication. Cela nécessite
@@ -336,16 +341,16 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   **Hy-MT3 7B** de Tencent (défaut : `hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0`,
   8,7 Go ; version légère `:Q4_K_M`, 5,1 Go), TranslateGemma 12B
   (`translategemma:12b`, 8,1 Go), Gemma 4 E4B, ou tout autre modèle Ollama.
-  Téléchargé au premier usage. Hy-MT3 est un modèle de traduction pur :
-  phrase par phrase (gabarit officiel), sans les consignes basket du prompt,
-  mais avec les joueurs cités dans la phrase (consigne de terminologie
-  officielle). **Revenir à TranslateGemma** : le choisir dans ce menu (ou
+  Au premier usage, BasketLand télécharge le modèle choisi. Hy-MT3 traduit
+  phrase par phrase. Il reçoit le contexte du match, les joueurs cités,
+  les expressions de basket repérées et jusqu’à une ligne de contexte.
+  **Revenir à TranslateGemma** : le choisir dans ce menu (ou
   `TRANSLATE_MODEL=translategemma:12b` sans choix enregistré). Un ancien choix
   Hunyuan-MT 7B (2025, retiré du menu) retombe sur le modèle par défaut. Le
   choix l'emporte sur `TRANSLATE_MODEL` ; un serveur externe (`TRANSLATE_URL`)
   doit avoir le modèle installé.
 - **Banc de traduction** : `docker exec -u node basketland basketland-server bench translate`
-  traduit 40 phrases de commentaire NBA (`server/bench/translate_phrases.json`,
+  traduit 46 phrases de commentaire NBA (`server/bench/translate_phrases.json`,
   avec l'effectif du match) par le même chemin que les matchs et affiche
   phrases/s, jetons/s, sorties invalides (vides, anglais resté, bavardage) et
   noms propres gardés. Sans option : le modèle configuré ;
@@ -662,7 +667,11 @@ repère aussi les changements de voix sans pause et les chevauchements. Les
 plages mixtes sont exclues des références de clonage. Ce traitement local
 conserve une transcription unique. Il ne reconstitue pas les mots couverts
 par une autre voix. Le doublage réexamine les empreintes inconnues avec le
-registre disponible, sans les réutiliser pour entraîner les voix. Les couleurs
+registre disponible, sans les réutiliser pour entraîner les voix. Des fragments
+qui s’enchaînent au milieu d’une phrase gardent sa première voix reconnue,
+même à la jonction de deux tronçons déjà traduits. Une fin de phrase,
+une pause nette ou une intervention comme « Yes! » permettent à l’autre
+commentateur de reprendre la parole. Les couleurs
 n'apparaissent que si deux voix au moins sont reconnues, et se coupent dans
 le menu ⚙ du lecteur (« Couleur par commentateur »). Les matchs traduits
 avant cette version n'ont pas de couleurs : « Relancer la traduction » les
@@ -853,16 +862,18 @@ MiniMax choisi, Ollama n'est pas démarré du tout.
 
 **Pourquoi Hy-MT3 7B** (Tencent, Apache-2.0, `tencent/Hy-MT3-7B-GGUF`) : un
 modèle de traduction pur, plus petit et plus rapide que TranslateGemma 12B.
-Gabarit et réglages de Tencent : `<|startoftext|>…<|extra_0|>` (mode brut),
-consigne « Translate the following text into French… », température 0,7,
-top_p 0,6, top_k 20, pénalité de répétition 1,05. Les joueurs nommés dans la
-phrase passent par la consigne de terminologie (« Reference the following
-translations: White translates to White… ») : un nom qui est aussi un mot
-anglais n'est pas traduit (« Blanc »). Échantillonnage aléatoire : une
-traduction invalide ou qui perd un joueur est redemandée (deux essais, trois
-pour « Retraduire ce passage »). Pas de consignes basket : le jargon peut être
-rendu trop littéralement (« depuis le coude ») ; le banc ci-dessus compare
-avec TranslateGemma.
+Le gabarit de Tencent combine le contexte du match (« Background Information »)
+et les termes utiles à chaque action (« Terminology »). Par exemple, « down
+the lane » désigne la raquette et « passing lane » une ligne de passe.
+Les noms cités dans l’effectif gardent leur orthographe, y compris « White »
+en début de phrase. Le modèle garde les réglages de Tencent (température 0,7,
+top_p 0,6, top_k 20, pénalité de répétition 1,05). En cas de contresens
+repéré, d’anglais résiduel ou de joueur oublié, BasketLand redemande une
+traduction (deux essais, trois pour « Retraduire ce passage »).
+
+Pour tous les moteurs, « 8:20 in the first quarter » devient une durée
+avant traduction. La VF lit « Il reste 8 minutes et 20 secondes dans le
+premier quart-temps ». Les horaires de diffusion restent des heures.
 
 **TranslateGemma 12B** (modèle par défaut précédent) : un modèle Gemma 3 spécialisé par Google
 dans la traduction (55 langues), plus fidèle qu'un LLM généraliste sur des

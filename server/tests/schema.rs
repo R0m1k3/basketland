@@ -38,6 +38,8 @@ fn node_schema(fixture: &str) -> Vec<String> {
                     ", video_kind TEXT)",
                     &format!(", video_kind TEXT{SINCE_NODE})"),
                 )
+            } else if s.starts_with("CREATE TABLE commentary_cues (") {
+                s.replace("speaker INTEGER,", "speaker INTEGER, speech_end_ts REAL,")
             } else if s.starts_with("CREATE TABLE sessions (") {
                 // `label` (nom de l'appareil, connexion par code) : ajoutée depuis Node.
                 s.replace(
@@ -126,6 +128,7 @@ fn ancienne_base_migree_comme_node() {
         "chunks_total".to_string()
     ]));
     assert!(cols("commentary_cues").contains(&"emphasis".to_string()));
+    assert!(cols("commentary_cues").contains(&"speech_end_ts".to_string()));
     // Pistes antérieures, écrites d'un bloc : complètes.
     let complete: i64 = c
         .query_row(

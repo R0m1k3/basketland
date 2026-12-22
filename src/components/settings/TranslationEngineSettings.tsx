@@ -128,10 +128,10 @@ export default function TranslationEngineSettings({ initial }: { initial: Transl
             </button>
           </div>
           <p className="field-hint">
-            Téléchargé au premier usage (Hy-MT3 : 8,7 Go, 5,1 Go en version légère). Hy-MT3, spécialiste de la traduction, traduit
-            phrase par phrase et reçoit les noms des joueurs cités ; Gemma 4 et TranslateGemma reçoivent les consignes basket et la
-            liste des joueurs. Un changement de
-            modèle vaut pour les prochaines traductions (« Relancer la traduction » refait un match).
+            Le modèle se télécharge au premier usage (8,7 Go pour Hy-MT3 ou 5,1 Go en version légère).
+            Hy-MT3 traduit phrase par phrase en tenant compte du match, de la réplique précédente et du vocabulaire du basket.
+            Gemma 4 et TranslateGemma traduisent par lots avec la liste des joueurs.
+            Le choix s’applique aux prochaines traductions. Pour un ancien match, utilisez « Relancer la traduction ».
           </p>
         </div>
 

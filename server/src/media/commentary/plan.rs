@@ -158,6 +158,7 @@ pub struct ChunkCue {
     pub seq: i64,
     pub start: f64,
     pub end: f64,
+    pub speech_end: f64,
     pub text: String,
     pub emphasis: Option<u8>,
     /// Commentateur (n° de voix) ; `None` : inconnu.
@@ -181,6 +182,7 @@ pub fn chunk_cues(
         seq: base + k as i64 + 1,
         start: c.start,
         end: c.end,
+        speech_end: c.speech_end,
         text: c.text,
         emphasis: c.emphasis,
         speaker: c.speaker,

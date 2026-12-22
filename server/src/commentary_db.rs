@@ -39,6 +39,8 @@ pub struct CommentaryCueRow {
     pub seq: i64,
     pub start_ts: f64,
     pub end_ts: f64,
+    /// Fin du dernier mot, inconnue pour les pistes antérieures.
+    pub speech_end_ts: Option<f64>,
     pub text_en: String,
     pub text_fr: String,
     pub untranslated: i64,
@@ -54,6 +56,7 @@ fn cue_row(r: &Row) -> rusqlite::Result<CommentaryCueRow> {
         seq: col_int(r, "seq").unwrap_or(0),
         start_ts: num(&col(r, "start_ts")),
         end_ts: num(&col(r, "end_ts")),
+        speech_end_ts: opt_num(&col(r, "speech_end_ts")),
         text_en: col_text(r, "text_en").unwrap_or_default(),
         text_fr: col_text(r, "text_fr").unwrap_or_default(),
         untranslated: col_int(r, "untranslated").unwrap_or(0),
@@ -68,6 +71,7 @@ pub struct CueInput {
     pub seq: i64,
     pub start_ts: f64,
     pub end_ts: f64,
+    pub speech_end_ts: f64,
     pub text_en: String,
     pub text_fr: String,
     /// Vrai (non nul) : ligne restée en anglais.
@@ -121,8 +125,8 @@ pub struct CommentaryTrackMeta {
 
 fn insert_cues(c: &Connection, match_id: i64, cues: &[CueInput]) -> rusqlite::Result<()> {
     let mut st = c.prepare(
-        "INSERT OR REPLACE INTO commentary_cues (match_id, seq, start_ts, end_ts, text_en, text_fr, untranslated, emphasis, speaker)
-     VALUES (:m, :seq, :start, :end, :en, :fr, :u, :e, :sp)",
+        "INSERT OR REPLACE INTO commentary_cues (match_id, seq, start_ts, end_ts, speech_end_ts, text_en, text_fr, untranslated, emphasis, speaker)
+     VALUES (:m, :seq, :start, :end, :speech_end, :en, :fr, :u, :e, :sp)",
     )?;
     for q in cues {
         st.execute(named_params! {
@@ -130,6 +134,7 @@ fn insert_cues(c: &Connection, match_id: i64, cues: &[CueInput]) -> rusqlite::Re
             ":seq": q.seq as f64,
             ":start": q.start_ts,
             ":end": q.end_ts,
+            ":speech_end": q.speech_end_ts,
             ":en": q.text_en,
             ":fr": q.text_fr,
             ":u": if q.untranslated { 1.0 } else { 0.0 },
@@ -392,6 +397,21 @@ fn cues_query(c: &Connection, sql: &str, match_id: i64) -> rusqlite::Result<Vec<
     let mut st = c.prepare(sql)?;
     let rows = st.query_map([match_id as f64], cue_row)?;
     rows.collect()
+}
+
+/// Voisin immédiat pour interpréter une réaction à un tir. On vérifie
+/// ensuite la voix et la pause, sans sauter une intervention.
+pub(crate) fn previous_cue(
+    c: &Connection,
+    match_id: i64,
+    t: f64,
+) -> rusqlite::Result<Option<CommentaryCueRow>> {
+    use rusqlite::OptionalExtension;
+    c.query_row(
+        "SELECT * FROM commentary_cues WHERE match_id = ?1 AND start_ts < ?2 ORDER BY start_ts DESC, seq DESC LIMIT 1",
+        (match_id, t),
+        cue_row,
+    ).optional()
 }
 
 pub fn get_commentary_cues(

@@ -4,6 +4,7 @@
 
 use crate::commentary_db::CommentaryCueRow;
 use crate::js::{self, jsre};
+use crate::media::commentary_clock;
 use sha2::{Digest, Sha256};
 
 /// Moment fort (emphasis 2) : une réplique qui ne finit pas par « ! », « ? »
@@ -14,15 +15,46 @@ pub fn emphasize(text: &str, emphasis: i64) -> String {
     if emphasis != 2 || t.is_empty() {
         return t.to_string();
     }
-    if jsre!(r#"(?:[!?…]|\.\.\.)[\s"'»”’)\]]*$"#).is_match(t) {
+    // Une coupure technique peut tomber juste avant le nom du joueur.
+    // Même sur une action forte, éviter de faire crier « Il ressort pour ! ».
+    if jsre!(r#"(?:[!?…]|\.\.\.)[\s"'»”’)\]]*$"#).is_match(t)
+        || jsre!(
+            r"\b(?:pour|vers|à|de|du|des|dans|avec|sur|le|la|les|un|une|et|qui|que)$",
+            "i"
+        )
+        .is_match(t)
+    {
         return t.to_string();
     }
-    if let Some(c) = jsre!(r#"[.,;:]+([\s"'»”’)\]]*)$"#).captures(t) {
-        let m = c.get(0).map_or(t.len(), |m| m.start());
-        let tail = c.get(1).map_or("", |g| g.as_str());
-        return format!("{} !{tail}", &t[..m]).trim_end().to_string();
+    end_with(t, " !")
+}
+
+fn end_with(text: &str, mark: &str) -> String {
+    let tail = text.trim_end_matches(['"', '\'', '»', '”', '’', ')', ']']);
+    let stem = tail
+        .trim_end()
+        .trim_end_matches(['.', '!', '?', '…', ',', ';', ':'])
+        .trim_end();
+    format!("{stem}{mark}{}", &text[tail.len()..])
+}
+
+/// Reverb utilise la ponctuation. Une question reste une question même si
+/// la foule monte et que la traduction a remplacé le « ? » par un point.
+fn intonation(en: &str, fr: &str) -> String {
+    let source = en
+        .trim_end()
+        .trim_end_matches(['"', '\'', '”', '’', ')', ']']);
+    if source.ends_with('?') || jsre!(r#"\?["'»”’)\]\s]*$"#).is_match(fr) {
+        end_with(fr, " ?")
+    } else if source.ends_with('!') {
+        end_with(fr, " !")
+    } else if source.ends_with('…') || source.ends_with("...") {
+        end_with(fr, "…")
+    } else if source.ends_with('.') && !jsre!(r#"[.!?…]["'»”’)\]\s]*$"#).is_match(fr) {
+        end_with(fr, ".")
+    } else {
+        fr.to_owned()
     }
-    format!("{t} !")
 }
 
 /// Place d'une réplique.
@@ -107,7 +139,10 @@ pub fn cues_signature(cues: &[CommentaryCueRow]) -> String {
             c.seq,
             c.start_ts,
             c.end_ts,
+            c.speech_end_ts,
+            c.text_en,
             c.text_fr,
+            c.speaker,
             c.untranslated,
             c.emphasis
         ]);
@@ -153,33 +188,43 @@ pub fn group_cues(cues: &[CommentaryCueRow], speakers: &[Option<i64>]) -> Vec<Cu
     let (max_sec, max_gap) = (12.0, 0.8);
     let mut groups: Vec<CueGroup> = Vec::new();
     let mut cur: Option<usize> = None;
+    let mut previous_speech_end = 0.0;
     for (i, c) in cues.iter().enumerate() {
-        let text = js::trim(&c.text_fr);
+        let utterance = commentary_clock::french(&c.text_en, &c.text_fr);
+        let text = js::trim(&utterance);
         let sp = speakers.get(i).copied().flatten();
         if c.untranslated != 0 || text.is_empty() {
             cur = None;
             continue;
         }
+        let text = intonation(&c.text_en, text);
+        let gap = c.start_ts - previous_speech_end;
+        previous_speech_end = c.speech_end_ts.unwrap_or(c.end_ts);
         let joinable = cur.is_some_and(|g| {
             let g = &groups[g];
             sp.is_some()
                 && g.speaker == sp
                 && !jsre!(r#"[.!?…:;]["'»”’)\]\s]*$"#).is_match(&g.text)
-                && c.start_ts - g.end <= max_gap
+                && gap <= max_gap
                 && c.end_ts - g.start <= max_sec
         });
         match cur {
             Some(g) if joinable => {
                 let g = &mut groups[g];
                 g.idx.push(i);
-                g.text = format!("{} {text}", g.text);
+                // Une pause audible n'est pas une simple coupure de ligne.
+                if gap >= 0.3 && !g.text.ends_with([',', '—', '-']) {
+                    g.text.push(',');
+                }
+                g.text.push(' ');
+                g.text.push_str(&text);
                 g.end = c.end_ts;
                 g.emphasis = g.emphasis.max(c.emphasis);
             }
             _ => {
                 groups.push(CueGroup {
                     idx: vec![i],
-                    text: text.to_string(),
+                    text,
                     start: c.start_ts,
                     end: c.end_ts,
                     emphasis: c.emphasis,
@@ -212,12 +257,24 @@ mod tests {
         assert_eq!(spoken(g, 4.0), g.text);
     }
 
+    #[test]
+    fn les_anciens_sous_titres_ne_font_pas_lire_le_chrono_comme_une_heure() {
+        let mut cue = row(1, 0.0, 3.0, "Il est 8h20 dans le premier quart-temps.");
+        cue.text_en = "8:20 in the first quarter.".into();
+        let lines = group_cues(&[cue], &[Some(0)]);
+        assert_eq!(
+            spoken(&lines[0], 3.0),
+            "Il reste 8 minutes et 20 secondes dans le premier quart-temps."
+        );
+    }
+
     fn row(seq: i64, start: f64, end: f64, fr: &str) -> CommentaryCueRow {
         CommentaryCueRow {
             match_id: 1,
             seq,
             start_ts: start,
             end_ts: end,
+            speech_end_ts: Some(end),
             text_en: String::new(),
             text_fr: fr.into(),
             untranslated: 0,
@@ -231,6 +288,7 @@ mod tests {
         assert_eq!(emphasize("Il marque.", 2), "Il marque !");
         assert_eq!(emphasize("Quel tir ?", 2), "Quel tir ?");
         assert_eq!(emphasize("Il marque.", 0), "Il marque.");
+        assert_eq!(emphasize("Tatum ressort pour", 2), "Tatum ressort pour");
     }
 
     #[test]
@@ -278,11 +336,45 @@ mod tests {
     }
 
     #[test]
+    fn reprise_du_souffle_et_question_en_fin_d_action() {
+        let mut cues = [
+            row(1, 0.0, 1.0, "Après le rebond"),
+            row(2, 1.35, 2.0, "il va tenter sa chance."),
+            row(3, 2.0, 3.2, "Il ressort pour White"),
+            row(4, 3.2, 4.0, "Et ça rentre."),
+        ];
+        cues[0].text_en = "After the rebound".into();
+        cues[1].text_en = "will he shoot?".into();
+        cues[1].emphasis = 2;
+        cues[2].text_en = "He kicks it out to White.".into();
+        cues[3].text_en = "Got it!".into();
+        let g = group_cues(&cues, &[Some(1); 4]);
+        assert_eq!(g.len(), 3);
+        assert_eq!(
+            spoken(&g[0], 3.0),
+            "Après le rebond, il va tenter sa chance ?"
+        );
+        assert_eq!(g[1].text, "Il ressort pour White.");
+        assert_eq!(g[2].text, "Et ça rentre !");
+        assert_eq!(
+            intonation("For three...", "À trois points."),
+            "À trois points…"
+        );
+        assert_eq!(intonation("Really!", "Vraiment ?"), "Vraiment ?");
+    }
+
+    #[test]
     fn signature_change_avec_la_traduction() {
         let a = [row(1, 0.0, 1.0, "Un")];
         let b = [row(1, 0.0, 1.0, "Deux")];
         assert_ne!(cues_signature(&a), cues_signature(&b));
         assert_eq!(cues_signature(&a), cues_signature(&a));
+        let mut c = a.clone();
+        c[0].speaker = Some(2);
+        assert_ne!(cues_signature(&a), cues_signature(&c));
+        let mut d = a.clone();
+        d[0].text_en = "One?".into();
+        assert_ne!(cues_signature(&a), cues_signature(&d));
     }
 
     #[test]

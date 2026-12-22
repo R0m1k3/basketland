@@ -205,11 +205,13 @@ pub fn nearest_first(word: &str, roster: &RosterIndex) -> Option<String> {
 
 /// Joueurs de l'effectif nommés dans une ligne anglaise (orthographe
 /// exacte) : chaque mot à majuscule égal à un nom de famille, même en tête de
-/// phrase, sauf s'il est aussi un mot anglais courant (« Smart play »).
+/// phrase. Un mot courant (« Smart play ») ne compte en tête de phrase que
+/// s'il est le sujet d'une action de jeu (« Smart finds White »).
 pub fn roster_names_in(en: &str, roster: &RosterIndex) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut prev_ends = true;
-    for tok in jsre!(r"\s+").split(en).filter(|t| !t.is_empty()) {
+    let mut tokens = jsre!(r"\s+").split(en).filter(|t| !t.is_empty()).peekable();
+    while let Some(tok) = tokens.next() {
         let first = prev_ends;
         prev_ends = jsre!(r#"[.!?…:"“]$"#).is_match(tok);
         let word = jsre!(r"^[^\p{L}]+|[^\p{L}'’-]+$").replace_all(tok, "");
@@ -221,7 +223,11 @@ pub fn roster_names_in(en: &str, roster: &RosterIndex) -> Vec<String> {
         let Some(exact) = roster.surnames.get(&f) else {
             continue;
         };
-        if first && (is_common(&f) || NAME_WORDS.split(' ').any(|x| x == f)) {
+        if first && (is_common(&f) || NAME_WORDS.split(' ').any(|x| x == f))
+            && !tokens.peek().is_some_and(|next| {
+                jsre!(r"^(?:finds|scores|drives|attacks|shoots|pulls|hits|knocks|drains|misses|makes|gets|takes|goes|picks|passes|kicks|brings|draws|dunks|steals|blocks|grabs|buries|puts|finishes|checks|for|with)\b", "i").is_match(next)
+            })
+        {
             continue;
         }
         if !out.contains(exact) {
@@ -468,6 +474,11 @@ mod tests {
         );
         let r2 = roster_index(&["Marcus Smart", "Draymond Green"]);
         assert!(roster_names_in("Smart play by the defense.", &r2).is_empty());
+        assert!(roster_names_in("Green light to shoot.", &r2).is_empty());
+        assert_eq!(
+            roster_names_in("Smart finds Green.", &r2),
+            ["Smart", "Green"]
+        );
         assert_eq!(roster_names_in("What a pass, Smart!", &r2), ["Smart"]);
     }
 }

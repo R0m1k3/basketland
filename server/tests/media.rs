@@ -1077,7 +1077,7 @@ async fn modele_de_traduction_pur() {
     let (base, _) = serve(Arc::new(|_, _| (200, r#"{"response":""}"#.into()))).await;
     let mut cfg = remote_cfg(&base);
     cfg.translate_engine = TranslateEngine::Mt;
-    let out = ai::translate_batch_mt(&lines(&[(1, "Timeout Portland.")]), &cfg, &ctx())
+    let out = ai::translate_batch_mt(&lines(&[(1, "Timeout Portland.")]), &[], &cfg, &ctx())
         .await
         .unwrap();
     assert_eq!(
@@ -1101,9 +1101,7 @@ async fn hy_mt3_noms_et_reprises() {
     let (base, log) = serve(Arc::new(move |_, b| {
         let prompt = b["prompt"].as_str().unwrap();
         assert!(
-            prompt.starts_with(
-                "<|startoftext|>Reference the following translations:\nWhite translates to White\n"
-            ),
+            prompt.contains("Reference the following translations:\nWhite translates to White\n"),
             "{prompt}"
         );
         assert!(
@@ -1155,6 +1153,95 @@ async fn hy_mt3_noms_et_reprises() {
         .await
         .unwrap();
     assert_eq!(out[0].fr, "Et White plante le tir à trois points !");
+}
+
+#[tokio::test]
+async fn hy_mt3_contexte_de_jeu_et_cache_entre_deux_lots() {
+    let _g = clean_env().await;
+    let (base, log) = serve(Arc::new(|_, b| {
+        let prompt = b["prompt"].as_str().unwrap();
+        assert!(prompt.contains("Boston @ Denver"));
+        let fr = if prompt.contains("8 minutes and 20 seconds left in the first quarter") {
+            "Il est 8h20 dans le premier quart-temps."
+        } else if prompt.contains("A shot from the elbow.") {
+            "Ça ressort !"
+        } else {
+            "Le ballon sort !"
+        };
+        (200, json!({ "response": fr }).to_string())
+    }))
+    .await;
+    let mut cfg = remote_cfg(&base);
+    cfg.translate_model = ai::DEFAULT_TRANSLATE_MODEL.into();
+    cfg.translate_engine = TranslateEngine::Mt;
+    let mut o = TranslateContext {
+        mt_cache: Some(Arc::default()),
+        match_label: Some("Boston @ Denver".into()),
+        ..ctx()
+    };
+    let clock = lines(&[(1, "8:20 in the first quarter.")]);
+    let out = ai::translate_batch(&clock, &[], &cfg, &o).await.unwrap();
+    assert_eq!(
+        out[0].fr,
+        "Il reste 8 minutes et 20 secondes dans le premier quart-temps."
+    );
+    let line = lines(&[(2, "It's out!")]);
+    let context = ["A shot from the elbow.".to_owned()];
+    for _ in 0..2 {
+        let out = ai::translate_batch(&line, &context, &cfg, &o)
+            .await
+            .unwrap();
+        assert_eq!(out[0].fr, "Ça ressort !");
+    }
+    let shot = lines(&[(3, "Got it!")]);
+    let out = ai::translate_batch(&shot, &["White from downtown.".into()], &cfg, &o)
+        .await
+        .unwrap();
+    assert_eq!(out[0].fr, "Et ça rentre !");
+    o.mt_breaks = vec![2];
+    let out = ai::translate_batch(&line, &context, &cfg, &o)
+        .await
+        .unwrap();
+    assert_eq!(out[0].fr, "Le ballon sort !");
+    assert_eq!(log.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn hy_mt3_une_traduction_litterale_n_est_ni_publiee_ni_memorisee() {
+    let _g = clean_env().await;
+    let count = Mutex::new(0);
+    let (base, log) = serve(Arc::new(move |_, b| {
+        let mut n = count.lock().unwrap();
+        *n += 1;
+        let prompt = b["prompt"].as_str().unwrap();
+        assert!(prompt.contains("pénétrer dans la raquette"));
+        if *n == 2 {
+            assert!(prompt.contains("Rephrase in natural French"));
+        }
+        let fr = if *n <= 2 {
+            "Il cherche un chemin le long de la voie."
+        } else {
+            "Il cherche une ouverture pour pénétrer dans la raquette."
+        };
+        (200, json!({ "response": fr }).to_string())
+    }))
+    .await;
+    let mut cfg = remote_cfg(&base);
+    cfg.translate_model = ai::DEFAULT_TRANSLATE_MODEL.into();
+    cfg.translate_engine = TranslateEngine::Mt;
+    let o = TranslateContext {
+        mt_cache: Some(Arc::default()),
+        ..ctx()
+    };
+    let line = lines(&[(1, "He is looking for a path down the lane.")]);
+    let out = ai::translate_batch(&line, &[], &cfg, &o).await.unwrap();
+    assert!(out[0].untranslated);
+    let out = ai::translate_batch(&line, &[], &cfg, &o).await.unwrap();
+    assert_eq!(
+        out[0].fr,
+        "Il cherche une ouverture pour pénétrer dans la raquette."
+    );
+    assert_eq!(log.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]

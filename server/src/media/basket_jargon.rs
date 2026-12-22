@@ -294,12 +294,81 @@ pub fn strip_jargon(s: &str) -> String {
     compiled().any.replace_all(s, " ").into_owned()
 }
 
+/// « Got it! » isolé peut aussi vouloir dire « compris ». On ne tranche
+/// que lorsque la dernière action annoncée est sans ambiguïté un tir.
+pub(crate) fn shot_reaction(en: &str, previous: &str) -> Option<&'static str> {
+    let fr = match en
+        .trim()
+        .trim_end_matches(['!', '.'])
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "got it" | "it's good" | "it’s good" => "Et ça rentre !",
+        "no good" => "C'est raté !",
+        _ => return None,
+    };
+    if jsre!(
+        r"\b(?:[0-9]+|oh|zero|one|two|three)\s+for three[.!,…\s]*$",
+        "i"
+    )
+    .is_match(previous)
+    {
+        return None;
+    }
+    jsre!(r"\b(?:shoots|pulls up|for three|from (?:way )?(?:downtown|deep)|(?:a|the) (?:jumper|three-pointer))[.!,…\s]*$", "i")
+        .is_match(previous)
+        .then_some(fr)
+}
+
 /// Traductions propres au commentaire sportif, seulement quand la forme
 /// anglaise est présente. Les expressions composées passent avant les mots.
 pub(crate) fn basketball_terms(en: &str) -> Vec<(&str, &'static str)> {
     static TABLE: OnceLock<Vec<(Regex, &str)>> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
         [
+            // Une pénétration, une ouverture et une ligne de passe sont
+            // trois emplois différents de « lane ».
+            (r"(?:looks|is looking|searches) for (?:a|his) (?:way|path) (?:down|into|through) the lane", "cherche une ouverture pour pénétrer dans la raquette"),
+            ("(?:drives|cuts|goes|gets|penetrates) (?:down|into|through) the lane", "pénètre dans la raquette"),
+            ("(?:down|into|through|in) the lane", "dans la raquette"),
+            ("(?:has|finds) (?:an open|a) lane to the (?:basket|rim)", "a le champ libre pour attaquer le cercle"),
+            ("passing lane", "ligne de passe"),
+            ("passing lanes", "lignes de passe"),
+            ("driving lane", "axe de pénétration"),
+            ("drives baseline", "attaque par la ligne de fond"),
+            ("(?:kicks|passes) it out to", "ressort le ballon pour"),
+            ("kicks it out", "ressort le ballon"),
+            ("brings it up the (?:floor|court)", "remonte le ballon"),
+            ("high screen", "écran haut"),
+            ("(?:from|at) the elbow", "à l’angle de la raquette"),
+            ("(?:finishes|scores) off the glass", "marque avec la planche"),
+            ("banks it in", "marque avec la planche"),
+            ("(?:throws|slams) it down", "dunke"),
+            ("(?:hits|drains|buries|knocks down) (?:a|the) (?:three(?:_pointer)?|triple)", "marque à trois points"),
+            ("(?:hits|drains|buries|knocks down) another (?:three(?:_pointer)?|triple)", "marque encore à trois points"),
+            ("(?:knocks it down|buries it)", "marque"),
+            ("pulls up (?:from downtown|for three)", "s’arrête et dégaine à trois points"),
+            ("pulls up (?:from|at) the elbow", "s’arrête et tire à l’angle de la raquette"),
+            ("from way downtown", "de très loin"),
+            ("corner three", "tir à trois points dans le corner"),
+            ("from the floor", "aux tirs"),
+            ("(?:to the line|at the line) for two", "pour deux lancers francs"),
+            ("in the bonus", "bénéficie du bonus"),
+            ("nothing but net", "ficelle"),
+            ("can['’]t buy a bucket", "n’arrive plus à mettre un panier"),
+            ("picks his pocket", "lui chipe le ballon"),
+            ("off to the races", "part en contre-attaque"),
+            ("swats it away", "contre le tir"),
+            ("turned it over", "perdu le ballon"),
+            ("shot_clock winding down", "on arrive au bout des 24 secondes"),
+            ("calls timeout", "demande un temps mort"),
+            ("call timeout", "demander un temps mort"),
+            ("at the buzzer", "au buzzer"),
+            ("(?:is|['’]s) cooking right now", "est en feu"),
+            ("first quarter", "premier quart-temps"),
+            ("second quarter", "deuxième quart-temps"),
+            ("third quarter", "troisième quart-temps"),
+            ("fourth quarter", "quatrième quart-temps"),
             ("paint area", "raquette"),
             ("in the paint", "dans la raquette"),
             ("into the paint", "dans la raquette"),
@@ -307,12 +376,11 @@ pub(crate) fn basketball_terms(en: &str) -> Vec<(&str, &'static str)> {
             ("three_ball", "tir à trois points"),
             ("three_pointer", "tir à trois points"),
             ("from downtown", "à trois points"),
-            ("hits the triple", "marque à trois points"),
             ("from deep", "de loin"),
             ("beyond the arc", "derrière la ligne à trois points"),
             ("off the glass", "avec la planche"),
             ("finger_roll", "finger roll"),
-            ("shot_clock", "chronomètre des tirs"),
+            ("shot_clock", "chrono des 24 secondes"),
             ("free_throws", "lancers francs"),
             (
                 "two for two on the free throws",
@@ -357,7 +425,7 @@ pub(crate) fn basketball_terms(en: &str) -> Vec<(&str, &'static str)> {
             ("three_point play", "action à trois points"),
             ("four_point play", "action à quatre points"),
             ("from three_point range", "à trois points"),
-            ("on the shot_clock", "à l’horloge des tirs"),
+            ("on the shot_clock", "pour déclencher le tir"),
             ("field goals", "paniers marqués dans le jeu"),
             ("field goal percentage", "pourcentage de réussite aux tirs"),
             ("lay_up", "lay-up"),
@@ -380,6 +448,10 @@ pub(crate) fn basketball_terms(en: &str) -> Vec<(&str, &'static str)> {
             "panier" | "paniers" => !lower.contains("bucket of") && !lower.contains("buckets of"),
             "contres" => !lower.contains("blocks away") && !lower.contains("blocks the"),
             "rebonds" => !lower.contains("advertising boards"),
+            "aux tirs" => {
+                jsre!(r"\b(shoots?|shooting|shot|percent|for|made|makes|goes|went|[0-9]+)\b")
+                    .is_match(&lower)
+            }
             _ => true,
         })
         .collect();
@@ -399,6 +471,57 @@ pub(crate) fn basketball_terms(en: &str) -> Vec<(&str, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reactions_apres_un_tir() {
+        let tir = "White pulls up from downtown.";
+        assert_eq!(shot_reaction("Got it!", tir), Some("Et ça rentre !"));
+        assert_eq!(shot_reaction("No good.", tir), Some("C'est raté !"));
+        assert_eq!(shot_reaction("Got it?", tir), None);
+        assert_eq!(shot_reaction("I got it.", tir), None);
+        assert_eq!(shot_reaction("Got it!", "He's two for three."), None);
+        assert_eq!(
+            shot_reaction("Got it!", "They've been here for three years."),
+            None
+        );
+    }
+
+    #[test]
+    fn sens_de_lane_et_expressions_de_jeu() {
+        for (en, expected) in [
+            (
+                "He is looking for a path down the lane.",
+                "cherche une ouverture pour pénétrer dans la raquette",
+            ),
+            ("Brown drives down the lane.", "pénètre dans la raquette"),
+            ("White gets in the passing lane.", "ligne de passe"),
+            (
+                "He has a lane to the basket.",
+                "a le champ libre pour attaquer le cercle",
+            ),
+            (
+                "He can't buy a bucket tonight.",
+                "n’arrive plus à mettre un panier",
+            ),
+            ("White knocks down the three!", "marque à trois points"),
+            (
+                "White pulls up from downtown.",
+                "s’arrête et dégaine à trois points",
+            ),
+            ("He is two for seven from the floor.", "aux tirs"),
+        ] {
+            let terms = basketball_terms(en);
+            assert_eq!(terms.len(), 1, "{en}: {terms:?}");
+            assert_eq!(terms[0].1, expected, "{en}");
+        }
+        for en in [
+            "He's in the fast lane.",
+            "Back on the road.",
+            "He gets up from the floor.",
+        ] {
+            assert!(basketball_terms(en).is_empty(), "{en}");
+        }
+    }
 
     #[test]
     fn reperage() {

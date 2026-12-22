@@ -337,6 +337,14 @@ fn migrate_columns(c: &Connection) -> rusqlite::Result<()> {
     {
         c.execute_batch("ALTER TABLE commentary_cues ADD COLUMN speaker INTEGER")?;
     }
+    // La fin du dernier mot précède souvent la fin d'affichage du sous-titre.
+    // Les anciennes pistes gardent NULL jusqu'à leur prochaine traduction.
+    if !columns(c, "commentary_cues")?
+        .iter()
+        .any(|n| n == "speech_end_ts")
+    {
+        c.execute_batch("ALTER TABLE commentary_cues ADD COLUMN speech_end_ts REAL")?;
+    }
     // Libellé des sessions ouvertes par code (« Fire TV », « Google TV »…), NULL pour un navigateur.
     if !columns(c, "sessions")?.iter().any(|n| n == "label") {
         c.execute_batch("ALTER TABLE sessions ADD COLUMN label TEXT")?;

@@ -12,12 +12,10 @@
 //! modèle absent… — le travail s'arrête et sera repris plus tard), et
 //! réponse du LLM inexploitable (nouvel essai du lot, puis moitiés, puis la
 //! ligne seule en texte brut, et enfin l'anglais, marqué `untranslated`).
-//!
-//! Prompts et corps des requêtes : identiques à l'octet à ceux de Node
-//! (vérifié par `tests/media_node.rs` sur des sorties du code TypeScript).
 
 use super::abort::{is_aborted, sleep, wait_aborted, AbortSignal};
-use super::basket_jargon::{basketball_terms, jargon_in, strip_jargon};
+use super::basket_jargon::{basketball_terms, jargon_in, shot_reaction, strip_jargon};
+use super::commentary_clock;
 use super::commentary_cues::{parse_verbose_json, Transcript};
 use super::local_ai::{
     ai_client, embedded_ollama_available, embedded_ollama_url, embedded_whisper_available,
@@ -162,6 +160,15 @@ impl CommentaryConfig {
 }
 
 impl CommentaryConfig {
+    /// Contexte à fournir au début d'un lot et lors d'une reprise isolée.
+    pub(super) fn context_lines(&self) -> usize {
+        match self.translate_engine {
+            TranslateEngine::Chat => CONTEXT_LINES,
+            TranslateEngine::Mt if is_hy_mt3(&self.translate_model) => 1,
+            TranslateEngine::Mt => 0,
+        }
+    }
+
     /// Moteurs employés, pour le journal du démarrage d'une traduction :
     /// « transcription : Whisper embarqué (…) ; traduction : MiniMax (…) ».
     pub fn engines_label(&self) -> String {
@@ -957,10 +964,11 @@ pub fn build_user_message(
             lines
                 .iter()
                 .map(|l| {
+                    let en = commentary_clock::source(&l.en);
                     if l.strong {
-                        json!({ "i": l.i, "en": l.en, "fort": true })
+                        json!({ "i": l.i, "en": en, "fort": true })
                     } else {
-                        json!({ "i": l.i, "en": l.en })
+                        json!({ "i": l.i, "en": en })
                     }
                 })
                 .collect(),
@@ -1009,7 +1017,7 @@ pub fn build_plain_message(
             context.join("\n")
         ));
     }
-    parts.push(format!("ligne :\n{en}"));
+    parts.push(format!("ligne :\n{}", commentary_clock::source(en)));
     format!(
         "{}{}",
         parts.join("\n\n"),
@@ -1424,7 +1432,7 @@ pub fn valid_translation(en: &str, fr: Option<&str>) -> bool {
     let Some(fr) = fr.filter(|f| !f.is_empty()) else {
         return false;
     };
-    if translation_defect(en, fr).is_some() {
+    if translation_defect(en, fr).is_some() || literal_basket(en, fr) {
         return false;
     }
     if !jsre!(r"[\p{L}\p{N}]").is_match(fr) {
@@ -1491,7 +1499,7 @@ pub fn anchors(en: &str) -> Anchors {
 /// `consistentTranslation` : la traduction garde-t-elle les chiffres et les
 /// noms de la ligne (un nom corrigé vers un joueur proche compte comme rendu) ?
 pub fn consistent_translation(en: &str, fr: &str, roster: Option<&RosterIndex>) -> bool {
-    let a = anchors(en);
+    let a = anchors(&commentary_clock::source(en));
     let fr_digits: Vec<&str> = jsre!(r"\d+").find_iter(fr).map(|m| m.as_str()).collect();
     if a.numbers.iter().any(|n| !fr_digits.contains(&n.as_str())) {
         return false;
@@ -1506,10 +1514,12 @@ pub fn consistent_translation(en: &str, fr: &str, roster: Option<&RosterIndex>) 
 /// jamais être traduit (« Vert », « Blanc »).
 pub fn names_kept(en: &str, fr: &str, roster: Option<&RosterIndex>) -> bool {
     let Some(roster) = roster else { return true };
-    let f = format!(" {}", fold(fr));
+    // Un nom déjà identifié dans l'effectif ne doit pas être « retrouvé »
+    // par proximité avec un autre joueur de la phrase (Brown et Braun).
+    let f = format!(" {} ", fold(fr));
     roster_names_in(en, roster)
         .iter()
-        .all(|n| name_rendered(&js::slice_utf16(&fold(n), 5), &f, Some(roster)))
+        .all(|n| f.contains(&format!(" {} ", fold(n))))
 }
 
 /// `schemaSafe` : schéma JSON imposé sans décaler les lignes (Gemma 4 E2B/E4B ;
@@ -1940,15 +1950,17 @@ async fn chat_attempt(
     let mut got = IndexMap::new();
     let mut suspect = 0;
     for l in lines {
-        let fr = raw.get(&l.i).map(String::as_str);
-        if !valid_translation(&l.en, fr) {
+        let Some(raw_fr) = raw.get(&l.i) else {
+            continue;
+        };
+        let fr = commentary_clock::french(&l.en, raw_fr);
+        if !valid_translation(&l.en, Some(&fr)) {
             continue;
         }
-        let fr = fr.unwrap_or_default();
-        got.insert(l.i, fr.to_string());
-        if !consistent_translation(&l.en, fr, o.roster.as_ref()) {
+        if !consistent_translation(&l.en, &fr, o.roster.as_ref()) {
             suspect += 1;
         }
+        got.insert(l.i, fr.into_owned());
     }
     let extra = raw
         .keys()
@@ -1997,7 +2009,8 @@ async fn plain_attempt_note(
     let fr = parse_plain_translation(
         &chat_completion(plain_translate_prompt(), &user, cfg, o, temperature, false).await?,
     );
-    Ok(valid_translation(&line.en, Some(&fr)).then_some(fr))
+    let fr = commentary_clock::french(&line.en, &fr);
+    Ok(valid_translation(&line.en, Some(&fr)).then(|| fr.into_owned()))
 }
 
 fn doubtful(r: &Attempt, n: usize) -> bool {
@@ -2018,7 +2031,7 @@ pub async fn translate_batch(
     o: &TranslateContext,
 ) -> Result<Vec<TranslatedLine>, ServiceError> {
     if cfg.translate_engine == TranslateEngine::Mt {
-        return translate_batch_mt(lines, cfg, o).await;
+        return translate_batch_mt(lines, context, cfg, o).await;
     }
     if let (Some(prev), [line]) = (o.previous.as_deref(), lines) {
         if let Some(l) = redo_line(line, prev, context, cfg, o).await? {
@@ -2061,12 +2074,9 @@ async fn redo_line(
 /// Consigne ajoutée pour reprendre une ligne mal traduite.
 const REPAIR_NOTE: &str = "Attention : la traduction précédente de cette ligne était fautive (contresens sur le basket, mots restés en anglais, nom de joueur traduit ou oublié, caractères étrangers ou mots collés). Écris-la entièrement en français, sans aucun mot anglais : seuls restent les noms propres, recopiés exactement (un nom comme Green, White ou Smart ne se traduit jamais), et le jargon de basket d'usage en France (pick-and-roll, close-out, step-back, dunk, lay-up…). Aucun caractère chinois ni symbole parasite.";
 
-/// Défauts d'une traduction affichée : mots anglais restés, plus les joueurs
-/// perdus et les contresens littéraux du basket. 0 : rien à reprendre.
+/// Après rejet des contresens certains, départager les autres propositions.
 fn repair_score(en: &str, fr: &str, roster: Option<&RosterIndex>) -> usize {
-    english_leftovers(fr).len()
-        + usize::from(!names_kept(en, fr, roster)) * 2
-        + usize::from(literal_basket(en, fr))
+    english_leftovers(fr).len() + usize::from(!names_kept(en, fr, roster)) * 2
 }
 
 /// Une ligne à reprendre : non traduite, traduite avec de l'anglais resté, ou
@@ -2314,26 +2324,41 @@ pub fn is_hy_mt3(model: &str) -> bool {
     jsre!(r"hy-?mt3", "i").is_match(model)
 }
 
-/// Gabarit officiel de Hy-MT3 (« Default Translation », version anglaise),
-/// ou « Terminology » pour le lexique basket et les noms de l'effectif. Chaque
-/// nom « se traduit » par lui-même, pour qu'un nom qui est aussi un mot
-/// anglais (Green, White, Smart…) ne soit pas traduit. Le modèle n'a pas de
-/// prompt système par défaut ; complétion brute avec ses jetons.
-pub fn hy_mt3_prompt(en: &str, names: &[String]) -> String {
+/// Hy-MT3 n'utilise pas le prompt système du mode chat. Combiner les
+/// gabarits « Background Information » et « Terminology » de Tencent.
+#[derive(Clone, Copy, Default)]
+struct MtHints<'a> {
+    game: Option<&'a str>,
+    preceding: Option<&'a str>,
+    retry: bool,
+}
+
+fn hy_mt3_prompt(en: &str, names: &[String], hints: MtHints<'_>) -> String {
+    let mut body =
+        String::from("<|startoftext|>[Background Information]\nLive NBA basketball commentary");
+    if let Some(game) = hints.game {
+        body.push_str(&format!(" ({game})"));
+    }
+    body.push_str(". Use concise, idiomatic spoken French as on French sports TV. Convey the basketball action, keep names, scores and stats exact. Do not invent details.\n");
+    if let Some(prev) = hints.preceding {
+        body.push_str(&format!(
+            "Previous words for context only, do not translate or repeat: {prev}\n"
+        ));
+    }
     let terms = basketball_terms(en);
-    let body = if names.is_empty() && terms.is_empty() {
-        format!("Translate the following text into French. Note that you should only output the translated result without any additional explanation:\n\n{en}")
-    } else {
-        let mut refs: String = names
-            .iter()
-            .map(|n| format!("{n} translates to {n}\n"))
-            .collect();
-        for (src, fr) in terms {
-            refs.push_str(&format!("{src} translates to {fr}\n"));
+    if !names.is_empty() || !terms.is_empty() {
+        body.push_str("Reference the following translations:\n");
+        for n in names {
+            body.push_str(&format!("{n} translates to {n}\n"));
         }
-        format!("Reference the following translations:\n{refs}\nTranslate the following text into French. Note that you must ONLY output the translated result without any additional explanation:\n\n{en}")
-    };
-    format!("<|startoftext|>{body}<|extra_0|>")
+        for (src, fr) in terms {
+            body.push_str(&format!("{src} translates to {fr}\n"));
+        }
+    }
+    if hints.retry {
+        body.push_str("Rephrase in natural French basketball language. Check who did what, the game clock and the score. Avoid word-for-word translation.\n");
+    }
+    format!("{body}\nPlease translate the following text into French, taking the provided background information into consideration. Output only the translation.\n\n[Source Text]\n\n{en}<|extra_0|>")
 }
 
 /// Joueurs cités dans une phrase (orthographe de l'effectif), huit au plus.
@@ -2352,6 +2377,12 @@ pub fn ollama_base(url: &str) -> String {
 /// Corps exact (JSON) de la requête de [`mt_complete`]. `names` : joueurs
 /// cités dans la phrase (Hy-MT3 seulement, gabarit « Terminology »).
 pub fn mt_body(en: &str, cfg: &CommentaryConfig, names: &[String]) -> String {
+    mt_body_for(en, cfg, names, MtHints::default())
+}
+
+fn mt_body_for(en: &str, cfg: &CommentaryConfig, names: &[String], hints: MtHints<'_>) -> String {
+    let source = commentary_clock::source(en);
+    let en = source.as_ref();
     let predict = (40 + js::utf16_len(en) * 2).min(512);
     let model = &cfg.translate_model;
     if is_hy_mt3(model) {
@@ -2359,7 +2390,7 @@ pub fn mt_body(en: &str, cfg: &CommentaryConfig, names: &[String]) -> String {
         // (température 0,7, top_p 0,6, top_k 20, pénalité de répétition 1,05).
         return json!({
             "model": model,
-            "prompt": hy_mt3_prompt(en, names),
+            "prompt": hy_mt3_prompt(en, names, hints),
             "raw": true,
             "stream": false,
             "keep_alive": "10m",
@@ -2393,10 +2424,11 @@ pub fn mt_body(en: &str, cfg: &CommentaryConfig, names: &[String]) -> String {
 }
 
 /// `mtComplete` : une traduction en complétion brute (`/api/generate`, `raw`), arrêt au saut de ligne.
-pub async fn mt_complete(
+async fn mt_complete(
     en: &str,
     cfg: &CommentaryConfig,
     o: &TranslateContext,
+    hints: MtHints<'_>,
 ) -> Result<String, ServiceError> {
     let _slot = o.slot().await;
     let url = format!("{}/api/generate", ollama_base(&cfg.translate_url));
@@ -2406,7 +2438,7 @@ pub async fn mt_complete(
     } else {
         Vec::new()
     };
-    let body = mt_body(en, cfg, &names);
+    let body = mt_body_for(en, cfg, &names, hints);
     let signal = o.signal.as_ref();
     let mut last = String::new();
     for _attempt in 0..2 {
@@ -2451,7 +2483,7 @@ pub async fn mt_complete(
                 TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
             }
             return Ok(match js::prop(data.as_ref(), "response") {
-                Some(Value::String(s)) => squash(s),
+                Some(Value::String(s)) => squash(&commentary_clock::french(en, s)),
                 _ => String::new(),
             });
         }
@@ -2557,33 +2589,44 @@ pub fn split_proportional(fr: &str, weights: &[f64]) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Deux lots simultanés peuvent rencontrer la même phrase. Un seul
+/// Deux lots peuvent rencontrer la même phrase dans le même contexte. Un seul
 /// interroge le modèle. Une erreur ou une annulation laisse la cellule vide.
 #[derive(Default)]
-pub struct MtCache(Mutex<std::collections::HashMap<String, MtEntry>>);
+pub struct MtCache(Mutex<std::collections::HashMap<MtKey, MtEntry>>);
 
+type MtKey = (String, Option<String>);
 type MtEntry = Arc<tokio::sync::OnceCell<String>>;
 
 async fn translate_cached(
     en: &str,
+    preceding: Option<&str>,
     cfg: &CommentaryConfig,
     o: &TranslateContext,
 ) -> Result<Option<String>, ServiceError> {
+    let preceding =
+        preceding.filter(|p| is_hy_mt3(&cfg.translate_model) && !p.is_empty() && *p != en);
+    if let Some(fr) = preceding.and_then(|prev| shot_reaction(en, prev)) {
+        if o.previous.is_none() {
+            return Ok(Some(fr.to_owned()));
+        }
+    }
     let Some(cache) = o.mt_cache.as_ref().filter(|_| o.previous.is_none()) else {
-        return mt_translate_one(en, cfg, o).await;
+        return mt_translate_one(en, preceding, cfg, o).await;
     };
     let cell = {
         let mut entries = cache.0.lock().unwrap_or_else(|e| e.into_inner());
-        entries.entry(en.to_owned()).or_default().clone()
+        entries
+            .entry((en.to_owned(), preceding.map(str::to_owned)))
+            .or_default()
+            .clone()
     };
     let mut reused = true;
     let result = cell
         .get_or_try_init(|| async {
             reused = false;
             let roster = o.roster.as_ref();
-            let reusable = |fr: &str| names_kept(en, fr, roster) && !literal_basket(en, fr);
-            match mt_translate_one(en, cfg, o).await {
-                Ok(Some(fr)) if reusable(&fr) => Ok(fr),
+            match mt_translate_one(en, preceding, cfg, o).await {
+                Ok(Some(fr)) if repair_score(en, &fr, roster) == 0 => Ok(fr),
                 other => Err(other),
             }
         })
@@ -2603,9 +2646,16 @@ async fn translate_cached(
 fn literal_basket(en: &str, fr: &str) -> bool {
     let source = en.to_ascii_lowercase();
     let target = fr.to_lowercase();
-    (jsre!(r"\bbuckets?\b").is_match(&source)
-        && !jsre!(r"\bbuckets? of\b").is_match(&source)
-        && jsre!(r"\bseaux?\b").is_match(&target))
+    (jsre!(r"\b(?:down|into|through|in) the lane\b").is_match(&source)
+        && jsre!(r"\b(?:la (?:voie|file|piste|route|raie|lane)|le couloir|le long de la ligne)\b")
+            .is_match(&target))
+        || (source.contains("buy a bucket") && target.contains("achet"))
+        || (jsre!(r"\bknocks down (a|the|another) (three|triple)\b").is_match(&source)
+            && jsre!(r"(?:à terre|renverse|fait tomber|abat)\b").is_match(&target))
+        || (source.contains("picks his pocket") && target.contains("poche"))
+        || (jsre!(r"\bbuckets?\b").is_match(&source)
+            && !jsre!(r"\bbuckets? of\b").is_match(&source)
+            && jsre!(r"\bseaux?\b").is_match(&target))
         || (source.contains("the paint") && target.contains("peinture"))
         || (source.contains("turnover")
             && jsre!(r"\b(renversements?|chiffre d.affaires)\b").is_match(&target))
@@ -2620,13 +2670,11 @@ fn literal_basket(en: &str, fr: &str) -> bool {
             && jsre!(r"\bblocs\b").is_match(&target))
 }
 
-/// Une phrase par le modèle de traduction pur : deux essais. Une traduction
-/// valide qui perd un joueur de l'effectif (nom traduit ou oublié) est
-/// redemandée ; à défaut de mieux, elle est gardée. `previous` (« Retraduire
-/// ce passage ») : une traduction identique à celle signalée ne compte pas
-/// (Hy-MT3 échantillonne : un nouvel essai donne une autre phrase).
+/// Deux essais, trois pour un signalement. Une erreur de sens reconnue
+/// n'est jamais publiée comme traduction de secours.
 async fn mt_translate_one(
     en: &str,
+    preceding: Option<&str>,
     cfg: &CommentaryConfig,
     o: &TranslateContext,
 ) -> Result<Option<String>, ServiceError> {
@@ -2634,22 +2682,25 @@ async fn mt_translate_one(
     let same = |fr: &str| o.previous.as_deref().is_some_and(|p| fold(p) == fold(fr));
     let attempts = if o.previous.is_some() { 3 } else { 2 };
     let mut fallback = None;
-    let mut literal = None;
-    for _ in 0..attempts {
-        let fr = mt_complete(en, cfg, o).await?;
+    for attempt in 0..attempts {
+        let hints = MtHints {
+            game: o.match_label.as_deref(),
+            preceding,
+            retry: attempt > 0 || o.previous.is_some(),
+        };
+        let fr = mt_complete(en, cfg, o, hints).await?;
         if !valid_translation(en, Some(&fr)) || same(&fr) {
             continue;
         }
-        if literal_basket(en, &fr) {
-            literal.get_or_insert(fr);
-            continue;
-        }
-        if names_kept(en, &fr, roster) {
+        let score = repair_score(en, &fr, roster);
+        if score == 0 {
             return Ok(Some(fr));
         }
-        fallback.get_or_insert(fr);
+        if fallback.as_ref().is_none_or(|(best, _)| score < *best) {
+            fallback = Some((score, fr));
+        }
     }
-    Ok(fallback.or(literal))
+    Ok(fallback.map(|(_, fr)| fr))
 }
 
 /// `translateBatchMt` : phrase par phrase (`cfg.parallel` à la fois), puis
@@ -2657,6 +2708,7 @@ async fn mt_translate_one(
 /// dernier recours l'anglais, marqué.
 pub async fn translate_batch_mt(
     lines: &[TranslateLine],
+    context: &[String],
     cfg: &CommentaryConfig,
     o: &TranslateContext,
 ) -> Result<Vec<TranslatedLine>, ServiceError> {
@@ -2675,7 +2727,16 @@ pub async fn translate_batch_mt(
                 .map(|l| js::trim(&l.en).to_string())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let fr = translate_cached(&en, cfg, o).await?;
+            // Une seule ligne avant la phrase, jamais une autre réplique
+            // à traduire. L'ordre d'achèvement des requêtes n'intervient pas.
+            let preceding = if o.mt_breaks.contains(&g[0].i) {
+                None
+            } else if k == 0 {
+                context.last().map(String::as_str)
+            } else {
+                groups[k - 1].last().map(|l| l.en.as_str())
+            };
+            let fr = translate_cached(&en, preceding, cfg, o).await?;
             let weights: Vec<f64> = g.iter().map(|l| js::utf16_len(&l.en) as f64).collect();
             let parts = fr.as_deref().and_then(|f| split_proportional(f, &weights));
             if let Some(parts) = parts {
@@ -2689,12 +2750,14 @@ pub async fn translate_batch_mt(
             if g.len() == 1 {
                 continue;
             }
+            let mut prev = preceding;
             for l in g {
-                if let Some(one) = translate_cached(&l.en, cfg, o).await? {
+                if let Some(one) = translate_cached(&l.en, prev, cfg, o).await? {
                     done.lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(l.i, one);
                 }
+                prev = Some(&l.en);
             }
         }
         Ok::<(), ServiceError>(())
@@ -2747,19 +2810,46 @@ mod tests {
             en: "He scores!".into(),
             strong: false,
         });
-        let out = translate_batch_mt(&lines, &cfg, &ctx).await.unwrap();
+        let out = translate_batch_mt(&lines, &[], &cfg, &ctx).await.unwrap();
         assert_eq!(out.len(), 2);
         assert!(out.iter().all(|l| l.fr == "Il marque !" && !l.untranslated));
         assert_eq!(stats.requests.load(Ordering::Relaxed), 1);
         assert_eq!(stats.mt_hits.load(Ordering::Relaxed), 1);
         ctx.previous = Some("Panier !".into());
-        translate_batch_mt(&lines[..1], &cfg, &ctx).await.unwrap();
+        translate_batch_mt(&lines[..1], &[], &cfg, &ctx)
+            .await
+            .unwrap();
         assert_eq!(stats.requests.load(Ordering::Relaxed), 2);
         ctx.previous = Some("Il marque !".into());
-        let rejected = translate_batch_mt(&lines[..1], &cfg, &ctx).await.unwrap();
+        let rejected = translate_batch_mt(&lines[..1], &[], &cfg, &ctx)
+            .await
+            .unwrap();
         assert!(rejected[0].untranslated);
         assert_eq!(stats.requests.load(Ordering::Relaxed), 5);
         server.abort();
+    }
+
+    #[test]
+    fn chrono_de_jeu_dans_les_trois_formats() {
+        let line = TranslateLine {
+            i: 1,
+            en: "1:01 left in the first quarter.".into(),
+            strong: false,
+        };
+        let cfg = commentary_config(&Settings::default());
+        for request in [
+            build_user_message(std::slice::from_ref(&line), &[], "gemma4", None, None),
+            build_plain_message(&line.en, &[], "gemma4", None, None),
+            mt_body(&line.en, &cfg, &[]),
+        ] {
+            assert!(request.contains("1 minute and 1 second left"));
+            assert!(!request.contains("1:01"));
+        }
+        assert!(consistent_translation(
+            &line.en,
+            "Il reste 1 minute et 1 seconde.",
+            None
+        ));
     }
 
     /// Préfixe stable d'un lot à l'autre (cache de prompt d'Ollama) : match et
@@ -2809,9 +2899,7 @@ mod tests {
         assert!(!is_hy_mt3(m));
     }
 
-    /// Hy-MT3 : moteur `mt`, gabarit officiel (consigne « Default
-    /// Translation », ou « Terminology » avec les joueurs cités), jetons de
-    /// conversation du modèle, réglages conseillés par Tencent.
+    /// Hy-MT3 reçoit le contexte basket même sans joueur ni terme reconnu.
     #[test]
     fn hy_mt3_gabarit_et_reglages() {
         for m in [DEFAULT_TRANSLATE_MODEL, HY_MT3_LIGHT_MODEL, "hy-mt3:7b"] {
@@ -2825,10 +2913,12 @@ mod tests {
             ..commentary_config(&Settings::default())
         };
         let b: Value = serde_json::from_str(&mt_body("And he scores!", &cfg, &[])).unwrap();
-        assert_eq!(
-            b["prompt"],
-            "<|startoftext|>Translate the following text into French. Note that you should only output the translated result without any additional explanation:\n\nAnd he scores!<|extra_0|>"
-        );
+        let prompt = b["prompt"].as_str().unwrap();
+        assert!(prompt.starts_with(
+            "<|startoftext|>[Background Information]\nLive NBA basketball commentary"
+        ));
+        assert!(prompt.ends_with("[Source Text]\n\nAnd he scores!<|extra_0|>"));
+        assert!(!prompt.contains("translates to"));
         assert_eq!(b["raw"], true);
         assert_eq!(
             (
@@ -2842,11 +2932,10 @@ mod tests {
         assert_eq!(b["options"]["stop"], json!(["\n", "<|eos|>"]));
         // Joueurs cités : gabarit « Terminology ».
         let roster = super::super::roster_names::roster_index(&["Draymond Green", "Derrick White"]);
-        // Noms de famille cités, orthographe de l'effectif (un mot courant
-        // en tête de phrase n'est pas pris pour un nom).
+        // En tête de phrase, l'action distingue le nom du mot courant.
         assert_eq!(
             names_for("Green finds White in the corner", Some(&roster)),
-            ["White"]
+            ["Green", "White"]
         );
         let names = names_for("And Green finds White in the corner", Some(&roster));
         assert_eq!(names, ["Green", "White"]);
@@ -2856,10 +2945,9 @@ mod tests {
             &names,
         ))
         .unwrap();
-        assert_eq!(
-            b["prompt"],
-            "<|startoftext|>Reference the following translations:\nGreen translates to Green\nWhite translates to White\n\nTranslate the following text into French. Note that you must ONLY output the translated result without any additional explanation:\n\nAnd Green finds White in the corner<|extra_0|>"
-        );
+        let prompt = b["prompt"].as_str().unwrap();
+        assert!(prompt.contains("Green translates to Green\nWhite translates to White\n"));
+        assert!(prompt.ends_with("[Source Text]\n\nAnd Green finds White in the corner<|extra_0|>"));
     }
 
     #[test]
@@ -2876,7 +2964,11 @@ mod tests {
 
     #[test]
     fn le_lexique_du_match_complete_les_noms_sans_traduire_le_voyage_des_supporters() {
-        let prompt = hy_mt3_prompt("Green: ten boards, three blocks.", &["Green".into()]);
+        let prompt = hy_mt3_prompt(
+            "Green: ten boards, three blocks.",
+            &["Green".into()],
+            MtHints::default(),
+        );
         assert!(prompt.contains("Green translates to Green"));
         assert!(prompt.contains("boards translates to rebonds"));
         assert!(prompt.contains("blocks translates to contres"));
@@ -2896,7 +2988,7 @@ mod tests {
         assert_eq!(stats[1], ("free-throws", "lancers francs"));
         assert!(!literal_basket("billboards", "planches"));
         assert!(!literal_basket("two blocks away", "deux blocs plus loin"));
-        assert!(repair_score("three blocks", "trois blocs", None) > 0);
+        assert!(!valid_translation("three blocks", Some("trois blocs")));
         assert_eq!(repair_score("three blocks", "trois contres", None), 0);
         let plain = build_plain_message("Ten boards", &[], "gemma", None, None);
         assert!(plain.contains("« boards » se traduit par « rebonds »"));
@@ -2918,6 +3010,46 @@ mod tests {
         ] {
             assert!(!is_quota_error(m), "{m}");
         }
+    }
+
+    #[test]
+    fn contresens_releves_sur_des_actions_de_jeu() {
+        for (en, bad, good) in [
+            (
+                "He is looking for a path down the lane.",
+                "Il cherche un chemin le long de la voie.",
+                "Il cherche une ouverture pour pénétrer dans la raquette.",
+            ),
+            (
+                "Murray drives down the lane, kicks it out to Brown.",
+                "Murray fonce le long de la ligne et lance le ballon vers Brown.",
+                "Murray pénètre dans la raquette et ressort pour Brown.",
+            ),
+            (
+                "Tatum gets into the lane and finishes off the glass.",
+                "Tatum entre dans la raie et termine avec la planche.",
+                "Tatum pénètre et marque avec la planche.",
+            ),
+            (
+                "White knocks down the three!",
+                "White met les trois à terre !",
+                "White marque à trois points !",
+            ),
+            (
+                "He can't buy a bucket tonight.",
+                "Il ne peut pas acheter un panier ce soir.",
+                "Il n'arrive plus à mettre un panier ce soir.",
+            ),
+        ] {
+            assert!(!valid_translation(en, Some(bad)), "{bad}");
+            assert!(valid_translation(en, Some(good)), "{good}");
+        }
+        let r = super::super::roster_names::roster_index(&["Jaylen Brown", "Christian Braun"]);
+        assert!(!names_kept(
+            "Brown finds Braun.",
+            "Braun est servi.",
+            Some(&r)
+        ));
     }
 
     #[test]
