@@ -38,6 +38,8 @@ fn node_schema(fixture: &str) -> Vec<String> {
                     ", video_kind TEXT)",
                     &format!(", video_kind TEXT{SINCE_NODE})"),
                 )
+            } else if s.starts_with("CREATE TABLE commentary_cues (") {
+                s.replace("speaker INTEGER,", "speaker INTEGER, speech_end_ts REAL,")
             } else if s.starts_with("CREATE TABLE sessions (") {
                 // `label` (nom de l'appareil, connexion par code) : ajoutée depuis Node.
                 s.replace(
