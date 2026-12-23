@@ -342,7 +342,7 @@ impl Work<'_> {
     /// rencontrer le locuteur sans extrait avant le commentateur principal.
     async fn ensure_voice(&mut self, speaker: u32, reg: &VoiceRegistry) -> Result<u32, Stop> {
         let sp = self.state.voice_slot(speaker);
-        if self.prepare_voice(sp).await? {
+        if self.ready.contains(&sp) {
             return Ok(sp);
         }
         // Préférer un clone déjà utilisé. Sinon chercher une référence parmi
@@ -357,23 +357,33 @@ impl Work<'_> {
             .collect();
         let mut candidates = reg.dub_alternatives(&self.state.map, sp, slots);
         candidates.sort_by_key(|s| !self.state.voices.contains_key(s));
-        for other in candidates {
-            if self.prepare_voice(other).await? {
-                self.state.reuse.insert(speaker, other);
-                self.dub.log(&format!(
-                    "[doublage] match {} : commentateur {} sans extrait fiable, reprise du clone {}",
-                    self.job.match_id, speaker + 1, other + 1
-                ));
-                return Ok(other);
+        let mut failure = Stop::NoClone;
+        for slot in std::iter::once(sp).chain(candidates) {
+            match self.prepare_voice(slot).await {
+                Ok(()) => {
+                    if slot != sp {
+                        self.state.reuse.insert(speaker, slot);
+                        self.dub.log(&format!(
+                            "[doublage] match {} : commentateur {} sans extrait fiable, reprise du clone {}",
+                            self.job.match_id, speaker + 1, slot + 1
+                        ));
+                    }
+                    return Ok(slot);
+                }
+                Err(Stop::NoClone) => {}
+                // Un autre clone peut déjà être sur disque. Sinon conserver
+                // la relance réseau, même si les autres voix sont sans extrait.
+                Err(e @ Stop::Stream(_)) => failure = e,
+                Err(other) => return Err(other),
             }
         }
-        Err(Stop::NoClone)
+        Err(failure)
     }
 
     /// Les voix de bibliothèque sont réservées au choix explicite « Duo français ».
-    async fn prepare_voice(&mut self, sp: u32) -> Result<bool, Stop> {
+    async fn prepare_voice(&mut self, sp: u32) -> Result<(), Stop> {
         if self.ready.contains(&sp) {
-            return Ok(true);
+            return Ok(());
         }
         let session = self.open_session().await?;
         let key = voice_key(self.job.match_id, sp);
@@ -419,13 +429,28 @@ impl Work<'_> {
                 },
             );
             self.ready.insert(sp);
-            return Ok(true);
+            return Ok(());
         }
         if let Some(def) = self.state.voices.get(&sp).cloned() {
-            match self.reload_clone(&session, &key, &def).await {
-                Ok(()) => {
+            let path = self.dir.join(def.file.as_deref().unwrap_or_default());
+            if !path.exists() {
+                // Extrait effacé : le refaire aux mêmes bornes dans la vidéo.
+                self.make_reference(&def.at[0], &def.at[1], &path).await?;
+            }
+            match session
+                .voice(
+                    &key,
+                    &s(&path),
+                    def.start,
+                    def.end,
+                    &def.text,
+                    Some(&self.signal),
+                )
+                .await
+            {
+                Ok(_) => {
                     self.ready.insert(sp);
-                    return Ok(true);
+                    return Ok(());
                 }
                 Err(e) => {
                     check_aborted(&self.signal)?;
@@ -460,98 +485,53 @@ impl Work<'_> {
             clip.end = super::refs::reference_end(&clip, words, sp, candidates);
             let file = format!("refs/s{sp}.ogg");
             let path = self.dir.join(&file);
-            let made = self.make_reference(&clip.start, &clip.end, &path).await;
-            match made {
-                Ok((a, b)) => {
-                    match session
-                        .voice(&key, &s(&path), a, b, &clip.text, Some(&self.signal))
-                        .await
-                    {
-                        Ok(_) => {
-                            self.dub.log(&format!(
-                                "[doublage] match {} : commentateur {} : voix clonée sur {} s ({})",
-                                self.job.match_id,
-                                sp + 1,
-                                round1(clip.end - clip.start),
-                                clock(clip.start)
-                            ));
-                            self.state.voices.insert(
-                                sp,
-                                VoiceDef {
-                                    kind: "clone".into(),
-                                    file: Some(file),
-                                    start: a,
-                                    end: b,
-                                    text: clip.text.clone(),
-                                    at: [clip.start, clip.end],
-                                    gender: None,
-                                    name: None,
-                                },
-                            );
-                            self.ready.insert(sp);
-                            return Ok(true);
-                        }
-                        Err(e) => {
-                            check_aborted(&self.signal)?;
-                            if is_voice_outage(&e.message()) {
-                                return Err(Stop::Voice(short(&e.message())));
-                            }
-                            self.dub.log_error(&format!(
-                                "[doublage] match {} : commentateur {} : extrait refusé à {} ({})",
-                                self.job.match_id,
-                                sp + 1,
-                                clock(clip.start),
-                                short(&e.message())
-                            ));
-                            rejected = Some((clip.start, clip.end));
-                            let _ = std::fs::remove_file(&path);
-                        }
-                    }
-                }
-                Err(Stop::Stream(m)) => {
-                    self.dub.log_error(&format!(
-                        "[doublage] match {} : commentateur {} : extrait de référence illisible ({m})",
-                        self.job.match_id,
-                        sp + 1
-                    ));
-                    break;
-                }
-                Err(other) => return Err(other),
-            }
-        }
-        Ok(false)
-    }
-
-    /// Recharge une voix clonée déjà connue (le worker la garde aussi sur disque).
-    async fn reload_clone(
-        &mut self,
-        session: &VoiceSession,
-        key: &str,
-        def: &VoiceDef,
-    ) -> Result<(), VoiceError> {
-        let file = def.file.clone().unwrap_or_default();
-        let path = self.dir.join(&file);
-        if !path.exists() {
-            // Extrait effacé : refait aux mêmes bornes dans la vidéo.
-            if self
-                .make_reference(&def.at[0], &def.at[1], &path)
+            let (a, b) = self.make_reference(&clip.start, &clip.end, &path).await?;
+            match session
+                .voice(&key, &s(&path), a, b, &clip.text, Some(&self.signal))
                 .await
-                .is_err()
             {
-                return Err(VoiceError::Failed("extrait de référence perdu".into()));
+                Ok(_) => {
+                    self.dub.log(&format!(
+                        "[doublage] match {} : commentateur {} : voix clonée sur {} s ({})",
+                        self.job.match_id,
+                        sp + 1,
+                        round1(clip.end - clip.start),
+                        clock(clip.start)
+                    ));
+                    self.state.voices.insert(
+                        sp,
+                        VoiceDef {
+                            kind: "clone".into(),
+                            file: Some(file),
+                            start: a,
+                            end: b,
+                            text: clip.text.clone(),
+                            at: [clip.start, clip.end],
+                            gender: None,
+                            name: None,
+                        },
+                    );
+                    self.ready.insert(sp);
+                    return Ok(());
+                }
+                Err(e) => {
+                    check_aborted(&self.signal)?;
+                    if is_voice_outage(&e.message()) {
+                        return Err(Stop::Voice(short(&e.message())));
+                    }
+                    self.dub.log_error(&format!(
+                        "[doublage] match {} : commentateur {} : extrait refusé à {} ({})",
+                        self.job.match_id,
+                        sp + 1,
+                        clock(clip.start),
+                        short(&e.message())
+                    ));
+                    rejected = Some((clip.start, clip.end));
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         }
-        session
-            .voice(
-                key,
-                &s(&path),
-                def.start,
-                def.end,
-                &def.text,
-                Some(&self.signal),
-            )
-            .await
-            .map(|_| ())
+        Err(Stop::NoClone)
     }
 
     /// Extrait l'audio [`a`, `b`] de la vidéo (une seconde de marge de chaque
@@ -709,9 +689,7 @@ impl Work<'_> {
                     if matches!(result, Err(VoiceError::UnknownVoice)) {
                         // Moteur redémarré ou cache vidé : recharger la voix une fois.
                         self.ready.remove(&sp);
-                        if !self.prepare_voice(sp).await? {
-                            return Err(Stop::NoClone);
-                        }
+                        self.prepare_voice(sp).await?;
                         session
                             .synth(&key, &text, &s(&out), slot, g.emphasis, Some(&self.signal))
                             .await

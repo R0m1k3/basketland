@@ -811,6 +811,26 @@ async fn une_etiquette_sans_extrait_reutilise_le_clone_du_match() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn extrait_inaccessible_conserve_la_relance_reseau() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let mut t = setup().await;
+    inject_voice(&t);
+    t.deps.extract = Arc::new(|_| Box::pin(async { Err("connexion interrompue".into()) }));
+    let outcome = run(&t).await.0.unwrap();
+    assert_eq!(
+        outcome.kind,
+        Some(basketland_server::media::dub::DubFailureKind::Reseau),
+        "{outcome:?}"
+    );
+    assert!(outcome.reason.contains("connexion interrompue"));
+    assert!(t.dub.manifest(A).chunks.is_empty());
+    assert!(!ops(&t.log).iter().any(|op| op["op"] == "preset"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn le_doublage_attend_un_extrait_pendant_la_traduction() {
     use basketland_server::media::commentary::{CommentaryOutcome, EnqueueOptions};
     use tokio::sync::Notify;
