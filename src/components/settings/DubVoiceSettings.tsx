@@ -11,7 +11,7 @@ const voices: { mode: DubVoiceMode; label: string; description: string }[] = [
   {
     mode: 'original',
     label: 'Commentateurs du match',
-    description: 'Reprend les timbres d’origine. À utiliser avec l’accord des commentateurs. Un modèle local de 78 Mo vérifie l’extrait et son texte. Une voix française prend le relais en cas d’échec.',
+    description: 'Reprend les timbres d’origine avec l’accord des commentateurs. Si les extraits d’un locuteur sont inutilisables, BasketLand réutilise une voix clonée du même match. Sans clone, la VO et les sous-titres restent disponibles.',
   },
   {
     mode: 'duo',

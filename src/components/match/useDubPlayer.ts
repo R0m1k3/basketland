@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
-import { DubPlayer, IDLE_DUB_STATE, type AudioContextLike, type DubState } from './dubPlayer';
+import { DUCK_LEVEL, DubPlayer, IDLE_DUB_STATE, type AudioContextLike, type DubState } from './dubPlayer';
 
 export function createAudioContext(): AudioContextLike {
   const w = window as typeof window & { webkitAudioContext?: typeof AudioContext };
@@ -37,7 +37,7 @@ export interface DubControls {
  * n'accompagne que la lecture de la VF doublée), pour
  * savoir s'il faut proposer le choix dans le menu.
  */
-export function useDubPlayer(videoRef: RefObject<HTMLVideoElement | null>, matchId: number | null, enabled: boolean, revision = 0): DubControls {
+export function useDubPlayer(videoRef: RefObject<HTMLVideoElement | null>, matchId: number | null, enabled: boolean, revision = 0, roomLevel = DUCK_LEVEL): DubControls {
   const [player, setPlayer] = useState<DubPlayer | null>(null);
   const playerRef = useRef<DubPlayer | null>(null);
 
@@ -58,6 +58,10 @@ export function useDubPlayer(videoRef: RefObject<HTMLVideoElement | null>, match
       setPlayer(null);
     };
   }, [videoRef, matchId]);
+
+  useEffect(() => {
+    player?.setRoomLevel(roomLevel);
+  }, [player, roomLevel]);
 
   useEffect(() => {
     player?.setEnabled(enabled);

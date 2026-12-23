@@ -370,6 +370,37 @@ impl VoiceRegistry {
         )
     }
 
+    /// Empreinte du commentateur, pondérée par la durée de ses prises de parole.
+    fn dub_center(&self, map: &DubSpeakerMap, speaker: u32) -> Vec<f32> {
+        let mut acc = Vec::new();
+        for (k, _) in map.iter().filter(|(_, s)| **s == speaker) {
+            if let Some(v) = self.voices.get(*k as usize) {
+                add_scaled(&mut acc, &normed(&v.sum), v.seconds.max(0.1));
+            }
+        }
+        normed(&acc)
+    }
+
+    /// Une même voix peut obtenir plusieurs numéros, par exemple sous les cris
+    /// de la salle. À ressemblance égale, préférer le commentateur principal.
+    pub(crate) fn dub_alternatives(
+        &self,
+        map: &DubSpeakerMap,
+        speaker: u32,
+        mut slots: Vec<u32>,
+    ) -> Vec<u32> {
+        let target = self.dub_center(map, speaker);
+        slots.retain(|s| *s != speaker);
+        slots.sort_unstable();
+        slots.dedup();
+        let mut scores: Vec<_> = slots
+            .into_iter()
+            .map(|s| (s, dot(&self.dub_center(map, s), &target)))
+            .collect();
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        scores.into_iter().map(|(s, _)| s).collect()
+    }
+
     /// Regroupe les voix du registre en au plus `max` commentateurs, sur tout
     /// le match : les voix assez parlantes (≥ [`DUB_SMALL_SEC`]) d'abord, la
     /// plus bavarde en premier ; chacune rejoint le commentateur qui lui
@@ -391,24 +422,12 @@ impl VoiceRegistry {
                 .total_cmp(&self.voice_seconds(*a))
                 .then(a.cmp(b))
         });
-        // Centre de chaque commentateur : somme des voix qui lui sont rattachées.
-        let center = |map: &DubSpeakerMap, s: u32| -> Vec<f32> {
-            let mut acc = Vec::new();
-            for (k, _) in map.iter().filter(|(_, v)| **v == s) {
-                add_scaled(
-                    &mut acc,
-                    &normed(&self.voices[*k as usize].sum),
-                    self.voices[*k as usize].seconds.max(0.1),
-                );
-            }
-            normed(&acc)
-        };
         for k in order {
             let v = &self.voices[k as usize];
             let c = normed(&v.sum);
             let count = map.values().copied().max().map_or(0, |m| m as usize + 1);
             let nearest = (0..count as u32)
-                .map(|s| (s, dot(&center(&map, s), &c)))
+                .map(|s| (s, dot(&self.dub_center(&map, s), &c)))
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             let target = match nearest {
                 Some((s, sim)) if sim >= DUB_MERGE_SIM => s,
@@ -589,6 +608,21 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].emb, vec![0.1, 0.2]);
         assert!(parse_voices(None).is_empty());
+    }
+
+    #[test]
+    fn sans_extrait_le_clone_le_plus_proche_passe_avant_le_principal() {
+        let mut r = VoiceRegistry::default();
+        for (sum, seconds) in [(emb(0, 0.1), 60.0), (emb(1, 0.1), 40.0), (emb(1, 0.8), 9.0)] {
+            r.voices.push(Voice { sum, seconds });
+        }
+        let map = DubSpeakerMap::from([(0, 0), (1, 1), (2, 2)]);
+        assert_eq!(r.dub_alternatives(&map, 2, vec![0, 1, 2, 1]), [1, 0]);
+        // Sans empreinte, l'ordre reste stable même si le registre a été élagué.
+        assert_eq!(
+            VoiceRegistry::default().dub_alternatives(&map, 2, vec![1, 0, 2]),
+            [0, 1]
+        );
     }
 
     #[test]

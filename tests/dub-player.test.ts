@@ -279,9 +279,10 @@ function setup(opts: SetupOpts = {}) {
   /** Fait avancer le temps de `sec` secondes, par pas d'1 s (horloge audio, vidéo, minuteries). */
   const advance = async (sec: number, videoRate = 1) => {
     for (let i = 0; i < sec; i++) {
-      ctx.currentTime += 1;
-      if (!video.paused) video.currentTime += videoRate * video.playbackRate;
-      await vi.advanceTimersByTimeAsync(1000);
+      const step = Math.min(1, sec - i);
+      ctx.currentTime += step;
+      if (!video.paused) video.currentTime += step * videoRate * video.playbackRate;
+      await vi.advanceTimersByTimeAsync(Math.round(step * 1000));
       await flush();
     }
   };
@@ -384,9 +385,9 @@ describe('manifeste et tranches', () => {
 });
 
 describe('baisse de la VO (calcul)', () => {
-  it('ne fait pas remonter la VO pendant une pause de trois secondes', () => {
+  it('maintient le fond entre les mots et libère la salle entre deux actions', () => {
     expect(mergeSpeech([[6.1, 8.0], [3.2, 5.9], [20, 22]])).toEqual([[3.2, 8.0], [20, 22]]);
-    expect(mergeSpeech([[1, 2], [2.6, 3], [6, 7]])).toEqual([[1, 7]]);
+    expect(mergeSpeech([[1, 2], [2.6, 3], [6, 7]])).toEqual([[1, 3], [6, 7]]);
     expect(mergeSpeech([[1, 2], [2.6, 3]], 0.5)).toEqual([[1, 2], [2.6, 3]]);
     expect(mergeSpeech([[1, 2], [6, 7]])).toEqual([[1, 2], [6, 7]]);
   });
@@ -395,35 +396,34 @@ describe('baisse de la VO (calcul)', () => {
     const merged = mergeSpeech([[3.2, 5.9], [6.1, 8.0]]);
     expect(duckGainAt(2, merged)).toBe(1);
     expect(duckGainAt(2.95, merged)).toBeCloseTo(1);
-    expect(duckGainAt(3.075, merged)).toBeCloseTo(0.55);
-    expect(duckGainAt(3.2, merged)).toBeCloseTo(0.1);
-    expect(duckGainAt(6.0, merged)).toBeCloseTo(0.1);
-    expect(duckGainAt(11, merged)).toBeCloseTo(0.1);
-    expect(duckGainAt(13, merged)).toBeCloseTo(0.19);
-    expect(duckGainAt(14.5, merged)).toBeCloseTo(0.595);
-    expect(duckGainAt(16, merged)).toBe(1);
+    expect(duckGainAt(3.075, merged)).toBeCloseTo(0.65);
+    expect(duckGainAt(3.2, merged)).toBeCloseTo(0.3);
+    expect(duckGainAt(6.0, merged)).toBeCloseTo(0.3);
+    expect(duckGainAt(8.5, merged)).toBeCloseTo(0.3);
+    expect(duckGainAt(9, merged)).toBeCloseTo(0.475);
+    expect(duckGainAt(9.5, merged)).toBeCloseTo(0.65);
+    expect(duckGainAt(10.5, merged)).toBe(1);
     expect(duckGainAt(5, merged, 0.5)).toBeCloseTo(0.5);
     expect(duckPoints([])).toEqual([]);
     expect(duckPoints([[10, 12]])).toEqual([
       { t: 9.75, gain: 1 },
-      { t: 10, gain: 0.1 },
-      { t: 12, gain: 0.1 },
-      { t: 15, gain: 0.1 },
-      { t: 17, gain: 0.19 },
-      { t: 20, gain: 1 },
+      { t: 10, gain: 0.3 },
+      { t: 12, gain: 0.3 },
+      { t: 12.5, gain: 0.3 },
+      { t: 14.5, gain: 1 },
     ]);
   });
 
   it('interrompt la remontée au niveau atteint quand la phrase suivante approche', () => {
-    const m = mergeSpeech([[10, 12], [16.25, 18]]);
-    expect(duckGainAt(16, m)).toBeCloseTo(0.145);
-    expect(duckGainAt(16.125, m)).toBeCloseTo(0.1225);
-    expect(duckGainAt(16.25, m)).toBeCloseTo(0.1);
+    const m = mergeSpeech([[10, 12], [13.75, 18]]);
+    expect(duckGainAt(13.5, m)).toBeCloseTo(0.65);
+    expect(duckGainAt(13.625, m)).toBeCloseTo(0.475);
+    expect(duckGainAt(13.75, m)).toBeCloseTo(0.3);
     expect(duckGainAt(26, m)).toBe(1);
   });
 
   it('garde le même niveau au saut, dans Web Audio et sans routage', () => {
-    for (const gap of [0.05, 0.6, 3, 3.25, 3.26, 4, 5.25, 6, 8.25, 13]) {
+    for (const gap of [0.05, 0.6, 0.74, 0.75, 0.76, 1, 1.75, 2.5, 2.75, 3, 13]) {
       const m = mergeSpeech([[1, 3], [3 + gap, 4 + gap]]);
       const points = duckPoints(m);
       let maxError = 0;
@@ -503,7 +503,8 @@ describe('DubPlayer : programmation', () => {
     const jump = await playingAt(120.1, { manifest });
     for (const { ctx } of [continuous, jump]) {
       for (const delta of [0.1, 0.6, 1, 1.4, 3]) {
-        expect(ctx.routed!.gain.valueAt(ctx.currentTime + delta)).toBeCloseTo(0.1);
+        const expected = duckGainAt(120.1 + delta, [[117, 119.5], [121.5, 125]]);
+        expect(ctx.routed!.gain.valueAt(ctx.currentTime + delta)).toBeCloseTo(expected);
       }
     }
   });
@@ -525,7 +526,7 @@ describe('DubPlayer : programmation', () => {
     ]);
     const s = await playingAt(118, { manifest, durations: { [URL_BASE + '/0?v=1']: -1 } });
     expect(s.ctx.routed!.gain.valueAt(1)).toBe(1);
-    expect(s.ctx.routed!.gain.valueAt(3.6)).toBeCloseTo(0.1);
+    expect(s.ctx.routed!.gain.valueAt(3.6)).toBeCloseTo(0.3);
   });
 
   it('saut dans la vidéo : arrêt puis reprise au nouveau décalage', async () => {
@@ -556,7 +557,7 @@ describe('DubPlayer : programmation', () => {
   it('vitesse ≠ ×1 : VF muette, VO à plein sans baisse, indication dans le menu', async () => {
     const s = await playingAt(4, { manifest: manifestOf('ready', [chunk(0, 0, 120, [[3, 10]]), chunk(1, 120, 240)]) });
     const gain = s.ctx.routed!.gain;
-    expect(gain.valueAt(s.ctx.currentTime + 0.1)).toBeCloseTo(0.1);
+    expect(gain.valueAt(s.ctx.currentTime + 0.1)).toBeCloseTo(0.3);
     s.video.playbackRate = 1.5;
     s.video.emit('ratechange');
     expect(s.ctx.live).toHaveLength(0);
@@ -583,7 +584,7 @@ describe('DubPlayer : programmation', () => {
     expect(head.startArgs![1]).toBeCloseTo(t + 0.05);
     expect(s.player.getSnapshot()).toMatchObject({ active: true, hint: null });
     // La baisse de la VO reprend, calée sur la nouvelle correspondance.
-    expect(s.ctx.routed!.gain.valueAt(s.ctx.currentTime + (35 - t))).toBeCloseTo(0.1);
+    expect(s.ctx.routed!.gain.valueAt(s.ctx.currentTime + (35 - t))).toBeCloseTo(0.3);
   });
 
   it('repli sans routage, vitesse ≠ ×1 : video.volume rendu au volume choisi', async () => {
@@ -592,7 +593,7 @@ describe('DubPlayer : programmation', () => {
     await flush();
     const s = await playingAt(4, { video, failRoute: true, manifest: manifestOf('ready', [chunk(0, 0, 120, [[3, 10]])]) });
     await flush();
-    expect(video.volume).toBeCloseTo(0.08);
+    expect(video.volume).toBeCloseTo(0.24);
     video.playbackRate = 2;
     video.emit('ratechange');
     await vi.advanceTimersByTimeAsync(60);
@@ -670,7 +671,7 @@ describe('DubPlayer : programmation', () => {
     // VO à plein dans le trou, baissée seulement là où la VF parle.
     const gain = s.ctx.routed!.gain;
     expect(gain.valueAt(1)).toBe(1);
-    expect(gain.valueAt(0.05 + (252 - 150.05))).toBeCloseTo(0.1);
+    expect(gain.valueAt(0.05 + (252 - 150.05))).toBeCloseTo(0.3);
   });
 
   it('tranche plus courte que prévu : VO après la fin de son audio', async () => {
@@ -697,19 +698,36 @@ describe('DubPlayer : baisse de la VO', () => {
     const g = s.ctx.routed!.gain;
     // À 1× en partant de 0, temps audio = temps vidéo.
     expect(g.valueAt(1)).toBe(1);
-    expect(g.valueAt(3.075)).toBeCloseTo(0.55);
-    expect(g.valueAt(5)).toBeCloseTo(0.1);
-    expect(g.valueAt(6)).toBeCloseTo(0.1);
-    expect(g.valueAt(8.075)).toBeCloseTo(0.1);
-    expect(g.valueAt(10)).toBeCloseTo(0.1);
-    expect(g.valueAt(21)).toBeCloseTo(0.1);
+    expect(g.valueAt(3.075)).toBeCloseTo(0.65);
+    expect(g.valueAt(5)).toBeCloseTo(0.3);
+    expect(g.valueAt(6)).toBeCloseTo(0.3);
+    expect(g.valueAt(8.075)).toBeCloseTo(0.3);
+    expect(g.valueAt(10)).toBeCloseTo(0.825);
+    expect(g.valueAt(21)).toBeCloseTo(0.3);
     expect(g.valueAt(30)).toBeCloseTo(1);
+  });
+
+  it.each([false, true])('règle la salle en pleine phrase sans redémarrer la voix (repli %s)', async (failRoute) => {
+    const s = await playingAt(4, { failRoute, manifest: manifestOf('ready', [chunk(0, 0, 120, [[3, 10]])]) });
+    s.player.setVolume(0.8);
+    const source = s.ctx.live[0];
+    for (const level of [0.5, 0.15, 0.3]) {
+      s.player.setRoomLevel(level);
+      await flush();
+      const gain = failRoute ? s.video.volume : s.ctx.routed!.gain.valueAt(s.ctx.currentTime + 1) * s.video.volume;
+      expect(gain).toBeCloseTo(level * 0.8);
+      expect(s.ctx.live[0]).toBe(source);
+      expect(s.player.getVolume()).toBeCloseTo(0.8);
+      expect(s.ctx.gains[0].gain.valueAt(s.ctx.currentTime + 1)).toBeCloseTo(0.8);
+    }
+    s.player.setEnabled(false);
+    expect(s.video.volume).toBeCloseTo(0.8);
   });
 
   it('pause : la VO remonte à plein', async () => {
     const s = await playingAt(4, { manifest: manifestOf('ready', [chunk(0, 0, 120, [[3, 10]])]) });
     const g = s.ctx.routed!.gain;
-    expect(g.valueAt(0.05)).toBeCloseTo(0.1);
+    expect(g.valueAt(0.05)).toBeCloseTo(0.3);
     s.video.pause();
     expect(g.valueAt(s.ctx.currentTime + 0.2)).toBe(1);
   });
@@ -732,12 +750,12 @@ describe('DubPlayer : baisse de la VO', () => {
     await flush();
     const s = await playingAt(4, { video, failRoute: true, manifest: manifestOf('ready', [chunk(0, 0, 120, [[3, 10]])]) });
     await flush();
-    expect(video.volume).toBeCloseTo(0.08); // 10 % de 0,8
+    expect(video.volume).toBeCloseTo(0.24); // 30 % de 0,8
     // L'utilisateur change le volume pendant la baisse : c'est la nouvelle référence.
     video.volume = 0.5;
     await flush();
     await vi.advanceTimersByTimeAsync(60);
-    expect(video.volume).toBeCloseTo(0.05);
+    expect(video.volume).toBeCloseTo(0.15);
     s.player.setEnabled(false);
     expect(video.volume).toBeCloseTo(0.5);
     expect(s.ctx.mediaSources).toBe(0);
@@ -745,11 +763,11 @@ describe('DubPlayer : baisse de la VO', () => {
 
   it('garde le curseur sur la valeur choisie pendant la baisse de la VO sans routage', async () => {
     const s = await playingAt(4, { failRoute: true, manifest: manifestOf('ready', [chunk(0, 0, 120, [[3, 10]])]) });
-    expect(s.video.volume).toBeCloseTo(0.1);
+    expect(s.video.volume).toBeCloseTo(0.3);
     expect(s.player.getVolume()).toBe(1);
     for (const level of [0.1, 0.6, 0, 0.05, 0.4]) {
       s.player.setVolume(level);
-      expect(s.video.volume).toBeCloseTo(level * 0.1);
+      expect(s.video.volume).toBeCloseTo(level * 0.3);
       await flush();
       expect(s.player.getVolume()).toBe(level);
       expect(s.ctx.gains[0].gain.valueAt(s.ctx.currentTime + 1)).toBeCloseTo(level);
@@ -766,7 +784,7 @@ describe('DubPlayer : baisse de la VO', () => {
       s.video.volume = volume;
       // L'événement n'a pas encore été distribué par le navigateur.
       vi.advanceTimersByTime(50);
-      expect(s.video.volume).toBeCloseTo(volume * 0.1);
+      expect(s.video.volume).toBeCloseTo(volume * 0.3);
       expect(s.player.getVolume()).toBeCloseTo(volume);
       await flush();
       expect(s.ctx.gains[0].gain.valueAt(s.ctx.currentTime + 1)).toBeCloseTo(volume);
@@ -788,7 +806,7 @@ describe('DubPlayer : baisse de la VO', () => {
     s.player.setVolume(0.74);
     vi.advanceTimersByTime(50);
     await flush();
-    expect(s.video.volume).toBeCloseTo(0.074);
+    expect(s.video.volume).toBeCloseTo(0.222);
     expect(s.ctx.gains[0].gain.valueAt(s.ctx.currentTime + 1)).toBeCloseTo(0.74);
     s.player.destroy();
     expect(s.video.volume).toBeCloseTo(0.74);
@@ -801,7 +819,7 @@ describe('DubPlayer : baisse de la VO', () => {
     try {
       const s = await playingAt(4, { video, manifest: manifestOf('ready', [chunk(0, 0, 120, [[3, 10]])]) });
       expect(s.ctx.mediaSources).toBe(0);
-      expect(video.volume).toBeCloseTo(0.1);
+      expect(video.volume).toBeCloseTo(0.3);
     } finally {
       vi.unstubAllGlobals();
     }

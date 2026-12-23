@@ -18,7 +18,7 @@ import { stripScores, useNoSpoil } from '@/components/match/spoiler';
 import { fmtTime, qualityLabel as formatQualityLabel } from '@/components/match/format';
 import { toWebVtt } from '@/components/match/webvtt';
 import { useDubPlayer } from '@/components/match/useDubPlayer';
-import type { DubState } from '@/components/match/dubPlayer';
+import { DUCK_LEVEL, type DubState } from '@/components/match/dubPlayer';
 import { teamInfo } from '@/lib/teams';
 import { hasNativePlayer, isApp, isTvApp, onBack, onMediaAction, playNative, reportMediaState } from '@/lib/appBridge';
 import { move as moveFocus } from '@/lib/spatialNav';
@@ -234,7 +234,8 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
   // VF doublée (voix française de synthèse) : indépendante des sous-titres. Jouée d'office dès
   // qu'elle est prête ; le choix « VO » est mémorisé (bl:dub = 0).
   const [dubOn, setDubOn] = useState(true);
-  const { state: dub, unlock: unlockDub, getVolume, setVolume: changeVolume } = useDubPlayer(videoRef, matchId ?? null, dubOn, dubRevision);
+  const [roomLevel, setRoomLevel] = useState(DUCK_LEVEL);
+  const { state: dub, unlock: unlockDub, getVolume, setVolume: changeVolume } = useDubPlayer(videoRef, matchId ?? null, dubOn, dubRevision, roomLevel);
   // Appli TV : télécommande (le cadre du lecteur prend le focus, voir plus bas).
   const [tv, setTv] = useState(false);
   useEffect(() => setTv(isTvApp()), []);
@@ -251,6 +252,8 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     if (readPref('bl:vf') === '0') setVfOn(false);
     if (readPref('bl:voices') === '0') setVoiceColors(false);
     if (readPref('bl:dub') === '0') setDubOn(false);
+    const room = Number(readPref('bl:room'));
+    if (ROOM_LEVELS.includes(room)) setRoomLevel(room);
     const q = readPref('bl:quality');
     if (q && q !== 'auto' && Number.isFinite(Number(q))) setQuality(Number(q));
     if (posKey) {
@@ -1227,6 +1230,11 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
           dub={dub}
           dubOn={dubOn}
           onDub={chooseDub}
+          roomLevel={roomLevel}
+          onRoomLevel={(level) => {
+            setRoomLevel(level);
+            writePref('bl:room', String(level));
+          }}
           onClose={closeMenu}
         />
       )}
@@ -1443,6 +1451,8 @@ const Scrubber = memo(function Scrubber({ markers, onSeekStart }: { markers: Mar
   );
 });
 
+const ROOM_LEVELS = [0.15, DUCK_LEVEL, 0.5];
+
 function SettingsMenu({
   levels,
   quality,
@@ -1462,6 +1472,8 @@ function SettingsMenu({
   dub,
   dubOn,
   onDub,
+  roomLevel,
+  onRoomLevel,
   onClose,
 }: {
   levels: LevelOption[];
@@ -1482,6 +1494,8 @@ function SettingsMenu({
   dub: DubState;
   dubOn: boolean;
   onDub: (on: boolean) => void;
+  roomLevel: number;
+  onRoomLevel: (level: number) => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1508,6 +1522,15 @@ function SettingsMenu({
           <Seg active={dubOn} onClick={() => onDub(true)}>
             VF doublée
           </Seg>
+        </MenuGroup>
+      )}
+      {dub.available && dubOn && (
+        <MenuGroup title="Son de la salle" hint="VO incluse">
+          {ROOM_LEVELS.map((level) => (
+            <Seg key={level} active={roomLevel === level} onClick={() => onRoomLevel(level)}>
+              {Math.round(level * 100)} %
+            </Seg>
+          ))}
         </MenuGroup>
       )}
       {levels.length > 0 && (
