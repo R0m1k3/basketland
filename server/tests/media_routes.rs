@@ -228,6 +228,12 @@ async fn session_exigee_partout() {
     let id = t.full;
     for (m, p) in [
         ("GET", format!("/api/matches/{id}/subtitles")),
+        ("GET", format!("/api/matches/{id}/subtitles/review")),
+        ("POST", format!("/api/matches/{id}/subtitles/review")),
+        (
+            "POST",
+            format!("/api/matches/{id}/subtitles/review/preview"),
+        ),
         ("GET", format!("/api/matches/{id}/subtitles.vtt")),
         ("GET", format!("/api/matches/{id}/commentary")),
         ("POST", format!("/api/matches/{id}/commentary")),
@@ -341,6 +347,303 @@ async fn sous_titres_publies_et_signe_de_vie() {
     assert_eq!(
         res.json(),
         json!({ "tasks": [], "queued": [], "watching": true })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn essai_du_brouillon_reserve_et_lie_a_la_version_relue() {
+    let _g = LOCK.lock().await;
+    let t = setup();
+    let path = format!("/api/matches/{}/subtitles/review", t.full);
+    let preview = format!("{path}/preview");
+    let old = get(&t, &path, "admin").await.json();
+    let line = &old["lines"][3];
+    let sample = |fr: &str, gender: &str| {
+        json!({
+            "revision": line["revision"], "seq": line["seq"], "fr": fr, "gender": gender
+        })
+        .to_string()
+    };
+    let body = sample("Le lancer est bon.", "female");
+    assert_eq!(
+        post(&t, &preview, "paul", &body).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let foreign = [
+        ("origin", "https://example.net"),
+        ("content-type", "application/json"),
+    ];
+    assert_eq!(
+        send(&t, "POST", &preview, Some("admin"), &foreign, &body)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    for (fr, gender) in [
+        ("Score", "clone"),
+        ("...", "female"),
+        ("<balise>", "male"),
+        ("Un\nmot", "female"),
+        ("  ", "female"),
+        (&"x".repeat(321), "male"),
+    ] {
+        assert_eq!(
+            post(&t, &preview, "admin", &sample(fr, gender))
+                .await
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(get(&t, &path, "admin").await.json(), old);
+    let change = json!({"seq": line["seq"],"revision":line["revision"],"fr":"Le premier lancer est réussi."});
+    assert_eq!(
+        post(&t, &path, "admin", &change.to_string()).await.status,
+        StatusCode::OK
+    );
+    let stale = post(&t, &preview, "admin", &body).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(stale.json()["stale"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn essai_duo_du_brouillon_avec_dictionnaire_et_duree_sans_enregistrer() {
+    use basketland_server::{commentary_db as cdb, dub_db};
+    use std::{env, fs, process::Command};
+    let _g = LOCK.lock().await;
+    let Ok(py) = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+    else {
+        return;
+    };
+    if !py.status.success() || !basketland_server::media::audio::ffmpeg_available() {
+        return;
+    }
+    let t = setup();
+    let id = t.full;
+    let root = t.path.parent().unwrap();
+    let log = root.join("essai.jsonl");
+    let vars = [
+        "VOICE_PYTHON",
+        "VOICE_WORKER",
+        "FAKE_LOG",
+        "DUB_DISABLED",
+        "MODELS_DIR",
+    ];
+    struct Restore([(&'static str, Option<std::ffi::OsString>); 5]);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                if let Some(v) = value {
+                    env::set_var(key, v);
+                } else {
+                    env::remove_var(key);
+                }
+            }
+        }
+    }
+    let _restore = Restore(vars.map(|k| (k, env::var_os(k))));
+    env::set_var("VOICE_PYTHON", String::from_utf8_lossy(&py.stdout).trim());
+    env::set_var(
+        "VOICE_WORKER",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/helpers/fake_voice_worker.py"
+        ),
+    );
+    env::set_var("MODELS_DIR", root.join("models"));
+    env::set_var("FAKE_LOG", &log);
+    env::remove_var("DUB_DISABLED");
+    let path = format!("/api/matches/{id}/subtitles/review");
+    let preview = format!("{path}/preview");
+    let old = get(&t, &path, "admin").await.json();
+    let line = &old["lines"][2];
+    assert_eq!(line["seq"], 1);
+    let sample = |fr: &str| {
+        json!({
+            "revision": line["revision"], "seq": line["seq"], "fr": fr, "gender": "female"
+        })
+        .to_string()
+    };
+    let c = Connection::open(&t.path).unwrap();
+    settings::setting_set(&c, "dub_pronunciations", Some("Wemby = Ouèm-bi")).unwrap();
+    let first = post(&t, &preview, "admin", &sample("Wemby marque.")).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+    assert_eq!(first.headers[header::CONTENT_TYPE], "audio/wav");
+    assert!(first.headers[header::CACHE_CONTROL]
+        .to_str()
+        .unwrap()
+        .contains("no-store"));
+    assert_eq!(&first.bytes[..4], b"RIFF");
+    let timing = |r: &Res| {
+        serde_json::from_slice::<Value>(r.headers["x-basketland-preview"].as_bytes()).unwrap()
+    };
+    assert_eq!(timing(&first)["slot"], 2.1);
+    assert_eq!(timing(&first)["track"], false);
+    assert_eq!(timing(&first)["overrun"], false);
+    let track = cdb::get_commentary_track(&c, id).unwrap().unwrap();
+    dub_db::open_dub_track(&c, id, &track.ok_id, &cdb::commentary_key(&track)).unwrap();
+    let saved = json!({"voices":{"1":{"kind":"clone"}},"pronunciations":"Wemby = Ouèmbi"});
+    c.execute(
+        "UPDATE dub_tracks SET speakers = ?2 WHERE match_id = ?1",
+        rusqlite::params![id, saved.to_string()],
+    )
+    .unwrap();
+    let old_dub = dub_db::get_dub_track(&c, id).unwrap();
+    let long = sample(
+        "Wemby récupère le ballon dans la raquette et marque dans les toutes dernières secondes.",
+    );
+    let second = post(&t, &preview, "admin", &long).await;
+    assert_eq!(second.status, StatusCode::OK);
+    assert_eq!(timing(&second)["track"], true);
+    assert_eq!(timing(&second)["tempo"], 1.3);
+    assert_eq!(timing(&second)["overrun"], true);
+    assert_eq!(
+        post(&t, &preview, "admin", &sample("ECHEC")).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let calls: Vec<Value> = fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(calls.len(), 6);
+    for pair in calls.chunks_exact(2) {
+        assert_eq!(pair[0]["op"], "preset");
+        assert_eq!(pair[0]["gender"], "female");
+        assert_eq!(pair[1]["op"], "synth");
+        assert_eq!(pair[1]["emphasis"], 2);
+        assert_eq!(pair[1]["slot"], 2.1);
+        assert!(!std::path::Path::new(pair[1]["out"].as_str().unwrap()).exists());
+    }
+    assert_eq!(calls[1]["text"], "Ouèm-bi marque !");
+    assert!(calls[3]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Ouèmbi récupère"));
+    assert_eq!(get(&t, &path, "admin").await.json(), old);
+    assert_eq!(dub_db::get_dub_track(&c, id).unwrap(), old_dub);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relecture_admin_correction_atomique_et_retrait_du_seul_son_perime() {
+    let _g = LOCK.lock().await;
+    let t = setup();
+    let id = t.full;
+    let subs = format!("/api/matches/{id}/subtitles");
+    let path = format!("{subs}/review");
+    assert_eq!(get(&t, &path, "paul").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        post(&t, &path, "paul", "{}").await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(
+            &t,
+            &format!("/api/matches/{}/subtitles/review", t.partial),
+            "admin"
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+
+    let c = Connection::open(&t.path).unwrap();
+    c.execute(
+        "UPDATE commentary_cues SET seq = 100003 WHERE match_id = ?1 AND seq = 3",
+        [id],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE commentary_tracks SET untranslated = 1 WHERE match_id = ?1",
+        [id],
+    )
+    .unwrap();
+    for idx in 0..2 {
+        c.execute(
+            "INSERT INTO dub_chunks (match_id, idx, start_ts, end_ts, file, created_at) VALUES (?1, ?2, ?2*600, (?2+1)*600, 'test.m4a', 'test')",
+            [id, idx],
+        ).unwrap();
+    }
+    let res = get(&t, &path, "admin").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+    let data = res.json();
+    let line = &data["lines"][3];
+    assert_eq!(line["seq"], 100003);
+    assert_eq!(line["en"], "en");
+    assert!(line["fr"].is_null());
+    assert!(!t.media.commentary.viewer_active(id));
+    let change = |fr: &str| {
+        serde_json::json!({ "seq": line["seq"], "revision": line["revision"], "fr": fr })
+            .to_string()
+    };
+    let foreign = [
+        ("content-type", "application/json"),
+        ("origin", "https://example.net"),
+    ];
+    assert_eq!(
+        send(
+            &t,
+            "POST",
+            &path,
+            Some("admin"),
+            &foreign,
+            &change("Un tir.")
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    for bad in ["  ", "un\ndeux", "a\0b", "<b>faute</b>", &"a".repeat(321)] {
+        assert_eq!(
+            post(&t, &path, "admin", &change(bad)).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let a = change(" Il reste 4,7 secondes. ");
+    let b = change(" La faute est pour Hart. ");
+    let (a, b) = tokio::join!(post(&t, &path, "admin", &a), post(&t, &path, "admin", &b));
+    let (saved, stale) = if a.status == StatusCode::OK {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(saved.status, StatusCode::OK);
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    let updated = saved.json()["line"].clone();
+    assert_ne!(updated["revision"], line["revision"]);
+    assert_eq!(updated["en"], line["en"]);
+    let fr = updated["fr"].as_str().unwrap();
+    assert!(matches!(
+        fr,
+        "Il reste 4,7 secondes." | "La faute est pour Hart."
+    ));
+    let cues = get(&t, &subs, "paul").await.json();
+    assert_eq!(cues["subtitles"][3]["text"], fr);
+    assert!(cues["subtitles"][3].get("en").is_none());
+    let vtt = get(&t, &format!("{subs}.vtt"), "paul").await;
+    assert!(String::from_utf8(vtt.bytes).unwrap().contains(fr));
+    assert_eq!(
+        basketland_server::commentary_db::get_commentary_track(&c, id)
+            .unwrap()
+            .unwrap()
+            .untranslated,
+        0
+    );
+    let chunks = basketland_server::dub_db::get_dub_chunks(&c, id).unwrap();
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].idx, 1);
+    // Un ancien onglet ne peut pas écraser la traduction d'un autre replay.
+    c.execute(
+        "UPDATE matches SET video_ok_id = 'autre' WHERE id = ?1",
+        [id],
+    )
+    .unwrap();
+    let body = serde_json::json!({ "seq": updated["seq"], "revision": updated["revision"], "fr": "Autre texte." });
+    assert_eq!(
+        post(&t, &path, "admin", &body.to_string()).await.status,
+        StatusCode::CONFLICT
     );
 }
 

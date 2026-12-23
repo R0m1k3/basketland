@@ -7,8 +7,8 @@
 //! la bibliothèque du moteur ; chaque réplique est dite, calée sur son
 //! sous-titre (`atempo` plafonné à ×1,3, puis décalage), montée en AAC mono
 //! 24 kHz (`<données>/dub/<match>/chunk-<idx>.m4a`, écrit en .part puis
-//! renommé) et publiée en base (`dub_chunks`). Le lecteur baisse la VO à 20 %
-//! pendant la parole française (« voix off »).
+//! renommé) et publiée en base (`dub_chunks`). Le lecteur maintient la VO à
+//! 10 % pendant la parole française et les pauses brèves.
 //!
 //! Le moteur de voix peut rejoindre la traduction de son propre match après
 //! publication et contrôle de la mémoire GPU. Une analyse ou une nouvelle
@@ -20,15 +20,18 @@
 //! `dub-stats:<id>`.
 
 mod assemble;
+mod pronunciations;
 mod refs;
 mod run;
 mod stats;
 mod text;
 
 pub use assemble::{assemble_args, assemble_chunk, AssembleClip};
+pub(crate) use pronunciations::Pronunciations;
 pub use refs::{estimate_f0, gender_from_f0, pick_reference, RefClip, RefWord, FEMALE_F0_HZ};
 pub use run::DubSpeakers;
 pub use stats::{dub_stats_key, recent_dub_runs, DubStats};
+pub(crate) use text::spoken;
 pub use text::{
     cues_signature, emphasize, fit_cue, group_cues, next_dub_chunk, place_clips, speech_ranges,
     CueFit, CueGroup, CLIP_GAP_SEC, DUB_SAMPLE_RATE, MAX_TEMPO, SLOT_TAIL_SEC,
@@ -47,6 +50,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
+
+const NO_FRENCH: &str =
+    "Aucune phrase n’a été traduite. Relancez la traduction ou corrigez au moins un sous-titre.";
+
+fn entirely_untranslated(track: &CommentaryTrackRow) -> bool {
+    track.complete == 1 && track.cues > 0 && track.untranslated >= track.cues
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1293,12 +1303,14 @@ impl Dub {
         Ok(())
     }
 
-    /// Doublage complet et à jour.
-    fn complete(&self, match_id: i64) -> bool {
-        let (Some(t), Some(d)) = (self.current_track(match_id), self.dub_track(match_id)) else {
-            return false;
-        };
-        d.commentary_key == commentary_key(&t) && d.complete == 1
+    fn no_work_reason(&self, match_id: i64) -> Option<&'static str> {
+        let t = self.current_track(match_id)?;
+        if entirely_untranslated(&t) {
+            return (self.commentary().running_match_id() != Some(match_id)).then_some(NO_FRENCH);
+        }
+        let d = self.dub_track(match_id)?;
+        (d.commentary_key == commentary_key(&t) && d.complete == 1)
+            .then_some("Ce match est déjà doublé")
     }
 
     /// Demande EXPLICITE depuis la fiche (« VF doublée »). Sous-titres
@@ -1316,8 +1328,8 @@ impl Dub {
                 self.set_record(match_id, &Value::Object(raw));
             }
         }
-        if self.complete(match_id) {
-            return DubRequestResult::new(false, false, "Ce match est déjà doublé");
+        if let Some(reason) = self.no_work_reason(match_id) {
+            return DubRequestResult::new(false, false, reason);
         }
         let mut translation = None;
         if !self.0.commentary.ready(match_id) {
@@ -1395,6 +1407,15 @@ impl Dub {
             return m;
         }
         let track = self.current_track(match_id);
+        // Une ancienne version a pu publier uniquement du silence quand le
+        // traducteur a échoué sur toutes les répliques. Garder la VO disponible.
+        if track.as_ref().is_some_and(entirely_untranslated)
+            && self.commentary().running_match_id() != Some(match_id)
+        {
+            let mut m = DubManifest::new("failed", Vec::new(), Vec::new());
+            m.reason = Some(NO_FRENCH.into());
+            return m;
+        }
         let dub = self.dub_track(match_id);
         let valid = match (&track, &dub) {
             (Some(t), Some(d)) => d.commentary_key == commentary_key(t),

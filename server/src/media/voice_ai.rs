@@ -22,8 +22,6 @@ use super::proc::{spawn_error_text, JsonWorker, WorkerSpec};
 use crate::jsval::js_string;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 fn env_or(name: &str, def: impl FnOnce() -> String) -> String {
@@ -131,7 +129,6 @@ impl VoiceError {
 #[derive(Clone)]
 pub struct VoiceSession {
     worker: JsonWorker,
-    closed: Arc<AtomicBool>,
     pub sample_rate: u32,
     pub(crate) batch_size: usize,
 }
@@ -140,6 +137,13 @@ impl VoiceSession {
     /// Lance le worker et attend que le modèle soit prêt. `signal` : arrêt
     /// pendant le chargement (ou le téléchargement) du modèle.
     pub async fn open(signal: Option<&AbortSignal>) -> Result<VoiceSession, String> {
+        Self::open_worker(signal, false).await
+    }
+
+    async fn open_worker(
+        signal: Option<&AbortSignal>,
+        preview: bool,
+    ) -> Result<VoiceSession, String> {
         let (python, worker) = voice_paths();
         let models = models_dir();
         let root = models.join("voice");
@@ -165,14 +169,26 @@ impl VoiceSession {
             env.push(("LD_LIBRARY_PATH".into(), v));
         }
         // Même carte que Whisper (jamais en même temps qu'une transcription).
-        let card = cuda_device("WHISPER_CUDA_DEVICE");
-        if let Some(d) = &card {
+        let card = if preview {
+            None
+        } else {
+            cuda_device("WHISPER_CUDA_DEVICE")
+        };
+        if preview {
+            // L'essai d'un nom ou d'un brouillon reste en dehors de la file GPU des matchs.
+            env.push(("CUDA_VISIBLE_DEVICES".into(), String::new()));
+            env.push(("OMP_NUM_THREADS".into(), "2".into()));
+        } else if let Some(d) = &card {
             env.push(("CUDA_VISIBLE_DEVICES".into(), d.clone()));
         }
         let args = vec![
             worker,
             "--device".into(),
-            voice_device(),
+            if preview {
+                "cpu".into()
+            } else {
+                voice_device()
+            },
             "--download-root".into(),
             root.to_string_lossy().into_owned(),
             "--cache-dir".into(),
@@ -202,7 +218,6 @@ impl VoiceSession {
         })?;
         let mut s = VoiceSession {
             worker,
-            closed: Arc::new(AtomicBool::new(false)),
             sample_rate: 24_000,
             batch_size: 0,
         };
@@ -250,7 +265,7 @@ impl VoiceSession {
         fields: Value,
         signal: Option<&AbortSignal>,
     ) -> Result<Map<String, Value>, VoiceError> {
-        if self.closed.load(Ordering::SeqCst) {
+        if self.worker.is_closed() {
             return Err(VoiceError::Failed("session des voix fermée".into()));
         }
         if signal.is_some_and(AbortSignal::is_aborted) {
@@ -259,17 +274,14 @@ impl VoiceSession {
         let Value::Object(fields) = fields else {
             return Err(VoiceError::Failed("requête invalide".into()));
         };
-        let (id, rx) = self.worker.request(fields).await;
         let reply = tokio::select! {
-            r = rx => r.unwrap_or_else(|_| Err("session des voix fermée".into())),
+            r = self.worker.reply(fields, "session des voix fermée") => r,
             _ = wait_aborted(signal) => {
-                self.worker.forget(id);
-                self.spawn_close();
+                self.worker.spawn_close(Duration::from_secs(5));
                 return Err(VoiceError::Failed("synthèse interrompue".into()));
             }
             _ = tokio::time::sleep(request_timeout()) => {
-                self.worker.forget(id);
-                self.spawn_close();
+                self.worker.spawn_close(Duration::from_secs(5));
                 return Err(VoiceError::Failed("le moteur de voix ne répond plus : session arrêtée".into()));
             }
         };
@@ -326,7 +338,8 @@ impl VoiceSession {
         Ok(m.get("name").map(js_string).unwrap_or_default())
     }
 
-    /// Dit `text` (français) avec la voix `key` dans le WAV `out` : (durée en s, fréquence).
+    /// Dit `text` avec la voix `key` dans le WAV `out`. Renvoie la durée
+    /// en secondes et indique si une seconde prise a été retenue.
     pub async fn synth(
         &self,
         key: &str,
@@ -335,7 +348,7 @@ impl VoiceSession {
         slot: f64,
         emphasis: i64,
         signal: Option<&AbortSignal>,
-    ) -> Result<(f64, u32), VoiceError> {
+    ) -> Result<(f64, bool), VoiceError> {
         let m = self
             .call(
                 json!({ "op": "synth", "key": key, "text": text, "language": "fr", "out": out,
@@ -344,11 +357,22 @@ impl VoiceSession {
             )
             .await?;
         let d = m.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-        let sr = m
-            .get("sample_rate")
-            .and_then(Value::as_u64)
-            .map_or(self.sample_rate, |s| s as u32);
-        Ok((d, sr))
+        if !d.is_finite()
+            || d <= 0.0
+            || m.get("truncated").and_then(Value::as_bool) == Some(true)
+            || m.get("sample_rate")
+                .is_some_and(|sr| sr.as_u64() != Some(self.sample_rate as u64))
+        {
+            return Err(VoiceError::Failed(
+                "prise vocale invalide ou incomplète".into(),
+            ));
+        }
+        Ok((
+            d,
+            m.get("retaken")
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
+        ))
     }
 
     /// Le worker écrit un WAV par ligne, dans l'ordre des répliques.
@@ -356,16 +380,25 @@ impl VoiceSession {
         &self,
         lines: &[Value],
         signal: Option<&AbortSignal>,
-    ) -> Result<Vec<f64>, VoiceError> {
+    ) -> Result<(Vec<f64>, u64), VoiceError> {
         let msg = self
             .call(json!({ "op": "synth_batch", "lines": lines }), signal)
             .await?;
-        let durations: Vec<f64> = serde_json::from_value(msg["durations"].clone())
-            .map_err(|e| VoiceError::Failed(e.to_string()))?;
-        if durations.len() != lines.len() || durations.iter().any(|d| !d.is_finite() || *d <= 0.0) {
+        let durations: Vec<f64> =
+            serde_json::from_value(msg.get("durations").cloned().unwrap_or_default())
+                .map_err(|e| VoiceError::Failed(e.to_string()))?;
+        let retakes = msg
+            .get("retakes")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        if durations.len() != lines.len()
+            || durations.iter().any(|d| !d.is_finite() || *d <= 0.0)
+            || retakes > lines.len() as u64
+            || msg.get("truncated").and_then(Value::as_bool) == Some(true)
+        {
             return Err(VoiceError::Failed("durées de synthèse invalides".into()));
         }
-        Ok(durations)
+        Ok((durations, retakes))
     }
 
     /// Oublie une voix.
@@ -373,21 +406,45 @@ impl VoiceSession {
         let _ = self.call(json!({ "op": "drop", "key": key }), None).await;
     }
 
-    fn spawn_close(&self) {
-        let s = self.clone();
-        tokio::spawn(async move { s.close().await });
-    }
-
     /// Ferme la session : stdin fermé, processus arrêté (5 s de grâce) ; la
     /// carte graphique est rendue.
     pub async fn close(&self) {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return;
-        }
         self.worker.close(Duration::from_secs(5)).await;
     }
 
     pub fn pid(&self) -> Option<u32> {
         self.worker.pid()
     }
+}
+
+/// Une seule phrase, avec une voix fournie par le modèle, sans prélèvement
+/// sur un match ni modification des pistes. En cas d'annulation, le dernier
+/// JsonWorker arrête le processus et TempDir supprime aussi le fichier .part.
+pub(crate) async fn pronunciation_preview(
+    text: &str,
+    gender: &str,
+    slot: f64,
+    emphasis: i64,
+) -> Result<(Vec<u8>, f64), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let path = dir.path().join("essai.wav");
+    let file = path.to_str().ok_or("répertoire temporaire illisible")?;
+    let session = VoiceSession::open_worker(None, true).await?;
+    let take = async {
+        session.preset("essai", gender, None).await?;
+        session
+            .synth("essai", text, file, slot, emphasis, None)
+            .await
+    }
+    .await;
+    session.close().await;
+    let (duration, _) = take.map_err(|e| e.message())?;
+    if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 2_000_000 {
+        return Err("essai vocal trop long".into());
+    }
+    let wav = std::fs::read(path).map_err(|e| e.to_string())?;
+    if wav.len() <= 44 || &wav[..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return Err("fichier de l’essai vocal invalide".into());
+    }
+    Ok((wav, duration))
 }

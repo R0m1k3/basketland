@@ -1,6 +1,6 @@
 //! Montage d'un tronçon doublé : `duration`
 //! secondes de silence, chaque réplique posée à sa place (accélérée si
-//! besoin), en AAC mono 24 kHz ~48 kb/s dans un MP4 audio (.m4a).
+//! besoin), en AAC mono 24 kHz dans un MP4 audio (.m4a).
 
 use super::text::DUB_SAMPLE_RATE;
 use crate::js::{self, jsre};
@@ -46,6 +46,15 @@ pub fn assemble_args(clips: &[AssembleClip], duration: f64, out_file: &str) -> V
     mix_args(clips, duration, out_file, clips.len() >= 4)
 }
 
+fn dub_bitrate(value: Option<&str>) -> &'static str {
+    match value.map(str::trim) {
+        Some("48") => "48k",
+        Some("64") => "64k",
+        Some("80") => "80k",
+        _ => "96k",
+    }
+}
+
 fn mix_args(clips: &[AssembleClip], duration: f64, out_file: &str, tree: bool) -> Vec<String> {
     let sr = DUB_SAMPLE_RATE;
     let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-t"]
@@ -70,7 +79,7 @@ fn mix_args(clips: &[AssembleClip], duration: f64, out_file: &str, tree: bool) -
             .iter()
             .enumerate()
             .map(|(k, c)| {
-                let tempo = if c.tempo > 1.001 {
+                let tempo = if c.tempo > 1.0 {
                     format!(",atempo={:.3}", c.tempo)
                 } else {
                     String::new()
@@ -110,7 +119,7 @@ fn mix_args(clips: &[AssembleClip], duration: f64, out_file: &str, tree: bool) -
         "-c:a",
         "aac",
         "-b:a",
-        "48k",
+        dub_bitrate(std::env::var("DUB_AAC_KBPS").ok().as_deref()),
         "-movflags",
         "+faststart",
         "-f",
@@ -180,6 +189,21 @@ pub async fn assemble_chunk(
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn debit_aac_et_arrondi_du_tempo() {
+        assert_eq!(dub_bitrate(None), "96k");
+        assert_eq!(dub_bitrate(Some("-3")), "96k");
+        assert_eq!(dub_bitrate(Some(" 48 ")), "48k");
+        assert_eq!(dub_bitrate(Some("80")), "80k");
+        let clip = AssembleClip {
+            file: "a.wav".into(),
+            at: 0.0,
+            tempo: 1.001,
+        };
+        let args = assemble_args(&[clip], 1.0, "a.m4a");
+        assert!(args.iter().any(|arg| arg.contains("atempo=1.001")));
+    }
 
     #[test]
     fn montage_groupe_identique_au_montage_direct() {

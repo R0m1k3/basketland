@@ -122,7 +122,14 @@ async fn pages_comme_node() {
                     // transcription) : absent de la référence TypeScript.
                     if let Some(a) = v.get_mut("admin_data").and_then(Value::as_object_mut) {
                         let e = a.shift_remove("transcribe_engine");
+                        assert_eq!(
+                            a.shift_remove("dub_voice_mode")
+                                .as_ref()
+                                .and_then(Value::as_str),
+                            Some("original")
+                        );
                         a.shift_remove("transcribe_engine_override");
+                        assert_eq!(a.shift_remove("dub_pronunciations"), Some(Value::from("")));
                         a.shift_remove("fetch_parallel");
                         a.shift_remove("translate_repair_model");
                         a.shift_remove("extra_names");
@@ -149,12 +156,51 @@ async fn pages_comme_node() {
             std::env::remove_var(k);
         }
         let got = serde_json::to_string(&body).unwrap();
-        let want = sc["body"].as_str().unwrap();
+        let mut want = sc["body"].as_str().unwrap().to_owned();
+        if sc["page"] == "match_actions" {
+            // Seules ces formulations ont changé depuis le rendu Node de
+            // Portland–Los Angeles. Contrôler le texte exact, indépendamment
+            // des règles appliquées par le serveur, et le reste octet par octet.
+            for (original, vf) in [
+                ("de Austin Reaves", "d’Austin Reaves"),
+                ("le lancer franc 1 sur 1", "son unique lancer franc"),
+                (
+                    "le lancer franc 1 sur 2",
+                    "le premier de ses deux lancers francs",
+                ),
+                (
+                    "le lancer franc 2 sur 2",
+                    "le deuxième de ses deux lancers francs",
+                ),
+                (
+                    "le lancer franc 1 sur 3",
+                    "le premier de ses trois lancers francs",
+                ),
+                (
+                    "le lancer franc 2 sur 3",
+                    "le deuxième de ses trois lancers francs",
+                ),
+                (
+                    "le lancer franc 3 sur 3",
+                    "le dernier de ses trois lancers francs",
+                ),
+                (
+                    "le lancer franc (faute flagrante) 1 sur 2",
+                    "le premier de ses deux lancers francs (faute flagrante)",
+                ),
+                (
+                    "le lancer franc (faute flagrante) 2 sur 2",
+                    "le deuxième de ses deux lancers francs (faute flagrante)",
+                ),
+            ] {
+                want = want.replace(original, vf);
+            }
+        }
         if status != sc["status"].as_i64().unwrap() || got != want {
             failures.push(format!(
                 "{name} (statut {status}, attendu {}) : {}",
                 sc["status"],
-                first_diff(&got, want)
+                first_diff(&got, &want)
             ));
         }
     }

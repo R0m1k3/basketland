@@ -2,22 +2,25 @@ package app.basketland
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import java.util.concurrent.Executors
+import kotlin.math.roundToLong
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
  * VF doublée : voix française de synthèse jouée par un second ExoPlayer (audio seul) calé sur la
- * vidéo, avec la VO baissée à 20 % pendant la parole. Toute la décision est dans [DubSync] ;
+ * vidéo, avec la VO baissée à 10 % pendant la parole. Toute la décision est dans [DubSync] ;
  * ici, seulement la colle ExoPlayer / réseau / minuteries (fil principal).
  */
 @OptIn(UnstableApi::class)
@@ -35,9 +38,32 @@ class DubController(
     private var released = false
     private var enabled = true
     private var fetching = false
-    private var lastSeekAt = 0L
+    private var refreshPending = false
+    private val retry = DubRetry()
+    private var userVolume = video.volume
+    private var lastVideoVolume = userVolume
+
+    private val audioListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!released) applyGain()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            if (released) return
+            loaded.getOrNull(audio.currentMediaItemIndex)?.let {
+                retry.failed(it.url, SystemClock.elapsedRealtime())
+            }
+            mix(1f)
+            // Une correction en cours peut avoir remplacé l'URL en erreur.
+            refreshSoon()
+        }
+    }
 
     private val videoListener = object : Player.Listener {
+        override fun onVolumeChanged(volume: Float) {
+            if (!released && video.volume != lastVideoVolume) applyGain()
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) = sync()
         override fun onPlaybackStateChanged(playbackState: Int) = sync()
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = sync()
@@ -50,8 +76,7 @@ class DubController(
             if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
                 sync()
                 // Nouvelle position : le manifeste repart vite (signe de vie + tranche peut-être prête).
-                lastSeekAt = System.currentTimeMillis()
-                schedulePoll(DubSync.nextPollDelayMs(manifest, afterSeek = true))
+                refreshSoon()
             }
         }
     }
@@ -60,7 +85,7 @@ class DubController(
         private var n = 0
         override fun run() {
             if (released) return
-            // Gain toutes les 50 ms (rampes de 150 ms) ; contrôle de dérive toutes les 250 ms.
+            // Gain toutes les 50 ms ; contrôle de dérive toutes les 250 ms.
             if (n++ % 5 == 0) sync() else applyGain()
             main.postDelayed(this, 50)
         }
@@ -74,6 +99,8 @@ class DubController(
             false,
         )
         audio.playWhenReady = false
+        audio.volume = userVolume
+        audio.addListener(audioListener)
         video.addListener(videoListener)
         fetch()
         main.post(tick)
@@ -81,6 +108,7 @@ class DubController(
 
     /** VF doublée coupée / remise (le manifeste continue d'être suivi). */
     fun setEnabled(on: Boolean) {
+        if (on && !enabled) refreshSoon()
         enabled = on
         sync()
     }
@@ -88,14 +116,15 @@ class DubController(
     val isEnabled: Boolean get() = enabled
 
     /** Vrai si une tranche couvre la position (la VF est audible ici). */
-    val isActive: Boolean get() = loaded.isNotEmpty() && audio.playbackState != Player.STATE_IDLE
+    val isActive: Boolean get() = audibleTime() != null
 
     fun release() {
         if (released) return
         released = true
         main.removeCallbacksAndMessages(null)
         video.removeListener(videoListener)
-        video.volume = 1f
+        audio.removeListener(audioListener)
+        mix(1f)
         net.shutdownNow()
         audio.release()
     }
@@ -103,7 +132,43 @@ class DubController(
     // ---------------------------------------------------------------- calage
 
     private fun videoSec() = video.currentPosition / 1000.0
-    private fun videoPlaying() = video.playWhenReady && video.playbackState == Player.STATE_READY
+    private fun videoPlaying() = video.isPlaying
+
+    private fun mediaItem(chunk: DubChunk): MediaItem {
+        val item = MediaItem.Builder().setUri(chunk.url).setMediaId(chunk.idx.toString())
+        if (chunk.start != chunk.fileStart || chunk.end != chunk.fileEnd) {
+            val trim = MediaItem.ClippingConfiguration.Builder()
+            if (chunk.start > chunk.fileStart) {
+                trim.setStartPositionMs(((chunk.start - chunk.fileStart) * 1000).roundToLong())
+            }
+            if (chunk.end < chunk.fileEnd) {
+                trim.setEndPositionMs(((chunk.end - chunk.fileStart) * 1000).roundToLong())
+            }
+            item.setClippingConfiguration(trim.build())
+        }
+        return item.build()
+    }
+
+    private fun stopAudio() {
+        if (audio.playbackState != Player.STATE_IDLE || loaded.isNotEmpty()) {
+            audio.stop()
+            audio.clearMediaItems()
+            loaded = emptyList()
+        }
+    }
+
+    private fun refreshPlaylist(chunks: List<DubChunk>) {
+        val index = audio.currentMediaItemIndex
+        val revised = DubSync.revisedPlaylist(loaded, index, chunks) ?: return
+        if (revised.isEmpty()) {
+            stopAudio()
+        } else {
+            // ExoPlayer continue la tranche courante pendant la mise à jour.
+            val from = index + 1
+            audio.replaceMediaItems(from, loaded.size, revised.drop(from).map(::mediaItem))
+            loaded = revised
+        }
+    }
 
     private fun sync() {
         if (released) return
@@ -131,21 +196,21 @@ class DubController(
                     audioChunkIdx = audioIdx,
                     audioSec = audioSec,
                     audioReady = st == Player.STATE_READY,
+                    playlist = loaded,
                 ),
             )
         }
         when (d) {
-            is SyncDecision.Silent -> {
-                if (audio.playbackState != Player.STATE_IDLE || loaded.isNotEmpty()) {
-                    audio.stop()
-                    audio.clearMediaItems()
-                    loaded = emptyList()
-                }
-            }
+            is SyncDecision.Silent -> stopAudio()
             is SyncDecision.Load -> {
+                if (retry.blocked(d.chunks.first().url, SystemClock.elapsedRealtime())) {
+                    stopAudio()
+                    applyGain()
+                    return
+                }
                 loaded = d.chunks
                 audio.setMediaItems(
-                    d.chunks.map { MediaItem.Builder().setUri(it.url).setMediaId(it.idx.toString()).build() },
+                    d.chunks.map(::mediaItem),
                     0,
                     (d.offsetSec * 1000).toLong(),
                 )
@@ -163,17 +228,36 @@ class DubController(
         applyGain()
     }
 
-    /** VO à 20 % pendant la parole française (rampes de 150 ms), à plein sinon ou sans VF. */
+    private fun audibleTime(): Double? {
+        if (released || !enabled || loaded.isEmpty()) return null
+        return DubSync.audibleAt(
+            videoSec(), videoPlaying(), loaded.getOrNull(audio.currentMediaItemIndex),
+            audio.currentPosition / 1000.0, audio.isPlaying,
+        )
+    }
+
+    /** VO en retrait sous la VF et dans les pauses courtes. Retour immédiat sans VF. */
     private fun applyGain() {
-        val g = if (enabled && loaded.isNotEmpty() && audio.playbackState != Player.STATE_IDLE) {
-            DubSync.duckGainAt(videoSec(), merged)
-        } else {
-            1f
-        }
-        if (video.volume != g) video.volume = g
+        val g = audibleTime()?.let { DubSync.duckGainAt(it, merged) } ?: 1f
+        mix(g)
+    }
+
+    /** Le volume choisi, y compris le mode muet, s'applique aussi au lecteur de la VF.
+     * Une variation de la salle ne doit jamais devenir le nouveau réglage du spectateur. */
+    private fun mix(gain: Float) {
+        val current = video.volume
+        if (current != lastVideoVolume) userVolume = current
+        if (audio.volume != userVolume) audio.volume = userVolume
+        lastVideoVolume = userVolume * gain
+        if (current != lastVideoVolume) video.volume = lastVideoVolume
     }
 
     // ---------------------------------------------------------------- manifeste
+
+    private fun refreshSoon() {
+        if (fetching) refreshPending = true
+        else schedulePoll(DubSync.nextPollDelayMs(manifest, afterSeek = true))
+    }
 
     private fun schedulePoll(delayMs: Long?) {
         main.removeCallbacks(poll)
@@ -183,6 +267,7 @@ class DubController(
     private fun fetch() {
         if (released || fetching) return
         fetching = true
+        refreshPending = false
         val url = DubSync.manifestUrl(manifestBase, videoSec(), videoPlaying() && manifest?.ready != true)
         net.execute {
             val m = try {
@@ -196,9 +281,10 @@ class DubController(
                 if (m != null) {
                     manifest = m
                     merged = DubSync.mergeSpeech(m.chunks)
+                    refreshPlaylist(m.chunks)
                     sync()
                 }
-                schedulePoll(DubSync.nextPollDelayMs(manifest, afterSeek = false))
+                schedulePoll(DubSync.nextPollDelayMs(manifest, afterSeek = refreshPending))
             }
         }
     }

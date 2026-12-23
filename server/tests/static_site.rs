@@ -321,6 +321,54 @@ async fn signalement_des_gels_de_lecture() {
 }
 
 #[tokio::test]
+async fn ecouter_la_deuxieme_prononciation_dans_un_mp3() {
+    let t = setup(true);
+    let out = t._dir.path().join("out/prononciations");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join("test.mp3"), b"0123456789").unwrap();
+    let path = "/prononciations/test.mp3";
+    let who = Some("frais");
+    let probe = &[("range", "bytes=0-1")];
+    let r = send(&t, "GET", path, None, "", probe).await;
+    assert!(r.status.is_redirection());
+    let r = send(&t, "HEAD", path, who, "", probe).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(r.headers[header::CONTENT_LENGTH], "10");
+    assert!(r.body.is_empty());
+    for (req, body, response) in [
+        ("bytes=0-1", "01", "bytes 0-1/10"),
+        ("bytes=5-", "56789", "bytes 5-9/10"),
+        ("bytes=-3", "789", "bytes 7-9/10"),
+        ("bytes=3-20", "3456789", "bytes 3-9/10"),
+    ] {
+        let r = send(&t, "GET", path, who, "", &[("range", req)]).await;
+        assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.headers[header::CONTENT_TYPE], "audio/mpeg");
+        assert_eq!(r.headers[header::CONTENT_RANGE], response);
+        assert_eq!(r.headers[header::CONTENT_LENGTH], body.len().to_string());
+        assert_eq!(r.body, body);
+    }
+    let r = send(&t, "GET", path, who, "", &[("range", "bytes=10-")]).await;
+    assert_eq!(r.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(r.headers[header::CONTENT_RANGE], "bytes */10");
+    assert_eq!(r.headers[header::CACHE_CONTROL], "no-store");
+    assert!(r.body.is_empty());
+    for headers in [
+        &[][..],
+        &[("range", "bytes=1-3,6-7")],
+        &[("range", "bytes=2-"), ("if-range", "\"autre\"")],
+    ] {
+        let r = send(&t, "GET", path, who, "", headers).await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(r.body, "0123456789");
+    }
+    let r = send(&t, "GET", "/matchs", who, "", probe).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body, "<matchs.html>");
+}
+
+#[tokio::test]
 async fn variantes_precompressees_selon_accept_encoding() {
     let t = setup(true);
     let out = t._dir.path().join("out");

@@ -27,7 +27,11 @@ const radio = (checked: boolean) =>
 
 function retries(r: TranslateRun): number {
   const s = r.stats;
-  return s.wholeRetries + s.targetedRetries + s.splits + s.plain + s.repairs;
+  return (s.mtRetries ?? 0) + s.wholeRetries + s.targetedRetries + s.splits + s.plain + s.repairs;
+}
+
+function speed(value: number | null): string {
+  return value == null ? '—' : `${value.toLocaleString('fr-FR')} ×`;
 }
 
 function day(iso: string): string {
@@ -104,8 +108,8 @@ export default function TranslateSpeedSettings({ initial, runs, dubRuns = [] }: 
           </div>
           {!PARALLEL.some((o) => o.value === t.parallel) && <p className="text-sm text-paper-dim">Réglage actuel : {t.parallel} lots.</p>}
           <p className="text-xs leading-relaxed text-paper-faint">
-            Chaque lot en plus réserve de la mémoire sur la carte graphique. Si le bilan signale que le modèle déborde dans la
-            RAM, revenez en arrière ou passez au prompt court.
+            Chaque requête simultanée réserve de la mémoire sur la carte graphique. Si le modèle déborde dans la RAM,
+            réduisez le nombre de requêtes.
           </p>
         </div>
 
@@ -135,8 +139,8 @@ export default function TranslateSpeedSettings({ initial, runs, dubRuns = [] }: 
             })}
           </div>
           <p className="text-xs leading-relaxed text-paper-faint">
-            Le prompt court divise par deux la mémoire prise par chaque lot : 4 lots coûtent alors autant que 2 aujourd’hui.
-            À juger sur la qualité des sous-titres d’un match.
+            Le choix des consignes et le format compact concernent les modèles de dialogue. Hy-MT3 utilise ses propres
+            consignes et traduit une phrase à la fois.
           </p>
         </div>
 
@@ -146,8 +150,8 @@ export default function TranslateSpeedSettings({ initial, runs, dubRuns = [] }: 
               Réponse compacte et verrouillée
             </p>
             <p className="mt-0.5 text-xs leading-relaxed text-paper-faint">
-              Le modèle écrit un cinquième de texte en moins par lot et ne peut plus sauter ni décaler une ligne. Si la
-              version d’Ollama refuse ce format, la traduction continue sans lui.
+              Ce format limite les oublis et les décalages entre les lignes. Si Ollama le refuse, la traduction continue
+              avec le format habituel.
             </p>
           </div>
           <button
@@ -212,7 +216,7 @@ export default function TranslateSpeedSettings({ initial, runs, dubRuns = [] }: 
                       <dt className="text-paper-faint" title="Minutes de vidéo traduites par minute de calcul">
                         Vitesse
                       </dt>
-                      <dd className="text-base font-semibold tabular-nums text-paper">{r.speed.toLocaleString('fr-FR')} ×</dd>
+                      <dd className="text-base font-semibold tabular-nums text-paper">{speed(r.speed)}</dd>
                     </div>
                     <div>
                       <dt className="text-paper-faint" title="Jetons écrits par seconde par le modèle (Ollama embarqué)">
@@ -240,8 +244,8 @@ export default function TranslateSpeedSettings({ initial, runs, dubRuns = [] }: 
           </ul>
         )}
         <p className="mt-3 text-xs leading-relaxed text-paper-faint">
-          Vitesse : 2 × veut dire qu’une heure de match est traduite en trente minutes. Beaucoup de reprises pour peu de
-          requêtes : le modèle répond mal, la réponse compacte peut aider.
+          À 2 ×, une heure de match est traduite en trente minutes. Les reprises incluent les traductions redemandées
+          après vérification des noms, des statistiques et du vocabulaire.
         </p>
       </div>
 
@@ -268,6 +272,7 @@ export default function TranslateSpeedSettings({ initial, runs, dubRuns = [] }: 
                     {day(r.at)} · {r.chunks} tronçon{r.chunks > 1 ? 's' : ''} sur {r.chunksTotal}
                     {r.finished ? '' : ' · interrompu'} · {r.lines} répliques · {r.voicesCloned} voix clonée
                     {r.voicesCloned > 1 ? 's' : ''}, {r.voicesPreset} prédéfinie{r.voicesPreset > 1 ? 's' : ''}
+                    {r.retakes ? ` · ${r.retakes} ${r.retakes > 1 ? 'reprises vocales retenues' : 'reprise vocale retenue'}` : ''}
                     {r.device ? ` · ${r.device}` : ''}
                   </p>
                 </div>
@@ -276,7 +281,7 @@ export default function TranslateSpeedSettings({ initial, runs, dubRuns = [] }: 
                     <dt className="text-paper-faint" title="Secondes de voix produites par seconde de calcul">
                       Vitesse
                     </dt>
-                    <dd className="text-base font-semibold tabular-nums text-paper">{r.speed.toLocaleString('fr-FR')} ×</dd>
+                    <dd className="text-base font-semibold tabular-nums text-paper">{speed(r.speed)}</dd>
                   </div>
                   <div>
                     <dt className="text-paper-faint" title="Répliques accélérées pour tenir dans leur place">

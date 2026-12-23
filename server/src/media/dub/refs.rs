@@ -6,6 +6,8 @@
 //! Sans extrait propre, le moteur prend une voix de sa bibliothèque, dont le
 //! genre est estimé d'après la hauteur de la voix (f0 médiane).
 
+use crate::media::commentary_ai::sentence_end;
+
 /// Durée minimale / maximale / idéale d'une référence (s).
 pub const REF_MIN_SEC: f64 = 3.0;
 pub const REF_MAX_SEC: f64 = 12.0;
@@ -48,6 +50,46 @@ fn clean(words: &[RefWord]) -> String {
         .join(" ")
 }
 
+// Une référence qui se termine sur « in the … » ou « the … » peut
+// faire réapparaître ce mot anglais avant chaque réplique française.
+// « Puts it in » reste possible en fin d'action.
+fn unfinished(words: &[RefWord], j: usize) -> bool {
+    let word = &words[j];
+    let Some(next) = words.get(j + 1).filter(|n| n.start - word.end < MARGIN) else {
+        return false;
+    };
+    let last = word.text.trim().to_ascii_lowercase();
+    matches!(last.as_str(), "the" | "a" | "an" | "his" | "her" | "their")
+        || (matches!(
+            last.as_str(),
+            "in" | "at" | "on" | "of" | "for" | "to" | "with" | "from"
+        ) && matches!(
+            next.text.trim().to_ascii_lowercase().as_str(),
+            "the" | "a" | "an" | "his" | "her" | "their" | "this" | "that"
+        ))
+}
+
+/// L'horodatage d'un mot peut précéder le son de plusieurs dixièmes.
+/// Finir sur « up the » a fait répéter « the » en tête des répliques
+/// françaises. Préférer une phrase complète de 4 s à 7 s coupées au milieu.
+/// Le modèle reste utilisable quand la ponctuation manque entièrement.
+fn reference_score(words: &[RefWord], i: usize, j: usize, duration: f64) -> f64 {
+    let start =
+        i == 0 || words[i].start - words[i - 1].end >= MARGIN || sentence_end(&words[i - 1].text);
+    let last = words[j].text.trim();
+    let boundary = if sentence_end(last) {
+        3.5
+    } else if matches!(
+        last.to_ascii_lowercase().as_str(),
+        "the" | "a" | "an" | "and" | "his" | "her" | "their" | "to" | "of" | "with" | "from"
+    ) {
+        -1.5
+    } else {
+        0.0
+    };
+    -(duration - REF_IDEAL_SEC).abs() + boundary + if start { 1.0 } else { 0.0 }
+}
+
 /// Meilleure référence du commentateur `target` dans `words` (triés par
 /// début). `turns` : prises de parole (début, fin, commentateur) de tous les
 /// locuteurs, pour écarter les extraits où quelqu'un d'autre parle autour.
@@ -69,28 +111,19 @@ pub fn pick_reference(
             if dur > REF_MAX_SEC {
                 break;
             }
-            if dur >= REF_MIN_SEC
-                && j + 1 - i >= MIN_WORDS
-                && clean_around(words, turns, target, i, j)
-            {
-                let text = clean(&words[i..=j]);
-                let ends_sentence = text.ends_with(['.', '?', '!']);
-                let starts_sentence = words[i]
-                    .text
-                    .trim()
-                    .chars()
-                    .next()
-                    .is_some_and(char::is_uppercase);
-                let score = -(dur - REF_IDEAL_SEC).abs()
-                    + if ends_sentence { 1.0 } else { 0.0 }
-                    + if starts_sentence { 0.3 } else { 0.0 };
-                if best.as_ref().is_none_or(|(s, _)| score > *s + 1e-9) {
+            if dur >= REF_MIN_SEC && j + 1 - i >= MIN_WORDS && !unfinished(words, j) {
+                let score = reference_score(words, i, j, dur);
+                // Ne parcourir les tours du match et recopier la transcription
+                // que si cette fenêtre peut améliorer la référence courante.
+                if best.as_ref().is_none_or(|(s, _)| score > *s + 1e-9)
+                    && clean_around(words, turns, target, i, j)
+                {
                     best = Some((
                         score,
                         RefClip {
                             start: a,
                             end: b,
-                            text,
+                            text: clean(&words[i..=j]),
                             words: j + 1 - i,
                         },
                     ));
@@ -241,6 +274,39 @@ mod tests {
                 w(if k == 0 { "Curry" } else { "drives" }, a, a + 0.5, Some(s))
             })
             .collect()
+    }
+
+    #[test]
+    fn prefere_une_phrase_complete_a_une_reference_finissant_sur_un_article() {
+        let mut words = phrase(0.0, 13, 0);
+        words[6].text = " quarter.".into(); // 4,1 s
+        words[7].text = " Tatum".into();
+        words[11].text = " the".into(); // 7,1 s
+        words[12].text = " floor.".into();
+        words.push(w("Boston", 7.8, 8.3, Some(1)));
+        let reference = pick_reference(&words, 0, &[]).unwrap();
+        assert_eq!(reference.end, words[6].end);
+        assert!(reference.text.ends_with("quarter."));
+        // Pas de ponctuation exploitable. Éviter au moins l'article final.
+        words[6].text = " quarter".into();
+        let other = pick_reference(&words, 0, &[]).unwrap();
+        assert_eq!(other.end, words[10].end);
+    }
+
+    #[test]
+    fn ne_pas_cloner_la_moitie_d_un_groupe_de_mots() {
+        // Il n'y a pas de fenêtre complète de trois secondes pour la
+        // première voix. Ne pas garder « in » faute de mieux.
+        let mut words = phrase(0.0, 6, 0);
+        words[5].text = " in".into();
+        words.push(w("the", 3.6, 3.8, Some(0)));
+        words.push(w("last", 3.9, 4.2, None));
+        assert!(pick_reference(&words, 0, &[]).is_none());
+        words[5].text = " in!".into();
+        assert!(pick_reference(&words, 0, &[])
+            .unwrap()
+            .text
+            .ends_with("in!"));
     }
 
     #[test]

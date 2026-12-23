@@ -24,6 +24,8 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
+pub mod review;
+
 /// Exécute `f` sur les services médias hors du runtime (lectures synchrones de la base).
 async fn blocking<T: Send + 'static>(
     st: &AppState,

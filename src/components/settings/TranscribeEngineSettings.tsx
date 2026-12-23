@@ -10,17 +10,17 @@ const OPTIONS: { value: TranscribeEngine; title: string; text: string }[] = [
   {
     value: 'parakeet',
     title: 'Parakeet v3',
-    text: 'NVIDIA Parakeet TDT 0.6B v3 : plusieurs fois plus rapide que Whisper, aussi précis sur l’anglais. Ne reçoit pas la liste des joueurs (les noms sont corrigés ensuite). Whisper turbo prend le relais s’il ne se charge pas.',
+    text: 'Le plus rapide sur un son clair. BasketLand corrige les noms après l’écoute. Si Parakeet ne se charge pas, Whisper turbo prend le relais.',
   },
   {
     value: 'whisper',
     title: 'Whisper turbo',
-    text: 'OpenAI Whisper large-v3-turbo, plus lent. Reçoit la liste des joueurs du match : les noms propres sont bien reconnus.',
+    text: 'À essayer si la salle est bruyante ou si des noms sont mal reconnus. Whisper reçoit l’effectif du match pendant l’écoute. Il demande plus de temps que Parakeet.',
   },
   {
     value: 'whisper-large',
     title: 'Whisper large-v3',
-    text: 'Le modèle Whisper complet : transcription plus précise quand le public ou la musique couvrent les commentateurs, et meilleurs noms. Environ 2 à 3 fois plus lent que turbo.',
+    text: 'Une autre écoute si turbo se trompe encore. Ce modèle utilise aussi l’effectif et demande environ deux à trois fois plus de temps que turbo.',
   },
 ];
 
@@ -64,8 +64,8 @@ export default function TranscribeEngineSettings({
         r.data.transcribeEngine === 'whisper-large'
           ? 'Whisper large-v3 choisi pour les prochaines traductions. Le modèle (~3 Go) est téléchargé au début de la première transcription.'
           : r.data.transcribeEngine === 'parakeet'
-            ? 'Parakeet choisi pour les prochaines traductions. Le modèle (~2,5 Go) est téléchargé au début de la première transcription.'
-            : 'Whisper turbo choisi pour les prochaines traductions.',
+            ? 'Parakeet choisi pour les prochaines traductions. Au premier usage, le téléchargement peut atteindre 2,5 Go selon le matériel.'
+            : 'Whisper turbo choisi pour les prochaines traductions. Le modèle pèse environ 1,6 Go.',
     });
   }
 
@@ -101,7 +101,7 @@ export default function TranscribeEngineSettings({
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-2">
                       <span className={`font-semibold ${checked ? 'text-flame-hot' : 'text-paper'}`}>{o.title}</span>
-                      {o.value === 'parakeet' && <span className="text-xs text-paper-faint">(par défaut)</span>}
+                      {o.value === 'parakeet' && <span className="text-xs text-paper-mute">(par défaut)</span>}
                     </span>
                     <span className="mt-1 block text-sm leading-relaxed text-paper-dim">{o.text}</span>
                   </span>
@@ -123,9 +123,9 @@ export default function TranscribeEngineSettings({
           </p>
         )}
 
-        <p className="border-t border-ink-700/60 pt-4 text-xs leading-relaxed text-paper-faint">
-          Vaut pour les prochaines traductions : une piste déjà traduite garde son moteur (« Relancer la traduction » sur la fiche
-          d’un match la refait). Sans effet quand la transcription passe par un serveur externe (TRANSCRIBE_URL).
+        <p className="border-t border-ink-700/60 pt-4 text-xs leading-relaxed text-paper-mute">
+          Pour appliquer ce choix à un match déjà traduit, choisissez « Relancer la traduction » sur sa fiche.
+          Ce réglage concerne la transcription locale. Un serveur externe (TRANSCRIBE_URL) utilise son propre moteur.
         </p>
 
         {msg && (

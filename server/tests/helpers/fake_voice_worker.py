@@ -76,6 +76,8 @@ for line in sys.stdin:
             voices[key] = {"hz": 180 + 40 * len(voices)}
             send({"ok": True, "duration": req["end"] - req["start"]})
         elif op == "preset":
+            if key == "SANS_REPONSE":
+                continue
             voices[key] = {"hz": 120 if req.get("gender") == "male" else 240}
             send({"ok": True, "name": req.get("gender", "male") + "-1"})
         elif op == "synth":

@@ -22,9 +22,11 @@ pub struct DubStats {
     pub mix_sec: f64,
     pub batches: u64,
     pub batch_fallbacks: u64,
+    /// Répliques pour lesquelles la seconde prise a été conservée.
+    pub retakes: u64,
     /// Répliques accélérées (`atempo` > 1).
     pub accelerated: u64,
-    /// Répliques encore trop longues après accélération : décalées.
+    /// Répliques démarrées en retard pour ne pas recouvrir la précédente.
     pub shifted: u64,
     /// Répliques en échec (ignorées).
     pub failed: u64,
@@ -48,6 +50,7 @@ impl DubStats {
         self.mix_sec += o.mix_sec;
         self.batches += o.batches;
         self.batch_fallbacks += o.batch_fallbacks;
+        self.retakes += o.retakes;
         self.accelerated += o.accelerated;
         self.shifted += o.shifted;
         self.failed += o.failed;
@@ -66,6 +69,7 @@ impl DubStats {
             mix_sec: n("mixSeconds"),
             batches: n("batches") as u64,
             batch_fallbacks: n("batchFallbacks") as u64,
+            retakes: n("retakes") as u64,
             accelerated: n("accelerated") as u64,
             shifted: n("shifted") as u64,
             failed: n("failed") as u64,
@@ -86,6 +90,7 @@ impl DubStats {
             "mixSeconds": r1(self.mix_sec),
             "batches": self.batches,
             "batchFallbacks": self.batch_fallbacks,
+            "retakes": self.retakes,
             // Secondes de voix par seconde de calcul : 2 = deux fois plus vite que le temps réel.
             "speed": self.speed().map(r1),
             "accelerated": self.accelerated,
@@ -141,6 +146,7 @@ mod tests {
             voice_sec: 60.0,
             compute_sec: 30.0,
             accelerated: 3,
+            retakes: 2,
             shifted: 1,
             ..Default::default()
         };
@@ -149,12 +155,15 @@ mod tests {
             voice_sec: 30.0,
             compute_sec: 30.0,
             voices_cloned: 2,
+            retakes: 1,
             ..Default::default()
         });
         assert_eq!(a.lines, 15);
         assert_eq!(a.speed(), Some(1.5));
         let v = a.to_json("A @ B", 10.0, false, "cuda");
         assert_eq!(DubStats::from_json(&v).lines, 15);
+        assert_eq!(DubStats::from_json(&v).retakes, 3);
+        assert_eq!(DubStats::from_json(&json!({"lines": 2})).retakes, 0);
         assert_eq!(v["voicesCloned"], 2);
         assert_eq!(DubStats::default().speed(), None);
     }

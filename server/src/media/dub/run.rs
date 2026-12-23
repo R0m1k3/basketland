@@ -7,7 +7,7 @@
 use super::refs::{estimate_f0, gender_from_f0, pick_reference, RefWord};
 use super::stats::{dub_stats_key, DubStats};
 use super::text::{
-    cues_signature, fit_cue, group_cues, next_dub_chunk, place_clips, speech_ranges, SLOT_TAIL_SEC,
+    cues_signature, fit_at, group_cues, next_dub_chunk, speech_ranges, CLIP_GAP_SEC, SLOT_TAIL_SEC,
 };
 use super::{
     clock, dub_dir, erase_files, short, AssembleClip, Dub, DubControl, DubDeps, DubFailureKind,
@@ -64,9 +64,39 @@ pub struct DubSpeakers {
     pub map: BTreeMap<u32, u32>,
     #[serde(default)]
     pub voices: BTreeMap<u32, VoiceDef>,
+    /// Conserver le mode au fil des reprises, y compris pour un commentateur
+    /// identifié plus tard. Les pistes antérieures utilisent le mode original.
+    #[serde(default)]
+    pub duo: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pronunciations: String,
 }
 
 impl DubSpeakers {
+    /// Si le dossier de transcription a été élagué, les numéros de locuteurs
+    /// restent dans les sous-titres. Réserver les voix libres aux personnes
+    /// qui parlent le plus, sur tout le match, en gardant la carte déjà publiée.
+    fn use_cue_labels(&mut self, cues: &[CommentaryCueRow]) {
+        let mut seconds = BTreeMap::<u32, f64>::new();
+        for cue in cues.iter().filter(|c| c.untranslated == 0) {
+            let Some(label) = cue.speaker.and_then(|s| u32::try_from(s).ok()) else {
+                continue;
+            };
+            if !self.map.contains_key(&label) {
+                let end = cue.speech_end_ts.unwrap_or(cue.end_ts);
+                *seconds.entry(label).or_default() += (end - cue.start_ts).max(0.0);
+            }
+        }
+        let mut order: Vec<_> = seconds.into_iter().collect();
+        order.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(a.cmp(b)));
+        let free: Vec<_> = (0..DUB_MAX_VOICES as u32)
+            .filter(|slot| !self.map.values().any(|sp| sp == slot))
+            .collect();
+        for ((label, _), slot) in order.into_iter().zip(free) {
+            self.map.insert(label, slot);
+        }
+    }
+
     /// Lecture tolérante : un état illisible repart de zéro.
     pub fn parse(raw: &str) -> DubSpeakers {
         serde_json::from_str(raw).unwrap_or_default()
@@ -115,6 +145,8 @@ struct PlannedChunk {
     keep_from: f64,
     /// Fin de la zone du tronçon ; +∞ pour le dernier.
     keep_to: f64,
+    /// Derniers mots du tronçon précédent, sans le silence en fin de fichier.
+    previous_speech_end: Option<f64>,
     cues: Vec<CommentaryCueRow>,
     sig: String,
     done: bool,
@@ -123,6 +155,7 @@ struct PlannedChunk {
 /// Fin anormale d'un travail.
 enum Stop {
     Yield(DubYield),
+    NoFrench,
     Stream(String),
     Voice(String),
     Other(String),
@@ -169,6 +202,7 @@ struct Work<'a> {
     dir: PathBuf,
     tmp: PathBuf,
     state: DubSpeakers,
+    pronunciations: super::Pronunciations,
     session: Option<VoiceSession>,
     /// Commentateurs dont la voix est chargée dans le moteur de cette session.
     ready: HashSet<u32>,
@@ -342,16 +376,31 @@ impl Work<'_> {
                 }
             }
         }
-        // Nouvelle voix : référence propre ou voix standard.
-        let clip = {
-            let (words, turns) = self.load_words().clone();
-            pick_reference(&words, sp, &turns).map(|mut c| {
-                c.end = super::refs::reference_end(&c, &words, sp, &turns);
-                (c, words)
-            })
+        // Deux timbres français distincts, même si les deux références
+        // manquent. L'affectation ne dépend pas de l'ordre des tronçons.
+        let mut gender = if sp.is_multiple_of(2) {
+            "male"
+        } else {
+            "female"
         };
-        let mut gender = "male";
-        if let Some((clip, words)) = clip {
+        // Si un extrait est refusé (bruit, saturation…), essayer une autre
+        // plage de parole de la même personne. Aucun prélèvement en mode duo.
+        let mut rejected = None;
+        let attempts = if self.state.duo { 0 } else { 2 };
+        for _ in 0..attempts {
+            let (words, turns) = self.load_words();
+            let mut excluded;
+            let candidates = if let Some((a, b)) = rejected {
+                excluded = turns.clone();
+                excluded.push((a, b, None));
+                &excluded
+            } else {
+                turns
+            };
+            let Some(mut clip) = pick_reference(words, sp, candidates) else {
+                break;
+            };
+            clip.end = super::refs::reference_end(&clip, words, sp, candidates);
             let file = format!("refs/s{sp}.ogg");
             let path = self.dir.join(&file);
             let made = self.make_reference(&clip.start, &clip.end, &path).await;
@@ -391,11 +440,25 @@ impl Work<'_> {
                                 return Err(Stop::Voice(short(&e.message())));
                             }
                             self.dub.log_error(&format!(
-                                "[doublage] match {} : commentateur {} : clonage impossible ({}), voix standard",
+                                "[doublage] match {} : commentateur {} : extrait refusé à {} ({})",
                                 self.job.match_id,
                                 sp + 1,
+                                clock(clip.start),
                                 short(&e.message())
                             ));
+                            rejected = Some((clip.start, clip.end));
+                            // Exploiter le son déjà extrait pour le choix de
+                            // secours, sans redemander la vidéo une troisième fois.
+                            if let Ok(pcm) = decode_f32(&path).await {
+                                let start = (a * 16_000.0).round() as usize;
+                                let end = ((b * 16_000.0).round() as usize).min(pcm.len());
+                                if let Some(f0) =
+                                    pcm.get(start..end).and_then(|x| estimate_f0(x, 16_000))
+                                {
+                                    gender = gender_from_f0(Some(f0));
+                                }
+                            }
+                            let _ = std::fs::remove_file(&path);
                         }
                     }
                 }
@@ -405,11 +468,10 @@ impl Work<'_> {
                         self.job.match_id,
                         sp + 1
                     ));
+                    break;
                 }
                 Err(other) => return Err(other),
             }
-            // Genre d'après la hauteur de la voix, sur sa plus longue parole continue.
-            gender = self.estimate_gender(sp, &words).await;
         }
         let name = session
             .preset(&key, gender, Some(&self.signal))
@@ -425,9 +487,14 @@ impl Work<'_> {
                 }
             })?;
         self.dub.log(&format!(
-            "[doublage] match {} : commentateur {} : voix standard {name} ({gender}, pas d'extrait propre)",
+            "[doublage] match {} : commentateur {} : voix standard {name} ({})",
             self.job.match_id,
-            sp + 1
+            sp + 1,
+            if self.state.duo {
+                "duo français"
+            } else {
+                "pas d'extrait propre"
+            }
         ));
         self.state.voices.insert(
             sp,
@@ -492,42 +559,6 @@ impl Work<'_> {
         Ok((a - from, b - from))
     }
 
-    /// `male` ou `female` d'après la f0 médiane de la plus longue parole continue du commentateur.
-    async fn estimate_gender(&mut self, sp: u32, words: &[RefWord]) -> &'static str {
-        // Plus longue suite de mots du commentateur (écarts ≤ 0,5 s), 10 s au plus.
-        let mut best: Option<(f64, f64)> = None;
-        let mut run: Option<(f64, f64)> = None;
-        for w in words.iter().filter(|w| w.speaker == Some(sp)) {
-            run = match run {
-                Some((a, b)) if w.start - b <= 0.5 && w.end - a <= 10.0 => Some((a, w.end)),
-                _ => Some((w.start, w.end)),
-            };
-            if let Some(r) = run {
-                if best.is_none_or(|b| r.1 - r.0 > b.1 - b.0) {
-                    best = Some(r);
-                }
-            }
-        }
-        let Some((a, b)) = best.filter(|(a, b)| b - a >= 1.0) else {
-            return "male";
-        };
-        let path = self.tmp.join(format!("f0-{sp}.ogg"));
-        let from = (a - 0.3).max(0.0);
-        if self
-            .extract(from, ((b + 0.3 - from) * 10.0).ceil() / 10.0, &s(&path))
-            .await
-            .is_err()
-        {
-            return "male";
-        }
-        let f0 = match decode_f32(&path).await {
-            Ok(pcm) => estimate_f0(&pcm, 16_000),
-            Err(_) => None,
-        };
-        let _ = std::fs::remove_file(&path);
-        gender_from_f0(f0)
-    }
-
     // ------------------------------------------------------------ tronçons
 
     /// Double un tronçon et le publie (fichiers temporaires toujours effacés).
@@ -576,13 +607,13 @@ impl Work<'_> {
         let cues = &ch.cues;
         struct Clip {
             file: String,
-            start: f64,
-            slot_end: f64,
+            at: f64,
             fitted: f64,
             tempo: f64,
             overrun: bool,
         }
         let mut clips: Vec<Clip> = Vec::new();
+        let mut prev_end = ch.previous_speech_end.unwrap_or(f64::NEG_INFINITY);
         let mut failed = 0usize;
         let mut last_err = String::new();
         let mut used: Vec<u32> = Vec::new();
@@ -590,7 +621,11 @@ impl Work<'_> {
         if !cues.is_empty() {
             // Commentateurs du match (registre des voix de la traduction).
             let reg = load_registry(&self.ok_id);
-            self.state.map = reg.dub_speakers(&self.state.map, DUB_MAX_VOICES);
+            if reg.is_empty() {
+                self.state.use_cue_labels(all_cues);
+            } else {
+                self.state.map = reg.dub_speakers(&self.state.map, DUB_MAX_VOICES);
+            }
             let speakers = self.cue_speakers(ch, &reg);
             let groups = group_cues(cues, &speakers);
             to_say = groups.len();
@@ -625,18 +660,19 @@ impl Work<'_> {
                         let seq = cues[part.idx[0]].seq;
                         let last = &cues[part.idx[part.idx.len() - 1]];
                         let next = following.get(&last.seq).copied();
-                        let room = fit_cue(0.0, part.start, part.end, next).slot;
+                        let room = fit_at(0.0, part.start, part.end, next, prev_end).1.slot;
                         let path = self.tmp.join(format!("cue-{seq}.wav"));
                         lines.push(json!({
                             "key": voice_key(id, who), "out": s(&path),
-                            "text": super::text::spoken(part, room), "slot": room,
+                            "text": self.pronunciations.apply(super::text::spoken(part, room)), "slot": room,
                             "emphasis": part.emphasis,
                         }));
                         files.push(path);
                     }
                     match session.synth_batch(&lines, Some(&self.signal)).await {
-                        Ok(durations) => {
+                        Ok((durations, retakes)) => {
                             self.stats.batches += 1;
+                            self.stats.retakes += retakes;
                             pending.extend(durations);
                         }
                         Err(e) => {
@@ -651,10 +687,10 @@ impl Work<'_> {
                     }
                 }
                 let r = if let Some(duration) = pending.pop_front() {
-                    Ok((duration, session.sample_rate))
+                    Ok((duration, false)) // Les nouvelles prises du lot sont déjà comptées.
                 } else {
-                    let slot = fit_cue(0.0, g.start, g.end, next_start).slot;
-                    let text = super::text::spoken(g, slot);
+                    let slot = fit_at(0.0, g.start, g.end, next_start, prev_end).1.slot;
+                    let text = self.pronunciations.apply(super::text::spoken(g, slot));
                     let key = voice_key(id, sp);
                     files.push(out.clone());
                     let result = session
@@ -673,11 +709,9 @@ impl Work<'_> {
                 };
                 self.stats.compute_sec += t0.elapsed().as_secs_f64();
                 let duration = match r {
-                    Ok((d, _)) if d > 0.0 => d,
-                    Ok(_) => {
-                        failed += g.idx.len();
-                        last_err = "synthèse vide".into();
-                        continue;
+                    Ok((d, retaken)) => {
+                        self.stats.retakes += u64::from(retaken);
+                        d
                     }
                     Err(e) => {
                         check_aborted(&self.signal)?;
@@ -696,18 +730,18 @@ impl Work<'_> {
                     }
                 };
                 self.stats.voice_sec += duration;
-                let fit = fit_cue(duration, g.start, g.end, next_start);
+                let (at, fit) = fit_at(duration, g.start, g.end, next_start, prev_end);
+                prev_end = at + fit.fitted;
                 if fit.tempo > 1.0 {
                     self.stats.accelerated += 1;
                 }
-                if fit.overrun {
+                if at > g.start + 0.01 {
                     self.stats.shifted += 1;
                 }
                 self.stats.lines += 1;
                 clips.push(Clip {
                     file: s(&out),
-                    start: g.start,
-                    slot_end: g.start + fit.slot,
+                    at,
                     fitted: fit.fitted,
                     tempo: fit.tempo,
                     overrun: fit.overrun,
@@ -723,24 +757,17 @@ impl Work<'_> {
         // Montage : silence + répliques à leur place, sur toute la zone du
         // tronçon (un peu plus si la première réplique commence juste avant, ou
         // si la dernière déborde).
-        let at = place_clips(
-            &clips
-                .iter()
-                .map(|c| (c.start, c.fitted))
-                .collect::<Vec<_>>(),
-        );
         let start = if clips.is_empty() {
             ch.keep_from
         } else {
-            (ch.keep_from.min(at[0]) * 1000.0).floor() / 1000.0
+            (ch.keep_from.min(clips[0].at) * 1000.0).floor() / 1000.0
         };
         let last_cue_end = cues
             .last()
             .map_or(ch.keep_from + 1.0, |c| c.end_ts + SLOT_TAIL_SEC);
         let last_clip_end = clips
             .iter()
-            .enumerate()
-            .map(|(i, c)| at[i] + c.fitted)
+            .map(|c| c.at + c.fitted)
             .fold(0.0_f64, f64::max);
         let end = ((if ch.keep_to.is_finite() {
             ch.keep_to
@@ -761,10 +788,9 @@ impl Work<'_> {
         (self.deps.assemble)(
             clips
                 .iter()
-                .enumerate()
-                .map(|(i, c)| AssembleClip {
+                .map(|c| AssembleClip {
                     file: c.file.clone(),
-                    at: at[i] - start,
+                    at: c.at - start,
                     tempo: c.tempo,
                 })
                 .collect(),
@@ -779,11 +805,7 @@ impl Work<'_> {
         }
         std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
         // Publication.
-        let n = clips
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| c.overrun || at[*i] + c.fitted > c.slot_end + 0.01)
-            .count();
+        let n = clips.iter().filter(|c| c.overrun).count();
         self.overruns += n;
         self.failed_cues += failed;
         self.stats.failed += failed as u64;
@@ -791,8 +813,7 @@ impl Work<'_> {
         let speech = speech_ranges(
             &clips
                 .iter()
-                .enumerate()
-                .map(|(i, c)| [at[i], at[i] + c.fitted])
+                .map(|c| [c.at, c.at + c.fitted])
                 .collect::<Vec<_>>(),
         );
         let voices: Vec<String> = self
@@ -847,6 +868,18 @@ impl Work<'_> {
             let id = self.job.match_id;
             let translating = self.dub.commentary().running_match_id() == Some(id);
             let (chunks, cues) = self.dub.plan(id);
+            // Un tronçon sans voix est normal. Une piste terminée sans
+            // aucune traduction ne doit pas être proposée comme VF prête.
+            if !translating
+                && cues.iter().all(|c| c.untranslated != 0)
+                && self
+                    .dub
+                    .current_track(id)
+                    .as_ref()
+                    .is_some_and(super::entirely_untranslated)
+            {
+                return Err(Stop::NoFrench);
+            }
             let todo: Vec<&PlannedChunk> = chunks.iter().filter(|c| !c.done).collect();
             self.total = track_total.max(chunks.len() as f64);
             if todo.is_empty() {
@@ -1127,23 +1160,39 @@ impl Dub {
             let idx = (c.seq as f64 / 100_000.0).floor() as i64 - 1;
             by_chunk.entry(idx).or_default().push(c.clone());
         }
-        let dubbed: HashMap<i64, String> =
-            voices.into_iter().map(|d| (d.idx, d.cues_sig)).collect();
+        let dubbed: HashMap<_, _> = voices.into_iter().map(|d| (d.idx, d)).collect();
+        let mut previous: Option<(i64, f64)> = None;
         let chunks = published
             .into_iter()
             .map(|r| {
                 let mut list = by_chunk.remove(&r.idx).unwrap_or_default();
                 list.sort_by(|a, b| a.start_ts.total_cmp(&b.start_ts).then(a.seq.cmp(&b.seq)));
                 let sig = cues_signature(&list);
+                // L'ordre de fabrication dépend des sauts du lecteur. Si le son
+                // précédent arrive après le suivant et le recouvre, recaler
+                // uniquement le tronçon concerné. Les plages sont au centième.
+                let previous_speech_end = previous
+                    .filter(|(idx, _)| idx.checked_add(1) == Some(r.idx))
+                    .map(|(_, end)| end);
+                let current = dubbed.get(&r.idx).filter(|d| d.cues_sig == sig);
+                let speech = current
+                    .and_then(|d| serde_json::from_str::<Vec<[f64; 2]>>(&d.speech).ok())
+                    .unwrap_or_default();
+                let overlaps = previous_speech_end
+                    .zip(speech.first())
+                    .is_some_and(|(end, first)| first[0] < end + CLIP_GAP_SEC - 0.005);
+                let done = current.is_some() && !overlaps;
+                previous = speech.last().filter(|_| done).map(|last| (r.idx, last[1]));
                 PlannedChunk {
                     idx: r.idx,
+                    previous_speech_end,
                     keep_from: r.keep_from,
                     keep_to: if r.keep_to >= 1e8 {
                         f64::INFINITY
                     } else {
                         r.keep_to
                     },
-                    done: dubbed.get(&r.idx) == Some(&sig),
+                    done,
                     cues: list,
                     sig,
                 }
@@ -1194,7 +1243,15 @@ impl Dub {
         }
         let tmp = dir.join("tmp");
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        let state = DubSpeakers::parse(&opened.speakers);
+        let mut state = DubSpeakers::parse(&opened.speakers);
+        if state.voices.is_empty() {
+            let settings = self.db().with(crate::settings::Settings::load)?;
+            state.duo = crate::settings::dub_voice_mode(&settings) == "duo";
+            state.pronunciations = settings
+                .get(crate::settings::keys::DUB_PRONUNCIATIONS)
+                .unwrap_or_default()
+                .to_owned();
+        }
         let mut w = Work {
             dub: self,
             job,
@@ -1205,6 +1262,7 @@ impl Dub {
             ok_id: ok_id.clone(),
             dir,
             tmp: tmp.clone(),
+            pronunciations: super::Pronunciations::parse(&state.pronunciations).unwrap_or_default(),
             state,
             session: None,
             ready: HashSet::new(),
@@ -1245,6 +1303,9 @@ impl Dub {
         );
         match r {
             Ok(()) => {}
+            Err(Stop::NoFrench) => {
+                return Ok(DubOutcome::failed(DubFailureKind::Erreur, super::NO_FRENCH))
+            }
             Err(Stop::Yield(why)) => {
                 return Ok(DubOutcome::yielded(
                     why,
@@ -1333,6 +1394,47 @@ impl Dub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn les_numeros_de_locuteurs_survivent_a_la_perte_du_registre() {
+        let cue = |speaker, end_ts| CommentaryCueRow {
+            match_id: 1,
+            seq: 1,
+            start_ts: 0.0,
+            end_ts,
+            speech_end_ts: None,
+            text_en: "Murray.".into(),
+            text_fr: "Murray.".into(),
+            untranslated: 0,
+            emphasis: 0,
+            speaker,
+        };
+        let mut state = DubSpeakers::default();
+        let mut inaudible = cue(Some(8), 60.0);
+        inaudible.untranslated = 1;
+        state.use_cue_labels(&[
+            cue(None, 60.0),
+            cue(Some(-1), 40.0),
+            inaudible,
+            cue(Some(5), 3.0),
+            cue(Some(9), 4.0),
+            cue(Some(5), 2.0),
+        ]);
+        assert_eq!(state.map, BTreeMap::from([(5, 0), (9, 1)]));
+        // Même si la voix 9 prend ensuite plus de place, garder ses répliques
+        // raccord avec les tronçons déjà diffusés.
+        let mut resumed = DubSpeakers::parse(&state.to_json());
+        resumed.use_cue_labels(&[
+            cue(Some(9), 100.0),
+            cue(Some(12), 1.0),
+            cue(Some(3), 9.0),
+            cue(Some(7), 9.0),
+        ]);
+        assert_eq!(
+            resumed.map,
+            BTreeMap::from([(5, 0), (9, 1), (3, 2), (7, 3)])
+        );
+    }
 
     #[test]
     fn etat_des_voix_relu_a_l_identique_et_tolerant() {

@@ -3,7 +3,7 @@
  * - statistiques (`GET /api/matches/<id>/stats`) demandées dès l'ouverture
  *   de la fiche, en même temps que ses données, et reprises par l'onglet ;
  * - actions de jeu (`GET /api/pages/matchs/<id>/actions`), lues seulement à
- *   l'ouverture de l'onglet « Actions ».
+ *   l'ouverture de l'onglet « Actions » ou du fil du match dans la relecture.
  */
 import { apiFetch } from '@/lib/apiFetch';
 
@@ -36,7 +36,7 @@ export function loadStats<T>(matchId: number, fresh = false): Promise<T> {
 }
 
 /** Actions de jeu traduites du match (onglet « Actions »). */
-export async function loadActions<T>(matchId: number): Promise<T[]> {
-  const d = await apiFetch<{ plays?: T[] }>(`/api/pages/matchs/${matchId}/actions`);
+export async function loadActions<T>(matchId: number, signal?: AbortSignal): Promise<T[]> {
+  const d = await apiFetch<{ plays?: T[] }>(`/api/pages/matchs/${matchId}/actions`, { signal });
   return Array.isArray(d.plays) ? d.plays : [];
 }

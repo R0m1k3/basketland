@@ -615,7 +615,7 @@ function SpoilerGate({ onReveal }: { onReveal: () => void }) {
 function Empty({ text, onRetry }: { text: string; onRetry?: () => void }) {
   return (
     <div className="panel-soft flex flex-col items-center gap-3 px-6 py-10 text-center text-sm text-paper-mute">
-      <p>{text}</p>
+      <p className="max-w-full [overflow-wrap:anywhere]">{text}</p>
       {onRetry && (
         <button type="button" onClick={onRetry} className="btn !py-1.5 !text-xs">
           Réessayer

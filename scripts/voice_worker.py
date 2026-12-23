@@ -25,7 +25,10 @@ par ligne, une réponse par ligne (même famille que scripts/whisper_worker.py) 
   aux deux bords et 120 ms de silence final isolent la voix de référence. La foule et la musique sont retirées avant le
   clonage (DeepFilterNet, binaire `deep-filter`, processeur, ≈ 1 s) : sinon le
   clone reproduit le bruit de fond dans chaque réplique. Sans le binaire,
-  l'extrait brut sert (signalé dans le journal). La voix (codes du codec + transcription) reste
+  l'extrait brut sert (signalé dans le journal). Avant toute mise en cache,
+  Whisper Tiny sur CPU vérifie le texte sur l’extrait nettoyé. Si la fin
+  diverge ou si cette vérification est impossible, le serveur essaie
+  un autre extrait ou une voix française. La voix (codes du codec + transcription) reste
   en mémoire et, avec `--cache-dir`, dans `<cache-dir>/<key>.pt` avec une
   empreinte (fichier : chemin, taille, date ; start, end, texte) : un `voice`
   identique après redémarrage recharge le fichier sans recalcul.
@@ -33,23 +36,26 @@ par ligne, une réponse par ligne (même famille que scripts/whisper_worker.py) 
   fr_female_standard), pour les voix qu'on ne peut pas cloner.
 - `synth` : clé inconnue → ok:false, error "unknown voice" (le serveur renvoie
   alors `voice` ou `preset`). Le wav (mono, 16 bits) est écrit en `<out>.part`
-  puis renommé. La cible RMS varie de −20 à −18 dBFS selon l’emphase de la VO
-  (0, 1 ou 2), avec une crête maximale de −1 dBFS. Le paramètre « slot » donne
+  puis renommé. Toutes les voix visent −19,5 LUFS en mono, avec une
+  marge de 4 dB sur les crêtes avant montage. L’emphase de la VO ne
+  modifie pas le volume. Le paramètre « slot » donne
   le temps disponible en secondes pour la réplique.
-  Garde-fous : texte vide → erreur ; sortie plafonnée à 4 × (caractères / 15) s
-  (coupée avec un fondu de sortie, signalé par `"truncated": true`).
+  Une prise muette, trop courte ou anormalement longue est refaite une fois.
+  Si la seconde prise est également inutilisable, le worker signale l'échec.
 - `drop` : oublie la voix (mémoire ET fichier du cache disque).
 - `--download-only` : télécharge les modèles (Reverb-TTS, codec, voix
-  prédéfinies) puis {"event": "downloaded"} et quitte ; progression
+  prédéfinies, contrôle des voix) puis {"event": "downloaded"} et quitte ; progression
   {"event": "progress", "done": octets, "total": octets} toutes les 5 s.
   Sans lui, le modèle est téléchargé au premier usage (jamais au build).
 
 stdout ne porte QUE le protocole ; les journaux vont sur stderr.
 Variables : VOICE_VARIANT (fp32|fp16|int8|int4, défaut int8 : poids téléchargés
-dans cette précision, convertis au chargement).
+dans cette précision, convertis au chargement), WHISPER_PYTHON (environnement
+faster-whisper, par défaut /opt/whisper/bin/python, pour la référence seulement).
 """
 import argparse
 import fnmatch
+from functools import lru_cache
 import json
 import os
 import re
@@ -67,15 +73,17 @@ sys.stdout = sys.stderr
 
 TAG = "[voix]"
 MODEL = "software-mansion/Reverb-TTS"
+CHECK_MODEL = "Systran/faster-whisper-tiny"
+CHECK_REVISION = "d90ca5fe260221311c53c58e660288d3deb8d356"
+CHECK_FILES = ["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"]
 LOCK = threading.Lock()
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 FADE_SEC = 0.02
 REF_TAIL_MS = 120
 OUTPUT_FADE_SEC = 0.006
-TARGET_RMS = 10 ** (-20 / 20)
-PEAK_MAX = 10 ** (-1 / 20)
+VOICE_LUFS = -19.5  # cible par réplique mono à 24 kHz
+PEAK_MAX = 10 ** (-4 / 20)  # marge pour l’encodage AAC et l’ambiance
 REF_MIN, REF_WARN, REF_MAX = 1.0, 12.0, 20.0
-MIN_TEXT_SEC = 1.0  # plancher du plafond de durée, pour les très courts textes
 
 
 def log(msg: str) -> None:
@@ -119,7 +127,7 @@ def dir_size(path: str) -> int:
     return total
 
 
-def fetch(on_progress=None) -> str:
+def fetch(on_progress=None, *, include_check=False) -> str:
     """
     Télécharge (si besoin) les fichiers du modèle et du codec dans le cache
     (`--download-root`, via HF_HUB_CACHE) et rend le dossier local du modèle.
@@ -129,7 +137,10 @@ def fetch(on_progress=None) -> str:
     from huggingface_hub import HfApi, constants, snapshot_download
 
     paths, todo = [], []
-    for repo, rev, patterns in sources():
+    downloads = sources()
+    if include_check:
+        downloads.append((CHECK_MODEL, CHECK_REVISION, CHECK_FILES))
+    for repo, rev, patterns in downloads:
         try:
             p = snapshot_download(repo, revision=rev, allow_patterns=patterns, local_files_only=True)
             if os.path.exists(os.path.join(p, ".basketland-complet-" + variant())):
@@ -180,6 +191,90 @@ def fetch(on_progress=None) -> str:
     return paths[0] or out[0]
 
 
+# ------------------------------------------------------------------ contrôle du transfert
+
+
+def check_codes(codes) -> None:
+    """Un extrait audible peut tout de même donner une empreinte nulle.
+    Reverb récite alors la référence anglaise en tête de chaque réplique."""
+    import numpy as np
+
+    # Codec Higgs Audio V2 de cette révision de Reverb : 8 niveaux,
+    # 1 024 valeurs possibles, 25 trames par seconde. La plus courte
+    # référence admise dure une seconde, hors silence ajouté à la fin.
+    codes = np.asarray(codes)
+    if (codes.ndim != 2 or codes.shape[0] != 8 or not 20 <= codes.shape[1] <= 510
+            or not np.issubdtype(codes.dtype, np.integer)
+            or codes.min() < 0 or codes.max() >= 1024
+            or np.any(np.all(codes == codes[:, :1], axis=1))):
+        raise ValueError("codes de voix absents, invalides ou constants")
+
+
+def reference_matches(reference: str, heard: str) -> bool:
+    """Comparer aussi la fin de l’extrait. Quelques mots manquants peuvent
+    passer inaperçus au milieu de plusieurs secondes de parole correcte."""
+    import unicodedata
+
+    def letters(s):
+        return "".join(c for c in unicodedata.normalize("NFD", s.casefold()) if c.isalnum())
+
+    if not reference or not heard or len(heard) > 2048 or len(reference) > 2048:
+        return False
+    target, actual = letters(reference), letters(heard)
+    if not target or not actual or abs(len(actual) - len(target)) > len(target) * 0.3:
+        return False
+
+    def distance(a, b):
+        row = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            prev, row = row, [i]
+            for j, cb in enumerate(b, 1):
+                row.append(min(row[-1] + 1, prev[j] + 1, prev[j - 1] + (ca != cb)))
+        return row[-1]
+    return (distance(target[-10:], actual[-10:]) <= 4
+            and distance(target, actual) <= len(target) * 0.3)
+
+
+def hear_reference(language: str) -> None:
+    """Isoler Whisper dans l’environnement de transcription. L’extrait circule
+    uniquement dans le tube local, jamais dans les arguments ou un journal."""
+    import io
+    from faster_whisper import WhisperModel
+    from huggingface_hub import snapshot_download
+
+    try:
+        folder = snapshot_download(CHECK_MODEL, revision=CHECK_REVISION, local_files_only=True)
+    except OSError:
+        folder = ""
+    if not folder or not all(os.path.isfile(os.path.join(folder, f)) for f in CHECK_FILES):
+        folder = snapshot_download(CHECK_MODEL, revision=CHECK_REVISION, allow_patterns=CHECK_FILES)
+    model = WhisperModel(folder, device="cpu", compute_type="int8", cpu_threads=1, local_files_only=True)
+    segments, _ = model.transcribe(io.BytesIO(sys.stdin.buffer.read()), language=language, beam_size=3,
+                                   temperature=0, condition_on_previous_text=False, without_timestamps=True)
+    send({"heard": " ".join(s.text.strip() for s in segments)})
+
+
+def verify_reference(wave, sr: int, prepared: str, language: str) -> None:
+    """Une seule vérification par nouvel extrait, avant sa mise en cache.
+    Le texte de la voix vient de Reverb, avec les nombres déjà développés."""
+    import io
+    import soundfile as sf
+    from reverb_tts.text import prepare_text
+
+    python = os.environ.get("WHISPER_PYTHON") or "/opt/whisper/bin/python"
+    buf = io.BytesIO()
+    sf.write(buf, wave, sr, format="WAV", subtype="PCM_16")
+    try:
+        result = subprocess.run([python, "-I", os.path.abspath(__file__), "--hear-reference=" + language],
+                                input=buf.getvalue(), capture_output=True, check=True, timeout=90,
+                                env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1"})
+        heard = json.loads(result.stdout)["heard"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError("contrôle de la référence indisponible (vérifier Whisper Tiny et WHISPER_PYTHON)") from exc
+    if not isinstance(heard, str) or not heard or not reference_matches(prepared, prepare_text(heard, language)):
+        raise ValueError("le texte de la référence ne correspond pas assez à la voix entendue")
+
+
 # ------------------------------------------------------------------ audio
 
 
@@ -217,7 +312,8 @@ def cut_reference(path: str, start: float, end: float, sr: int):
 
 DEEP_FILTER = os.environ.get("DEEP_FILTER_BIN", "deep-filter")
 # Version du nettoyage, dans l'empreinte des voix : un changement re-clone.
-CLEAN = "deepfilter3"
+CLEAN = "deepfilter3-v5"
+RAW = "raw-v5"
 
 
 def denoise(x, sr: int):
@@ -250,20 +346,268 @@ def denoise(x, sr: int):
     return y if len(y) >= len(x) * 0.9 else None
 
 
-def normalize(x, emphasis=0):
-    """Conserver un peu du relief de la VO sans dépasser la crête PEAK_MAX."""
+@lru_cache(maxsize=6)
+def k_response(sr, n):
+    """Réponse des deux filtres de pondération K de l'UIT-R BS.1770.
+
+    Paramétrisation en fréquence de libebur128 pour traiter le mono à 24 kHz
+    sans le rééchantillonner ni appliquer la coloration à la piste livrée.
+    """
     import numpy as np
 
-    peak = float(np.abs(x).max()) if len(x) else 0.0
-    if peak < 1e-4:
+    k = np.tan(np.pi * 1681.974450955533 / sr)
+    q = k / 0.7071752369554196
+    v = 10 ** (3.999843853973347 / 20)
+    m = v ** 0.4996667741545416 * q
+    a = [1 + k * k + q, 2 * (k * k - 1), 1 + k * k - q]
+    b = [v + k * k + m, 2 * (k * k - v), v + k * k - m]
+    k = np.tan(np.pi * 38.13547087602444 / sr)
+    q = k / 0.5003270373238773
+    c = np.array([1 + k * k + q, 2 * (k * k - 1), 1 + k * k - q]) / (1 + k * k + q)
+    return np.fft.rfft(np.convolve(b, [1, -2, 1]), n) / np.fft.rfft(np.convolve(a, c), n)
+
+
+def loudness_blocks(x, sr):
+    """Énergie K sur 400 ms tous les 100 ms. Adapter la fenêtre aux interjections."""
+    import numpy as np
+
+    hop = round(sr * 0.1)
+    frames = max(4, len(x) // hop)
+    # La marge laisse mourir la réponse du filtre sans repli sur le début.
+    n = 1 << (max(4 * hop, len(x)) + 2 * hop - 1).bit_length()
+    y = np.fft.irfft(np.fft.rfft(x, n) * k_response(sr, n), n)[:frames * hop]
+    energy = np.mean(y.reshape(frames, hop) ** 2, axis=1)
+    blocks = np.convolve(energy, [0.25] * 4, "valid")
+    # Une interjection de 150 ms ne doit pas être amplifiée comme si elle
+    # contenait aussi les 250 ms de zéros ajoutées pour la mesure.
+    if len(x) < 4 * hop:
+        blocks *= 4 * hop / max(1, len(x))
+    return blocks
+
+
+def integrated(blocks):
+    """Seuil absolu de -70 LUFS puis seuil relatif de -10 LU."""
+    import numpy as np
+
+    active = blocks[blocks > 10 ** ((-70 + 0.691) / 10)]
+    if not len(active):
+        return -np.inf
+    return -0.691 + 10 * np.log10(active[active > 0.1 * active.mean()].mean())
+
+
+def voice_contour(x, sr, blocks, loudness):
+    """Rapprocher doucement les passages forts et faibles, sans relever les respirations."""
+    import numpy as np
+
+    deviation = 10 * np.log10(np.maximum(blocks, 1e-14)) - 0.691 - loudness
+    # Fenêtre très calme ou silencieuse : pas de remontée du bruit de fond.
+    db = np.clip(-0.65 * deviation, -5, 6) * np.clip((deviation + 24) / 8, 0, 1)
+    db = np.convolve(np.pad(db, 2, mode="edge"), np.array([1, 2, 3, 2, 1]) / 9, "valid")
+    times = (2 + np.arange(len(db))) * round(0.1 * sr)
+    return x * np.interp(np.arange(len(x)), times, 10 ** (db / 20))
+
+
+def tame_peaks(x, sr):
+    """Limiter une crête localement, sans écrêtage ni décalage temporel."""
+    import numpy as np
+
+    if np.max(np.abs(x)) <= PEAK_MAX:
         return x
-    rms = float(np.sqrt(np.mean(x**2)))
-    # La ponctuation pilote l'intonation de Reverb. Retrouver aussi l'écart de
-    # niveau entre analyse, montée et action forte, sans reproduire la foule.
-    boost_db = {1: 1.0, 2: 2.0}.get(emphasis, 0.0)
-    target = TARGET_RMS * 10 ** (boost_db / 20)
-    gain = min(target / max(rms, 1e-6), PEAK_MAX / peak)
-    return (x * gain).astype(np.float32)
+    hop = max(1, round(sr / 1000))
+    indices = np.arange(0, len(x), hop)
+    peaks = np.maximum.reduceat(np.abs(x), indices)
+    reduction = np.maximum(0, 1 - PEAK_MAX / np.maximum(peaks, PEAK_MAX))
+    # Les deux bords de chaque milliseconde protègent sa plus forte crête.
+    required = np.maximum(np.append(reduction, 0), np.insert(reduction, 0, 0))
+    t = np.arange(len(required))
+    # Anticipation de 6 ms puis retour progressif en 90 ms pour 6 dB.
+    release = t / 180
+    attack = t / 12
+    envelope = np.maximum.accumulate(required + release) - release
+    envelope = np.maximum.accumulate((envelope - attack)[::-1])[::-1] + attack
+    return x * np.interp(np.arange(len(x)), t * hop, 1 - envelope)
+
+
+def normalize(x, sr: int):
+    """Volume perçu constant entre les voix. L'accentuation agit sur la prosodie."""
+    import numpy as np
+
+    if not len(x):
+        return x
+    blocks = loudness_blocks(x, sr)
+    loudness = integrated(blocks)
+    if not np.isfinite(loudness) or loudness < -55:
+        return tame_peaks(x, sr).astype(np.float32)
+    if len(blocks) >= 4:
+        x = voice_contour(x, sr, blocks, loudness)
+        loudness = integrated(loudness_blocks(x, sr))
+    # Repartir du même signal si le limiteur a réduit le niveau perçu.
+    # Sept essais au maximum, le plus souvent un ou deux. Le plafond de
+    # gain interdit de relever démesurément une prise défectueuse.
+    gain = VOICE_LUFS - loudness
+    for _ in range(7):
+        y = tame_peaks(x * 10 ** (min(30, gain) / 20), sr)
+        delta = VOICE_LUFS - integrated(loudness_blocks(y, sr))
+        if abs(delta) < 0.04 or gain >= 30 or not np.isfinite(delta):
+            break
+        gain += delta
+    return y.astype(np.float32)
+
+
+def speech_bounds(x, sr: int) -> tuple[int, int]:
+    """Repérer le son utile par trames de 10 ms, sans confondre un clic,
+    un décalage continu ou quelques valeurs non finies avec de la parole."""
+    import numpy as np
+
+    step = max(1, sr // 100)
+    if len(x) < 12 * step or not np.isfinite(x).all():
+        raise ValueError("audio vide, trop court ou non fini")
+    frames = x[:len(x) // step * step].reshape(-1, step)
+    # L'écart type écarte la composante continue. Seuil relatif pour les
+    # voix douces, avec un plancher absolu pour ne pas amplifier du silence.
+    levels = np.std(frames, axis=1, dtype=np.float64)
+    threshold = max(0.0003, float(np.percentile(levels, 95)) * 0.015)
+    active = np.flatnonzero(levels >= threshold)
+    if len(active) < max(7, len(frames) * 0.10):
+        raise ValueError("audio muet ou trop peu de parole")
+    return int(active[0]) * step, (int(active[-1]) + 1) * step
+
+
+def voiced_fraction(x, sr: int) -> float:
+    """Part de trames où une hauteur de voix se distingue du fond.
+    Une rafale d'applaudissements peut varier autant qu'une phrase. Mesurer
+    aussi la périodicité entre 65 et 400 Hz, sur le son AVANT nettoyage.
+    DeepFilterNet peut lui-même donner une périodicité au bruit de salle."""
+    import numpy as np
+
+    hop = sr // 50
+    window = 2 * hop
+    if len(x) < window or hop < 1:
+        return 0.0
+    frames = np.lib.stride_tricks.sliding_window_view(x, window)[::hop]
+    frames = frames.astype(np.float64)
+    frames -= frames.mean(axis=1, keepdims=True)
+    power = np.mean(frames**2, axis=1)
+    active = frames[power > max(1e-6, np.percentile(power, 90) * 0.003)]
+    if not len(active):
+        return 0.0
+    # Autocorrélation normalisée sur la partie commune à chaque décalage.
+    spectrum = np.fft.rfft(active, n=2 * window, axis=1)
+    corr = np.fft.irfft(np.abs(spectrum) ** 2, axis=1)
+    lags = np.arange(round(sr / 400), round(sr / 65))
+    energy = np.cumsum(np.pad(active**2, ((0, 0), (1, 0))), axis=1)
+    scale = np.sqrt(energy[:, window - lags] * (energy[:, -1:] - energy[:, lags]))
+    scores = (corr[:, lags] / np.maximum(scale, 1e-8)).max(axis=1)
+    return float(np.count_nonzero(scores > 0.55) / len(frames))
+
+
+def check_reference(x, sr: int, original=None) -> None:
+    """Écarter les défauts qui se répéteraient sur tout le match.
+    Ce contrôle du signal complète la détection des locuteurs en amont."""
+    import numpy as np
+
+    raw = x if original is None else original
+    # Un bip, un sifflet ou des acclamations continues peuvent dépasser
+    # le seuil de silence. Exiger un contraste de 6 dB dans l'extrait
+    # utile, avant ET après le filtre, qui peut donner du relief au bruit.
+    step = max(1, sr // 100)
+    for signal in ((x,) if raw is x else (raw, x)):
+        first, last = speech_bounds(signal, sr)
+        if last - first < len(signal) * 0.5:
+            raise ValueError("référence trop peu parlée")
+        if np.mean(np.abs(signal) >= 0.999) > 0.01:
+            raise ValueError("référence saturée")
+        levels = np.std(signal[first:last].reshape(-1, step), axis=1, dtype=np.float64)
+        low, high = np.percentile(levels, [20, 90])
+        if high < 0.001 or high < 2 * low:
+            raise ValueError("référence trop faible ou bruit continu")
+    if voiced_fraction(raw, sr) < 0.15:
+        raise ValueError("référence couverte par le bruit de fond")
+
+
+def checked_take(generated, sr: int, text: str):
+    """Ne retirer que les silences aux extrémités, en protégeant les
+    consonnes faibles. Les pauses au milieu de la phrase restent intactes."""
+    import numpy as np
+
+    audio = np.asarray(generated, dtype=np.float32).reshape(-1)
+    first, last = speech_bounds(audio, sr)
+    audio = audio[max(0, first - round(0.04 * sr)):last + round(0.07 * sr)]
+    # Tolérance large. Un score très court à l'écrit prend plusieurs
+    # secondes à dire (« 101-99 »). Ne jamais couper la fin d'un nombre.
+    letters = sum(c.isalpha() for c in text)
+    weight = len(text) + 4 * sum(c.isdigit() for c in text)
+    if len(audio) / sr < letters / 42:
+        raise ValueError("prise incomplète")
+    if len(audio) / sr > max(1.5, 4.0 * weight / 15.0):
+        raise ValueError("prise anormalement longue")
+    return audio
+
+
+_SHOT_RATIO = re.compile(r"(?<![\d/])(\d{1,2})\s*/\s*(\d{1,2})(?![\d/])")
+_SHOOTING = re.compile(
+    r"\b(?:tirs?|shoots?|lancers?|tentatives?|réussite|de loin|à (?:deux|trois|[23]) points|"
+    r"derrière l.arc|dans le jeu|à mi-distance|du parquet|de près|sur la ligne)\b", re.I)
+_QUARTER = re.compile(
+    r"\b(premier|deuxième|troisième|quatrième|dernier|[1-4](?:er|e|ème))\s+quart[- ‑]temps\b", re.I)
+_SPOKEN_NAMES = (
+    # Avec l'orthographe imprimée, les voix françaises lisent parfois le
+    # « j » à la française et les « c » comme des « k » ou des « s ».
+    (re.compile(r"\bJoki[cć]\b", re.I), "Yokitch"),
+    (re.compile(r"\bDon[cč]i[cć]\b", re.I), "Dontchitch"),
+    # Les voix françaises ont tendance à dire « Tatom » et « Moré ».
+    # N'intervenir que sur les graphies complètes du commentaire français.
+    (re.compile(r"\bTatum\b", re.I), "Téteum"),
+    (re.compile(r"\bMurray\b", re.I), "Meurry"),
+    (re.compile(r"\bWembanyama\b", re.I), "Ouèmbanyama"),
+    (re.compile(r"\bCeltics\b", re.I), "Sèltiks"),
+    # « Stephen » se prononce différemment selon les personnes.
+    (re.compile(r"\bStephen\s+Curry\b", re.I), "Stèfeun Curry"),
+    (re.compile(r"\bShai\b", re.I), "Chèye"),
+)
+
+
+def spoken_french(text: str, slot: float = 0.0) -> str:
+    """Lever les ambiguïtés propres au basket avant le traitement de
+    Reverb (Verbalis lit par exemple « 2/3 » comme « deux tiers »)."""
+    if "/" in text:
+        def attempts(m):
+            made, total = m.groups()
+            before, after = text[:m.start()], text[m.end():]
+            if before.rstrip().endswith("/") or after.lstrip().startswith("/"):
+                return m[0]  # date, même si les barres sont espacées
+            if re.match(r"\s+(?:du match|du temps|de la saison|du terrain)\b", after, re.I):
+                return m[0]
+            if 0 < int(total) and int(made) <= int(total) and (
+                _SHOOTING.search(text) or re.search(r"\b(?:est|sont|passe) à\s*$", before, re.I)
+            ):
+                return f"{made} sur {total}"
+            return m[0]
+        text = _SHOT_RATIO.sub(attempts, text)
+    for pattern, spoken in _SPOKEN_NAMES:
+        text = pattern.sub(spoken, text)
+    # Éviter la confusion sonore fréquente entre « quart-temps » et « carton ».
+    text = _QUARTER.sub(r"\1 quart", text)
+    if not 0 < slot < 2.2:
+        text = re.sub(r"\bOKC\b", "Oklahoma City", text)
+    # Pour un décompte isolé et très court, annoncer simplement le temps
+    # restant. Ne jamais retirer le sujet d'une proposition plus longue.
+    if 0 < slot < 1.65:
+        text = re.sub(r"^Il reste (\d+(?:[.,]\d+)? secondes?)[.!]?$", r"\1 !", text)
+    text = re.sub(r"\b(\d+)\s*pts?\b", lambda m: m[1] + (" point" if m[1] == "1" else " points"), text)
+    return text
+
+
+def french_prompt(text: str, slot: float = 0.0) -> str:
+    """Préparer une réplique française pour la prise initiale et ses reprises."""
+    spoken = spoken_french(text, slot)
+    # Reverb peut tronquer le dernier mot d’un fragment sans ponctuation.
+    # Un point donne au moteur une fin de phrase, sans ajouter de silence
+    # au montage ni changer le sous-titre. Garder les mots isolés, scores
+    # et intentions déjà ponctuées tels quels.
+    if spoken and spoken[-1].isalpha() and any(c.isspace() for c in spoken):
+        return spoken + "."
+    return spoken
 
 
 # ------------------------------------------------------------------ worker
@@ -303,15 +647,19 @@ class Worker:
         return os.path.join(self.cache_dir, key + ".pt") if self.cache_dir else None
 
     def disk_load(self, key: str, fp: dict):
-        import torch
-        from reverb_tts.tts import Voice
-
         p = self.disk_path(key)
         if not p or not os.path.isfile(p):
             return None
+        import torch
+        from reverb_tts.text import prepare_text
+        from reverb_tts.tts import Voice
+
         try:
             d = torch.load(p, map_location="cpu", weights_only=True)
             if d.get("fp") != fp or d.get("model") != MODEL:
+                return None
+            check_codes(d["codes"])
+            if d["language"] != fp["language"] or d["text"] != prepare_text(fp["text"], fp["language"]):
                 return None
             return Voice(d["codes"].long(), d["text"], d["language"], d.get("speech_frames"))
         except Exception as e:
@@ -347,7 +695,7 @@ class Worker:
         return float(v)
 
     def op_voice(self, req: dict) -> dict:
-        import torch
+        import shutil
 
         key = self.key_of(req)
         file = req.get("file")
@@ -365,7 +713,8 @@ class Worker:
         st = os.stat(file)
         fp = {"file": os.path.abspath(file), "size": st.st_size, "mtime": st.st_mtime_ns,
               "start": round(start, 4), "end": round(end, 4), "text": text, "language": language, "variant": variant(),
-              "clean": CLEAN, "tail_ms": REF_TAIL_MS}
+              "clean": CLEAN if shutil.which(DEEP_FILTER) else RAW, "tail_ms": REF_TAIL_MS,
+              "check": (CHECK_REVISION, 1)}
         if self.prints.get(key) == fp and key in self.voices:
             v = self.voices[key]
             return {"ok": True, "duration": round(v.duration, 3), "cached": True}
@@ -375,19 +724,32 @@ class Worker:
             log(f"voix {key} rechargée du cache disque")
             return {"ok": True, "duration": round(v.duration, 3), "cached": True}
         x = cut_reference(file, start, end, self.sr)
-        if len(x) < REF_MIN * self.sr * 0.9:
+        if len(x) < (end - start) * self.sr * 0.90:
             raise ValueError("reference audio too short after cut")
+        original = x
         y = denoise(x, self.sr)
         if y is None:
             log(f"voix {key} : référence NON nettoyée (deep-filter absent ou en échec) : le bruit de fond sera cloné")
-            fp["clean"] = "none"
+            fp["clean"] = RAW
         else:
             x = y
+        # Une référence muette ou tronquée dégraderait toutes les répliques
+        # du match. Son rejet déclenche le repli du serveur sur la bibliothèque.
+        check_reference(x, self.sr, original)
         if end - start > REF_WARN:
             log(f"voix {key} : référence de {end - start:.1f} s (idéal 3 à 10 s)")
-        x = prepare_reference(x, self.sr)
+        clip = prepare_reference(x, self.sr)
         t = time.time()
-        v = self.tts.voice(x, text, language=language, sample_rate=self.sr)
+        for attempt in range(2):
+            v = self.tts.voice(clip, text, language=language, sample_rate=self.sr)
+            try:
+                check_codes(v.codes)
+                break
+            except ValueError as exc:
+                if attempt:
+                    raise
+                log(f"{key} : {exc}, nouvel encodage de l'extrait")
+        verify_reference(x, self.sr, v.text, language)
         self.voices[key], self.prints[key] = v, fp
         self.disk_save(key, v, fp)
         log(f"voix {key} clonée ({v.duration:.1f} s de référence) en {time.time() - t:.1f} s")
@@ -415,22 +777,22 @@ class Worker:
             text = line.get("text")
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("empty text")
-            texts.append(text.strip())
+            slot = self.number(line, "slot") if "slot" in line else 0
+            texts.append(french_prompt(text.strip(), slot))
             voices.append(voice)
         start = time.monotonic()
         if len(lines) == 1:
-            durations = [self.op_synth(lines[0])["duration"]]
+            takes = [self.op_synth(lines[0])]
         else:
             waves = self.tts.generate(texts, voices, language="fr")
             if len(waves) != len(lines):
                 raise RuntimeError("incomplete synthesis batch")
-            durations = [self.op_synth(line, wave)["duration"]
-                         for line, wave in zip(lines, waves)]
+            takes = [self.op_synth(line, wave) for line, wave in zip(lines, waves)]
+        durations = [take["duration"] for take in takes]
         log(f"{len(lines)} répliques, {sum(durations):.2f} s de voix en {time.monotonic() - start:.2f} s")
-        return {"ok": True, "durations": durations}
+        return {"ok": True, "durations": durations, "retakes": sum(take["retaken"] for take in takes)}
 
     def op_synth(self, req: dict, generated=None) -> dict:
-        import numpy as np
         import soundfile as sf
 
         key = self.key_of(req)
@@ -445,37 +807,38 @@ class Worker:
         if v is None:
             raise ValueError("unknown voice")
         language = req.get("language") or "fr"
+        slot = self.number(req, "slot") if "slot" in req else 0
+        if language == "fr":
+            text = french_prompt(text, slot)
         t = time.time()
         single = generated is None
         if single:
             generated = self.tts.generate(text, v, language=language)
-        audio = np.asarray(generated, dtype=np.float32).reshape(-1)
-        if len(audio) == 0 or not np.isfinite(audio).all():
-            raise RuntimeError("synthesis produced no usable audio")
-        limit = max(MIN_TEXT_SEC, 4.0 * len(text) / 15.0)
-        truncated = len(audio) / self.sr > limit
+        retaken = False
+        try:
+            audio = checked_take(generated, self.sr, text)
+        except ValueError as exc:
+            log(f"{key} : {exc}, nouvelle prise")
+            audio = checked_take(self.tts.generate(text, v, language=language), self.sr, text)
+            retaken = True
         # Le montage absorbe les petits écarts. Une seconde prise bornée
         # évite de pousser systématiquement le tempo à sa limite (1,30).
-        slot = self.number(req, "slot") if "slot" in req else 0
         seconds = len(audio) / self.sr
-        if not truncated and slot > 0 and seconds > max(1.15 * slot, slot + 0.12):
+        if not retaken and slot > 0 and seconds > max(1.15 * slot, slot + 0.12):
+            # La durée demandée à Reverb comprend aussi les bords silencieux
+            # (~0,2 s), alors que « seconds » est mesuré après leur retrait.
             target = max(seconds / 1.16, slot - 0.055) + 0.20
-            if target < seconds:
-                try:
-                    take = self.tts.generate(text, v, language=language, duration=target)
-                    take = np.asarray(take, dtype=np.float32).reshape(-1)
-                    if 0.80 * len(audio) <= len(take) < len(audio) and np.isfinite(take).all():
-                        audio = take
-                except Exception as exc:
-                    log(f"{key} : première prise conservée ({exc})")
+            try:
+                take = self.tts.generate(text, v, language=language, duration=target)
+                take = checked_take(take, self.sr, text)
+                if 0.80 * len(audio) <= len(take) < len(audio):
+                    audio = take
+                    retaken = True
+            except Exception as exc:
+                log(f"{key} : première prise conservée ({exc})")
         took = time.time() - t
-        if truncated:
-            log(f"{key} : {len(audio) / self.sr:.1f} s pour {len(text)} caractères, coupé à {limit:.1f} s")
-            audio = audio[: int(limit * self.sr)].copy()
-            n = min(int(0.05 * self.sr), len(audio))
-            audio[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)
         # Retour au zéro aux deux bords, sans déplacer ni raccourcir la réplique.
-        audio = fade_edges(normalize(audio, req.get("emphasis", 0)), self.sr, OUTPUT_FADE_SEC)
+        audio = normalize(fade_edges(audio, self.sr, OUTPUT_FADE_SEC), self.sr)
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         part = out + ".part"
         try:
@@ -487,10 +850,7 @@ class Worker:
         dur = len(audio) / self.sr
         if single:
             log(f"{key} : {dur:.2f} s de voix en {took:.1f} s ({took / dur:.2f}× le temps réel)")
-        res = {"ok": True, "duration": round(dur, 3), "sample_rate": self.sr}
-        if truncated:
-            res["truncated"] = True
-        return res
+        return {"ok": True, "duration": round(dur, 3), "sample_rate": self.sr, "retaken": retaken}
 
     def op_drop(self, req: dict) -> dict:
         key = self.key_of(req)
@@ -522,15 +882,19 @@ def main() -> int:
     ap.add_argument("--download-root", default="")
     ap.add_argument("--cache-dir", default="")
     ap.add_argument("--download-only", action="store_true")
+    ap.add_argument("--hear-reference", help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.download_root:
         os.makedirs(args.download_root, exist_ok=True)
         # Avant tout import de huggingface_hub : le cache du modèle.
         os.environ["HF_HUB_CACHE"] = args.download_root
         os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    if args.hear_reference:
+        hear_reference(args.hear_reference)
+        return 0
     if args.download_only:
         try:
-            fetch(lambda done, total: send({"event": "progress", "done": done, "total": total}))
+            fetch(lambda done, total: send({"event": "progress", "done": done, "total": total}), include_check=True)
         except Exception as e:
             log(traceback.format_exc())
             send({"event": "error", "error": str(e)})

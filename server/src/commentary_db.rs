@@ -425,6 +425,20 @@ pub fn get_commentary_cues(
     )
 }
 
+pub(crate) fn get_commentary_cue(
+    c: &Connection,
+    match_id: i64,
+    seq: i64,
+) -> rusqlite::Result<Option<CommentaryCueRow>> {
+    use rusqlite::OptionalExtension;
+    c.query_row(
+        "SELECT * FROM commentary_cues WHERE match_id = ?1 AND seq = ?2",
+        [match_id, seq],
+        cue_row,
+    )
+    .optional()
+}
+
 /// Sous-titres publiés restés en anglais, dans l'ordre de la vidéo.
 pub fn untranslated_commentary_cues(
     c: &Connection,
@@ -446,10 +460,30 @@ pub fn set_commentary_cue_translation(
     text_fr: &str,
 ) -> rusqlite::Result<()> {
     tx(c, || {
-        c.execute(
-            "UPDATE commentary_cues SET text_fr = :fr, untranslated = 0 WHERE match_id = :id AND seq = :seq",
+        let changed = c.execute(
+            "UPDATE commentary_cues SET text_fr = :fr, untranslated = 0 WHERE match_id = :id AND seq = :seq
+             AND (text_fr IS NOT :fr OR untranslated != 0)",
             named_params! { ":id": match_id as f64, ":seq": seq as f64, ":fr": text_fr },
         )?;
+        if changed == 0 {
+            return Ok(());
+        }
+        // Le manifeste et le lecteur ne doivent plus proposer la voix périmée.
+        // Les pistes anciennes sans numéros par tronçon utilisent l'horodatage.
+        if seq >= chunk_seq_base(0) {
+            c.execute(
+                "DELETE FROM dub_chunks WHERE match_id = ?1 AND idx = ?2",
+                [match_id, seq / chunk_seq_base(0) - 1],
+            )?;
+        } else {
+            c.execute(
+                "DELETE FROM dub_chunks WHERE match_id = ?1 AND EXISTS (
+                    SELECT 1 FROM commentary_cues c WHERE c.match_id = ?1 AND c.seq = ?2
+                    AND c.start_ts >= dub_chunks.start_ts AND c.start_ts < dub_chunks.end_ts
+                )",
+                [match_id, seq],
+            )?;
+        }
         c.execute(
             "UPDATE commentary_tracks SET untranslated = (SELECT COUNT(*) FROM commentary_cues WHERE match_id = ?1 AND untranslated != 0) WHERE match_id = ?1",
             [match_id as f64],

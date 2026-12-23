@@ -198,22 +198,50 @@ modèle de voix (`/data/models/voice`) sont conservés.
 **VF doublée** (voix de synthèse françaises), **à la demande seulement** :
 le bouton « Demander la VF doublée » de la fiche du match lance le doublage de
 cette vidéo, jamais automatiquement (la traduction est demandée d'abord si elle
-manque). Le doublage dit les sous-titres traduits existants avec Reverb-TTS
-(licence CC-BY-NC : usage personnel), dont les voix sont **clonées sur les vrais
-commentateurs du match** (jusqu'à 4 voix ; un extrait propre de 3 à 12 s de
-chacun, sinon une voix prédéfinie d'homme ou de femme). Les questions,
+manque). Le doublage utilise [Reverb-TTS](https://huggingface.co/software-mansion/Reverb-TTS)
+de Software Mansion (CC BY-NC 4.0, usage non commercial). Dans **Paramètres →
+Traduction et voix → Voix du doublage**, un administrateur choisit le mode
+des prochaines pistes et peut [écouter le duo français](public/duo-francais.mp3).
+
+- **Commentateurs du match** conserve le comportement par défaut. Pour chacun
+  des quatre locuteurs au maximum, le serveur cherche un extrait de 3 à 12 s.
+  [Whisper Tiny](https://huggingface.co/Systran/faster-whisper-tiny) en vérifie
+  la transcription sur le processeur (environ 78 Mo au premier téléchargement).
+  Seul le modèle est téléchargé, l’audio reste sur le serveur. Si l’extrait est
+  muet, saturé ou mal transcrit, le serveur essaie un autre passage du même
+  locuteur. À défaut, ou si la vérification est indisponible, une voix française
+  prend le relais. Obtenir l’autorisation des personnes avant de reprendre leur timbre.
+- **Duo français** utilise directement les voix féminine et masculine fournies
+  avec le modèle. Aucun extrait de clonage n’est prélevé. Le premier locuteur
+  reçoit la voix masculine, le deuxième la voix féminine, puis elles alternent.
+  Si la transcription ne distingue qu’un locuteur, on entend une seule voix.
+
+Sous **Prononciation des noms**, on peut écouter un nom avant d’enregistrer
+sa lecture. **Écouter les suggestions NBA** permet de comparer, avec les deux
+voix, la lecture initiale puis une proposition. Les extraits sont inclus
+dans l’application. Ajouter un nom ou les noms absents, puis enregistrer.
+Pour sa propre suggestion, choisir le nom et la voix, puis **Générer l’essai**.
+Le serveur utilise son processeur et peut télécharger le modèle à la première
+utilisation. L’essai laisse les pistes et les réglages enregistrés intacts.
+
+Le choix reste attaché à la piste quand la génération reprend. Les questions,
 les exclamations et les suspensions de la VO guident la ponctuation envoyée
-à Reverb. Les moments forts gagnent jusqu’à 2 dB dans la limite des crêtes
-audio. Pour reprendre un match déjà traduit, un administrateur peut utiliser
+à Reverb. Les nouvelles répliques gardent le même niveau sonore cible,
+y compris sur les actions fortes et aux changements de voix. Pour reprendre
+un match déjà traduit, un administrateur peut utiliser
 « Relancer la traduction » puis demander la VF. « Refaire la VF doublée »
-seul reprend le texte existant. Le lecteur joue la VF en
-« voix off » : le commentaire d'origine descend à 20 % pendant la parole
-française. Le doublage utilise la carte de Whisper (`WHISPER_CUDA_DEVICE`) et peut
+seul reprend le texte existant. Sur le web et sur Android TV, la VO reste
+à 10 % du volume choisi pendant la VF et les pauses courtes. L’ambiance
+revient progressivement pendant les silences prolongés. Sans piste française
+disponible, la VO reprend au volume choisi.
+Le doublage utilise la carte de Whisper (`WHISPER_CUDA_DEVICE`) et peut
 suivre les sous-titres du même match dès sa première publication. Cela nécessite
 Whisper Turbo embarqué, deux GPU distincts configurés par numéro et au moins
 11 Gio de mémoire dont 8 Gio libres sur la carte de Whisper au contrôle par
 `nvidia-smi`. Sinon la traduction garde la priorité. Le bilan de
-chaque match (vitesse, voix clonées, échecs) est dans Paramètres.
+chaque match (vitesse, voix clonées, reprises vocales retenues, échecs) est dans
+Paramètres. Voir les [essais de traduction et de voix](docs/qualite-vf.md)
+pour les mesures, les limites et la méthode de vérification.
 
 **Mises à jour légères** : les couches lourdes (système, Ollama, Python et
 CUDA) sont dans une image de base (`Dockerfile.base`) reconstruite seulement
@@ -327,8 +355,9 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   plusieurs fois plus rapide que Whisper, ne reçoit pas la liste des joueurs :
   les noms sont corrigés ensuite par l'effectif), Whisper turbo (reçoit la
   liste des joueurs) ou Whisper large-v3 complet
-  (`Systran/faster-whisper-large-v3` : plus précis quand le public couvre les
-  commentateurs, 2 à 3 fois plus lent que turbo). Modèle téléchargé au premier
+  (`Systran/faster-whisper-large-v3`, environ 2 à 3 fois plus lent que turbo).
+  Si la foule couvre les voix, essayer d’abord Turbo sur un extrait, puis
+  comparer avec Large sur les mêmes actions. Modèle téléchargé au premier
   usage dans `/data/models/whisper`. Si Parakeet ne se charge pas (bibliothèque
   ou carte en cause), **Whisper turbo le remplace pour ce travail**
   (`[commentaires] Parakeet indisponible (…) : repli sur Whisper turbo` dans le
@@ -350,13 +379,19 @@ administrateurs), `/api/ingest` (protégé par son propre jeton) et
   choix l'emporte sur `TRANSLATE_MODEL` ; un serveur externe (`TRANSLATE_URL`)
   doit avoir le modèle installé.
 - **Banc de traduction** : `docker exec -u node basketland basketland-server bench translate`
-  traduit 46 phrases de commentaire NBA (`server/bench/translate_phrases.json`,
+  traduit 70 phrases de commentaire NBA (`server/bench/translate_phrases.json`,
   avec l'effectif du match) par le même chemin que les matchs et affiche
-  phrases/s, jetons/s, sorties invalides (vides, anglais resté, bavardage) et
-  noms propres gardés. Sans option : le modèle configuré ;
+  phrases/s, jetons/s, sorties invalides et noms propres gardés.
+  `--details` affiche les paires anglais/français et les reprises.
+  `--seed 42` fixe la graine de Hy-MT3 pour le banc uniquement.
+  `--corpus validation` traduit les 30 phrases supplémentaires de
+  `server/bench/translate_validation.json`, également intégrées au serveur.
+  `--corpus /chemin/phrases.json` accepte une autre série au même format.
+  Sans option, le banc utilise le modèle configuré.
   `--models hf.co/tencent/Hy-MT3-7B-GGUF:Q8_0,translategemma:12b` compare
   plusieurs modèles (téléchargés au besoin). À lancer quand aucune traduction
-  ne tourne (même carte).
+  ne tourne (même carte). Un résultat sans erreur automatique demande encore
+  une relecture des actions et des décisions arbitrales.
 - **Quota épuisé** (MiniMax) : la file de traduction se met en
   pause `QUOTA_PAUSE_MIN` minutes (60) au lieu
   d'enchaîner les matchs ; la fiche l'indique, et un changement de clé, de
@@ -719,6 +754,33 @@ anglais (pick-and-roll, close-out, step-back, catch-and-shoot, switch…,
 liste dans `server/src/media/basket_jargon.rs`) sont rappelés au modèle avec
 chaque ligne qui les emploie, et ne comptent pas comme « anglais resté ».
 
+**Scores et statistiques**. Un même contrôle vérifie les sorties des moteurs de
+traduction et leurs reprises. Il compare les nombres, y compris les petites
+valeurs en lettres et les décimales, l’ordre des scores et des bilans de tir,
+les unités explicites et les joueurs identifiés. Le modèle reçoit le sens
+basket des expressions détectées, par exemple « 12-2 run » pour une série de
+points. Si le contrôle échoue, l’application redemande une traduction. En
+dernier recours, la ligne reste en anglais et ne passe pas au doublage.
+Les aides de prononciation, par exemple « deux sur trois » aux tirs ou le
+son final de Jokić, sont réservées à la lecture audio.
+Pour adapter d'autres noms ou sigles, ouvrez **Voix du doublage →
+Prononciation des noms** et saisissez une lecture par ligne, par exemple
+`Wemby = Ouèm-bi`. Utilisez l’orthographe des sous-titres, accents compris.
+Un nom complet est prioritaire sur le prénom seul. Une liste vide rétablit
+les prononciations automatiques pour les prochaines pistes.
+
+**Corriger une phrase.** À la fin de la traduction, un administrateur peut
+ouvrir ce panneau sous le lecteur, chercher un nom ou un score dans les
+deux langues et corriger le sous-titre français. **Avec des chiffres** permet
+de relire les annonces chiffrées. Quand la piste est prête, **Version originale**
+et **VF enregistrée** relancent la même action sans changer la langue préférée
+pour les autres matchs. Le bouton **À traduire** retrouve aussi les phrases
+écartées par le contrôle automatique. L’enregistrement actualise les
+sous-titres et l’export WebVTT pour tous les spectateurs. Le son périmé est
+retiré. **Reprendre la VF doublée** refait les passages manquants sans effacer
+les autres. Une nouvelle traduction automatique du même passage peut
+remplacer la correction.
+
 **Synchro** : la VF s'affiche 0,5 s après l'horodatage de Whisper (qui tombe
 un peu avant la voix) ; menu ⚙ du lecteur → « Synchro de la VF » pour
 l'avancer ou la retarder par pas de 0,5 s (mémorisé).
@@ -835,7 +897,8 @@ MiniMax choisi, Ollama n'est pas démarré du tout.
 | `DUB_DISABLED` | — | `1` coupe la VF doublée (la fiche affiche « désactivé »). |
 | `VOICE_PYTHON` / `VOICE_WORKER` | `/opt/voice/bin/python` / `./scripts/voice_worker.py` | Python et script du worker de voix (Reverb-TTS). Sans eux, la VF doublée est indisponible. |
 | `VOICE_DEVICE` | `cuda` | `cuda` ou `cpu` pour le worker de voix (la carte est celle de `WHISPER_CUDA_DEVICE`). |
-| `VOICE_BATCH_SIZE` | `4` sur CUDA, `1` sur CPU | Nombre maximal de répliques générées ensemble, de 1 à 8 sur CUDA. La valeur `0` rétablit le protocole individuel sans deuxième prise. Si un lot échoue, le tronçon repasse en mode individuel. |
+| `VOICE_BATCH_SIZE` | `4` sur CUDA, `1` sur CPU | Nombre maximal de répliques générées ensemble, de 1 à 8 sur CUDA. La valeur `0` rétablit le protocole individuel. Si un lot échoue, le tronçon repasse en mode individuel. Chaque réplique peut être reprise une fois si le signal ou la durée pose problème. |
+| `DUB_AAC_KBPS` | `96` | Débit cible des nouveaux tronçons en AAC mono 24 kHz. Les valeurs `80`, `64` et `48` (ancien débit) en kbit/s réduisent la taille des fichiers. |
 | `VOICE_LOAD_TIMEOUT_MS` | `1800000` (30 min) | Délai max de chargement du modèle de voix (premier téléchargement compris). |
 | `VOICE_REQUEST_TIMEOUT_MS` | `300000` (5 min) | Délai max d'une opération du worker de voix (clonage, synthèse d'une réplique). |
 | `DUB_OVERLAP` | automatique | `0` impose de finir la traduction avant la VF. `COMMENTARY_OVERLAP=0` coupe aussi le doublage en parallèle. Le moteur de voix est libéré après deux minutes sans nouveau tronçon. |

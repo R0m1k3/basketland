@@ -61,6 +61,13 @@ class ExoPlayback(
 
     override fun start(plan: PlaybackPlan, startSec: Long) {
         if (released) return
+        // Détacher l'ancien lecteur avant de changer de flux, y compris
+        // lors d'un retour à la VO ou aux seuls sous-titres.
+        if (plan.dubManifestUrl != dubUrl) {
+            dub?.release()
+            dub = null
+            dubUrl = null
+        }
         val item = MediaItem.Builder().setUri(plan.url).setMimeType(
             if (plan.mime == MIME_MP4) MimeTypes.VIDEO_MP4 else MimeTypes.APPLICATION_M3U8,
         )
@@ -79,8 +86,7 @@ class ExoPlayback(
         player.setMediaItem(item.build(), startSec * 1000)
         player.playWhenReady = true
         player.prepare()
-        if (plan.dubManifestUrl != null && plan.dubManifestUrl != dubUrl) {
-            dub?.release()
+        if (plan.dubManifestUrl != null && dub == null) {
             dubUrl = plan.dubManifestUrl
             dub = DubController(player, DubController.buildAudioPlayer(ctx, http), plan.dubManifestUrl, client)
         }

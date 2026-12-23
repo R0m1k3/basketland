@@ -1,8 +1,8 @@
 //! `GET/POST /api/admin/settings` (équivalent de
 //! `src/app/api/admin/settings/route.ts`) : configuration MiniMax
 //! (clés MASQUÉES), traduction automatique, version française.
-//! Administrateurs seulement. La route ne fait que lire et écrire la table
-//! `settings` ; Node relit cette table à chaque usage.
+//! Administrateurs seulement. L'essai de prononciation reste indépendant
+//! des réglages enregistrés et des pistes des matchs.
 
 use crate::api::{error, json_response};
 use crate::routes::{db_error, guarded};
@@ -11,8 +11,8 @@ use crate::settings::{self as s, keys, Settings};
 use crate::state::AppState;
 use crate::writes::read_json_write;
 use axum::extract::{OriginalUri, Request, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value};
 
 /// `GET /api/admin/settings`.
@@ -59,6 +59,23 @@ fn plan_updates(body: &Map<String, Value>) -> Result<Vec<(&'static str, Option<S
     }
     if body.get("autoTranslate").is_some_and(|v| !v.is_boolean()) {
         return Err("autoTranslate invalide (attendu : true ou false)".into());
+    }
+    if let Some(value) = body.get("dubVoiceMode") {
+        let Some(mode @ ("original" | "duo")) = value.as_str() else {
+            return Err("Choisissez les voix des commentateurs ou le duo français.".into());
+        };
+        updates.push((keys::DUB_VOICE_MODE, Some(mode.to_string())));
+    }
+    if let Some(value) = body.get("dubPronunciations") {
+        let Some(list) = value.as_str() else {
+            return Err("La liste des prononciations doit être un texte.".into());
+        };
+        crate::media::dub::Pronunciations::parse(list)?;
+        let list = list.trim();
+        updates.push((
+            keys::DUB_PRONUNCIATIONS,
+            (!list.is_empty()).then(|| list.to_owned()),
+        ));
     }
     if body.contains_key("transcribeEngine")
         && !s::is_transcribe_engine(body.get("transcribeEngine"))
@@ -228,13 +245,138 @@ pub async fn post(State(st): State<AppState>, uri: OriginalUri, req: Request) ->
     guarded(&st, &uri, &headers, fut).await
 }
 
+fn preview_request(body: &Map<String, Value>) -> Result<(String, &str), String> {
+    let Some(gender @ ("male" | "female")) = body.get("gender").and_then(Value::as_str) else {
+        return Err("Choisissez une voix française pour l’essai.".into());
+    };
+    let Some(rule) = body
+        .get("rule")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty() && !s.contains(['\n', '\r']))
+    else {
+        return Err("Choisissez une seule prononciation à écouter.".into());
+    };
+    let pronunciation = crate::media::dub::Pronunciations::parse(rule)?;
+    let name = rule
+        .split_once('=')
+        .ok_or("Prononciation manquante.")?
+        .0
+        .trim();
+    let spoken = pronunciation.apply(name.to_owned());
+    Ok((format!("Le ballon est pour {spoken}."), gender))
+}
+
+/// POST /api/admin/voice-preview. Pas de fichier, de chemin ou de référence
+/// de voix dans la demande. Le travail d'un match a toujours priorité.
+pub async fn voice_preview(State(st): State<AppState>, uri: OriginalUri, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let headers = &parts.headers;
+    guarded(&st, &uri, headers, async {
+        if let Err(r) = require_admin(&st, headers).await {
+            return r;
+        }
+        let body = match read_json_write(headers, body).await {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let (text, gender) = match preview_request(&body) {
+            Ok(pair) => pair,
+            Err(e) => return error(StatusCode::BAD_REQUEST, &e),
+        };
+        match preview_audio(&st, &text, gender, 0.0, 0).await {
+            Ok((wav, _)) | Err(wav) => wav,
+        }
+    })
+    .await
+}
+
+/// Les deux écrans d’essai se partagent le même accès à Reverb. Aucune
+/// référence de match, même si le doublage reprend les voix d’origine.
+pub(crate) async fn preview_audio(
+    st: &AppState,
+    text: &str,
+    gender: &str,
+    slot: f64,
+    emphasis: i64,
+) -> Result<(Response, f64), Response> {
+    static PREVIEW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if let Some(reason) = st.media.dub.disabled_reason() {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!("Essai indisponible. {reason}"),
+        ));
+    }
+    let Ok(_one) = PREVIEW.try_lock() else {
+        return Err(error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Un autre essai vocal est en cours.",
+        ));
+    };
+    let wait_for_match = async {
+        while st.media.dub.running_match_id().is_none()
+            && st.media.commentary.running_match_id().is_none()
+            && !st.media.dub.gpu_busy()
+        {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = wait_for_match => Err(error(StatusCode::CONFLICT,
+            "Un match est en cours de traitement. Réessayez une fois le serveur libre.")),
+        result = crate::media::voice_ai::pronunciation_preview(text, gender, slot, emphasis) => match result {
+            Ok((wav, duration)) => {
+                let headers = [(header::CONTENT_TYPE, "audio/wav"), (header::CACHE_CONTROL, "private, no-store")];
+                Ok(((headers, wav).into_response(), duration))
+            }
+            Err(e) => {
+                eprintln!("[voix] essai de prononciation impossible : {e}");
+                Err(error(StatusCode::SERVICE_UNAVAILABLE,
+                    "Le serveur n’a pas pu générer l’essai. Vérifiez le moteur de voix et le téléchargement du modèle."))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::plan_updates;
+    use super::{plan_updates, preview_request};
     use serde_json::{json, Value};
 
     fn plan(v: Value) -> Result<Vec<(&'static str, Option<String>)>, String> {
         plan_updates(v.as_object().expect("objet"))
+    }
+
+    #[test]
+    fn essai_limite_a_un_nom_et_une_voix_duo() {
+        let valid = serde_json::json!({"gender": "female", "rule": "Wemby = Ouèm-bi"});
+        assert_eq!(
+            preview_request(valid.as_object().unwrap()).unwrap(),
+            ("Le ballon est pour Ouèm-bi.".to_owned(), "female")
+        );
+        for item in [
+            serde_json::json!({"gender":"male", "rule":"Wemby = Ouèm-bi\nABC = ABC"}),
+            serde_json::json!({"gender":"clone", "rule":"Wemby = Ouèm-bi"}),
+            serde_json::json!({"gender":"male", "rule":"Wemby"}),
+            serde_json::json!({"gender":"male", "rule":" "}),
+            serde_json::json!({"gender":"female", "rule":"2-0 = trois"}),
+            serde_json::json!({"gender":"male","text":"libre"}),
+        ] {
+            assert!(preview_request(item.as_object().unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn choix_des_voix() {
+        for mode in ["original", "duo"] {
+            assert_eq!(
+                plan(json!({"dubVoiceMode": mode})),
+                Ok(vec![("dub_voice_mode", Some(mode.into()))])
+            );
+        }
+        for invalid in [json!(null), json!("clone"), json!(42), json!(false)] {
+            assert!(plan(json!({"dubVoiceMode": invalid})).is_err());
+        }
     }
 
     #[test]
@@ -441,6 +583,11 @@ mod tests {
         );
         assert!(plan(json!({"extraNames": 1})).is_err());
         assert!(plan(json!({"extraNames": "x".repeat(4001)})).is_err());
+        assert!(plan(json!({"dubPronunciations": " Wemby = Ouèm-bi\n"})).is_ok());
+        assert!(plan(json!({"dubPronunciations": ""})).is_ok());
+        assert!(plan(json!({"dubPronunciations": ["Wemby"]})).is_err());
+        assert!(plan(json!({"dubPronunciations": "Wemby"})).is_err());
+        assert!(plan(json!({"dubPronunciations": "a".repeat(2001)})).is_err());
         let s = crate::settings::Settings::from_pairs(Some((
             "extra_names",
             "Kevin Ray\nEddie Johnson, Joker;Kevin Ray",
