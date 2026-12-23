@@ -2,13 +2,13 @@
 //!
 //! Les sous-titres traduits ([`super::commentary`]) sont dits par des voix de
 //! synthèse (Reverb-TTS, [`super::voice_ai`]), tronçon par tronçon : chaque
-//! commentateur du match (au plus 4, [`super::voices`]) a UNE voix, clonée sur
-//! un extrait propre de sa propre parole ([`refs`]) ou, à défaut, une voix de
-//! la bibliothèque du moteur ; chaque réplique est dite, calée sur son
+//! commentateur du match (au plus 4, [`super::voices`]) garde une voix clonée
+//! sur un extrait propre du match ([`refs`]). Seul le mode « Duo français »
+//! utilise des voix prédéfinies. Chaque réplique est dite, calée sur son
 //! sous-titre (`atempo` plafonné à ×1,3, puis décalage), montée en AAC mono
 //! 24 kHz (`<données>/dub/<match>/chunk-<idx>.m4a`, écrit en .part puis
 //! renommé) et publiée en base (`dub_chunks`). Le lecteur maintient la VO à
-//! 10 % pendant la parole française et les pauses brèves.
+//! 30 % par défaut pendant la parole française et les pauses brèves.
 //!
 //! Le moteur de voix peut rejoindre la traduction de son propre match après
 //! publication et contrôle de la mémoire GPU. Une analyse ou une nouvelle

@@ -128,9 +128,10 @@ data class SyncInput(
 
 object DubSync {
     const val DRIFT_MAX = 0.15
-    const val DUCK_LEVEL = 0.1f
+    const val DUCK_LEVEL = 0.3f
     const val DUCK_RAMP = 0.25
-    private const val HOLD = 3.0
+    private const val HOLD = 0.5
+    private const val RELEASE = 2.0
     const val DUCK_MERGE_GAP = HOLD + DUCK_RAMP
     const val POLL_MS = 15_000L
     const val SEEK_POLL_MS = 1_000L
@@ -244,14 +245,12 @@ object DubSync {
         return out
     }
 
-    /** Enveloppe commune avec le lecteur web. La salle reste discrète pendant les pauses
-     * brèves, puis récupère doucement 10 % de l'écart et enfin le reste. */
+    /** Comme sur le web, ignorer les respirations puis laisser remonter la salle. */
     private fun roomGain(elapsed: Double, level: Float): Float {
         val x = elapsed - HOLD
         if (x <= 0) return level
-        if (x >= 5) return 1f
-        val ratio = if (x <= 2) 0.05 * x else 0.1 + 0.3 * (x - 2)
-        return level + (1f - level) * ratio.toFloat()
+        if (x >= RELEASE) return 1f
+        return level + (1f - level) * (x / RELEASE).toFloat()
     }
 
     /** À chaque reprise, repartir du niveau réellement atteint dans la pause. */

@@ -7,7 +7,7 @@ peut [écouter le duo](../public/duo-francais.mp3) et régler les prochaines pis
 
 | Si vous souhaitez… | Réglage conseillé |
 | --- | --- |
-| Retrouver les voix du match, avec l’autorisation des personnes concernées | **Commentateurs du match**, réglage initial. BasketLand cherche un second extrait si le premier est inutilisable, puis emploie une voix française de secours si nécessaire. |
+| Retrouver les voix du match, avec l’autorisation des personnes concernées | **Commentateurs du match**, réglage initial. BasketLand essaie un second extrait du locuteur, puis réutilise si nécessaire une voix clonée du même match. Les voix prédéfinies sont réservées au **Duo français**. |
 | Éviter la reprise des timbres ou réduire l’influence de la foule | **Duo français**. Les deux voix de démonstration alternent selon les locuteurs reconnus. Une seule voix est utilisée si un seul locuteur est détecté. |
 | Corriger un nom mal prononcé | Dans **Prononciation des noms**, saisir par exemple `Wemby = Ouèm-bi`, une entrée par ligne. Le nom complet a priorité. L’orthographe des sous-titres ne change pas. |
 
@@ -30,6 +30,9 @@ L’essai fonctionne sur processeur, sans piste de match. Le premier peut
 nécessiter le téléchargement du modèle vocal (environ 1,1 Go). Si un travail
 occupe le serveur, réessayer une fois qu’il est terminé.
 
+Si aucun extrait ne convient, le doublage attend les prochains sous-titres.
+Si aucune voix ne peut être clonée sur tout le match, la VO et les sous-titres
+restent disponibles. On peut alors choisir le **Duo français**.
 Une piste en cours garde ses réglages à la reprise. Sur la fiche du match,
 **Refaire la VF doublée** relit les sous-titres existants avec les nouveaux
 réglages vocaux. Pour un contresens, corriger ou relancer d’abord la traduction.
@@ -42,10 +45,12 @@ conserve l’intonation d’une action forte. Le public et les exclamations
 n’ajoutent plus de gain à la voix. Le même traitement s’applique aux
 essais de prononciation et de correction.
 
-Sur le web et Android TV, le son du match descend à 10 % du volume choisi
-en un quart de seconde avant le commentaire. Il reste à ce niveau pendant
-trois secondes après la phrase. Si la pause se prolonge, le son revient
-progressivement en cinq secondes. Si une nouvelle phrase arrive entre-temps,
+Sur le web et Android TV, le son du match descend par défaut à 30 % du volume
+choisi en un quart de seconde avant le commentaire. Dans le lecteur web,
+**Son de la salle** mémorise le niveau choisi (15 %, 30 % ou 50 %). Le public
+et les commentaires d’origine partagent cette piste. Elle reste au niveau
+choisi pendant une demi-seconde après la phrase. Si la pause se prolonge, le son
+revient progressivement en deux secondes. Si une nouvelle phrase arrive entre-temps,
 le son redescend depuis le niveau atteint. La coupure du son et les
 changements de volume s’appliquent aux deux pistes. Si la VF manque,
 le lecteur rend le son d’origine au volume choisi.

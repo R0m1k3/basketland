@@ -203,14 +203,18 @@ de Software Mansion (CC BY-NC 4.0, usage non commercial). Dans **Paramètres →
 Traduction et voix → Voix du doublage**, un administrateur choisit le mode
 des prochaines pistes et peut [écouter le duo français](public/duo-francais.mp3).
 
-- **Commentateurs du match** conserve le comportement par défaut. Pour chacun
+- **Commentateurs du match** est le mode par défaut. Pour chacun
   des quatre locuteurs au maximum, le serveur cherche un extrait de 3 à 12 s.
   [Whisper Tiny](https://huggingface.co/Systran/faster-whisper-tiny) en vérifie
   la transcription sur le processeur (environ 78 Mo au premier téléchargement).
   Seul le modèle est téléchargé, l’audio reste sur le serveur. Si l’extrait est
   muet, saturé ou mal transcrit, le serveur essaie un autre passage du même
-  locuteur. À défaut, ou si la vérification est indisponible, une voix française
-  prend le relais. Obtenir l’autorisation des personnes avant de reprendre leur timbre.
+  locuteur. En cas d’échec, il réutilise un clone du même match en privilégiant
+  les voix déjà utilisées et l’empreinte la plus proche. Ce choix reste stable
+  à la reprise. Si aucun clone n’est disponible, le doublage attend les prochains
+  sous-titres. Si la traduction se termine sans extrait exploitable, la VO et
+  les sous-titres restent disponibles. Obtenir l’autorisation des personnes
+  avant de reprendre leur timbre.
 - **Duo français** utilise directement les voix féminine et masculine fournies
   avec le modèle. Aucun extrait de clonage n’est prélevé. Le premier locuteur
   reçoit la voix masculine, le deuxième la voix féminine, puis elles alternent.
@@ -227,13 +231,17 @@ utilisation. L’essai laisse les pistes et les réglages enregistrés intacts.
 Le choix reste attaché à la piste quand la génération reprend. Les questions,
 les exclamations et les suspensions de la VO guident la ponctuation envoyée
 à Reverb. Les nouvelles répliques gardent le même niveau sonore cible,
-y compris sur les actions fortes et aux changements de voix. Pour reprendre
-un match déjà traduit, un administrateur peut utiliser
-« Relancer la traduction » puis demander la VF. « Refaire la VF doublée »
-seul reprend le texte existant. Sur le web et sur Android TV, la VO reste
-à 10 % du volume choisi pendant la VF et les pauses courtes. L’ambiance
-revient progressivement pendant les silences prolongés. Sans piste française
-disponible, la VO reprend au volume choisi.
+y compris sur les actions fortes et aux changements de voix. Pour corriger
+une ancienne piste mêlant clones et voix prédéfinies, choisir **Commentateurs
+du match** puis **Refaire la VF doublée** sur la fiche du match. Cette action
+conserve les sous-titres existants.
+
+Sur le web et Android TV, le son du match reste à 30 % du volume choisi
+pendant la VF et remonte progressivement après une demi-seconde de pause.
+Dans le lecteur web, **Son de la salle** permet de choisir 15 %, 30 % ou 50 %.
+Le public et les commentaires d’origine partagent la même piste. Ce réglage
+agit aussi sur les anciennes VF. Sans VF disponible, la VO reprend au volume choisi.
+
 Le doublage utilise la carte de Whisper (`WHISPER_CUDA_DEVICE`) et peut
 suivre les sous-titres du même match dès sa première publication. Cela nécessite
 Whisper Turbo embarqué, deux GPU distincts configurés par numéro et au moins

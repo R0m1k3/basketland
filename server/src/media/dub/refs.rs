@@ -3,8 +3,7 @@
 //! anglaise exacte de l'extrait. Les bornes sont celles du premier et du
 //! dernier mot (jamais un bout de mot voisin : une référence qui déborde fait
 //! prononcer un mot parasite, « Et » ou « Oui », en tête de chaque réplique).
-//! Sans extrait propre, le moteur prend une voix de sa bibliothèque, dont le
-//! genre est estimé d'après la hauteur de la voix (f0 médiane).
+//! Sans extrait propre, le serveur cherche un clone du même match.
 
 use crate::media::commentary_ai::sentence_end;
 

@@ -71,6 +71,7 @@ async fn synthese_par_lots_et_repli_individuel() {
     let _g = LOCK.lock().await;
     for mode in ["yes", "fail"] {
         let t = setup().await;
+        inject_voice(&t);
         set_env("FAKE_VOICE_BATCH", mode);
         let (r, _) = run(&t).await;
         set_env("FAKE_VOICE_BATCH", "no");
@@ -162,7 +163,7 @@ fn dub_deps_with(c: &CommentaryDeps, real: Option<(String, f64)>) -> DubDeps {
     let base = DubDeps::defaults(basketland_server::video::Video::new());
     DubDeps {
         resolve_stream: c.resolve_stream.clone(),
-        // Un vrai son (le sexe de la voix est estimé dessus) : sinus de 150 Hz.
+        // Signal de test pour les extractions du faux moteur.
         extract: Arc::new(move |r| {
             let real = real.clone();
             Box::pin(async move {
@@ -256,6 +257,7 @@ async fn une_traduction_entierement_absente_ne_publie_pas_une_vf_muette() {
     }
     let _g = LOCK.lock().await;
     let t = setup().await;
+    inject_voice(&t);
     let first =
         t.db.with(|c| {
             c.execute(
@@ -313,6 +315,7 @@ async fn double_un_match_traduit_de_bout_en_bout() {
     }
     let _g = LOCK.lock().await;
     let t = setup().await;
+    inject_voice(&t);
     assert_eq!(t.dub.manifest(A).status, "none");
     let (r, events) = run(&t).await;
     let r = r.unwrap();
@@ -373,6 +376,7 @@ async fn effacer_supprime_la_piste_et_les_fichiers() {
     }
     let _g = LOCK.lock().await;
     let t = setup().await;
+    inject_voice(&t);
     let (r, _) = run(&t).await;
     assert!(r.unwrap().ok);
     assert_eq!(t.dub.manifest(A).status, "ready");
@@ -388,6 +392,10 @@ async fn meme_voix_pour_la_passe_entre_deux_troncons_puis_reaction_distincte() {
     }
     let _g = LOCK.lock().await;
     let t = setup().await;
+    // Ce scénario sans enregistrement vérifie les changements de voix du duo.
+    use basketland_server::settings;
+    t.db.with(|c| settings::setting_set(c, settings::keys::DUB_VOICE_MODE, Some("duo")))
+        .unwrap();
     let dir = basketland_server::media::commentary::work_dir(&ok_id(&t.db, A));
     let mut reg = VoiceRegistry::default();
     let labels = reg.label_chunk(
@@ -438,8 +446,7 @@ async fn meme_voix_pour_la_passe_entre_deux_troncons_puis_reaction_distincte() {
     // L'écran laisse 0,1 s entre les deux lignes, la parole s'arrête 0,7 s.
     assert_eq!(key("Il a"), format!("m{A}-s1"));
     assert_eq!(key("le ballon."), format!("m{A}-s0"));
-    // Deux locuteurs sans référence exploitable doivent rester audibles
-    // comme deux voix différentes.
+    // Le duo demandé explicitement garde ses deux timbres.
     for (sp, gender) in [(0, "male"), (1, "female")] {
         assert!(log.iter().any(|op| op["op"] == "preset"
             && op["key"] == format!("m{A}-s{sp}")
@@ -454,6 +461,7 @@ async fn une_replique_qui_deborde_ne_couvre_pas_le_troncon_suivant_apres_un_saut
     }
     let _g = LOCK.lock().await;
     let t = setup().await;
+    inject_voice(&t);
     t.db.with(|c| {
         c.execute("DELETE FROM commentary_cues WHERE match_id = ?1", [A])?;
         c.execute(
@@ -567,6 +575,7 @@ async fn tronçon_retraduit_perd_son_doublage() {
     }
     let _g = LOCK.lock().await;
     let t = setup().await;
+    inject_voice(&t);
     let (r, _) = run(&t).await;
     assert!(r.unwrap().ok);
     let before = t.dub.manifest(A).chunks.len();
@@ -699,12 +708,199 @@ fn inject_references(t: &T, phrase: &str, alternative: Option<&str>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn une_reference_refusee_declenche_un_autre_extrait_puis_le_secours() {
+async fn une_etiquette_sans_extrait_reutilise_le_clone_du_match() {
     if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
         return;
     }
     let _g = LOCK.lock().await;
-    for (alternative, preset) in [
+    let t = setup().await;
+    inject_voice(&t);
+    // Un deuxième numéro est apparu, sans extrait de parole isolé.
+    let registry =
+        basketland_server::media::commentary::work_dir(&ok_id(&t.db, A)).join("voices.json");
+    let mut reg = VoiceRegistry::from_json(
+        &serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap(),
+    );
+    let extra = VoiceTurn {
+        start: 5.0,
+        end: 14.0,
+        emb: vec![0.0, 1.0, 0.0, 0.0],
+    };
+    assert_eq!(reg.label_chunk(1, &[extra]), [Some(1)]);
+    std::fs::write(&registry, reg.to_json().to_string()).unwrap();
+    t.db.with(|c| {
+        c.execute(
+            "UPDATE commentary_cues SET speaker = 1 WHERE match_id = ?1 AND start_ts >= 600",
+            [A],
+        )
+    })
+    .unwrap();
+    // Le spectateur commence au milieu du match, avant de synthétiser la voix 0.
+    set_env("FAKE_VOICE_BATCH", "yes");
+    assert!(run_at(&t, 700.0).await.0.unwrap().ok);
+    let first = ops(&t.log);
+    assert!(
+        !first.iter().any(|op| op["op"] == "preset"),
+        "une voix standard a été ajoutée au clone"
+    );
+    let key = format!("m{A}-s0");
+    let lines: Vec<_> = first
+        .iter()
+        .filter_map(|op| op["lines"].as_array())
+        .flatten()
+        .collect();
+    assert!(lines.len() >= 5 && lines.iter().all(|l| l["key"] == key));
+    // Le deuxième tronçon est corrigé, puis régénéré dans une nouvelle session.
+    set_env("FAKE_VOICE_BATCH", "no");
+    t.db.with(|c| {
+        let seq = c.query_row(
+            "SELECT MIN(seq) FROM commentary_cues WHERE match_id = ?1 AND start_ts >= 600",
+            [A],
+            |r| r.get(0),
+        )?;
+        basketland_server::commentary_db::set_commentary_cue_translation(
+            c,
+            A,
+            seq,
+            "Il remonte le ballon.",
+        )
+    })
+    .unwrap();
+    assert!(run(&t).await.0.unwrap().ok);
+    let after = ops(&t.log);
+    assert!(!after.iter().any(|op| op["op"] == "preset"));
+    assert!(after[first.len()..].iter().any(|op| op["op"] == "synth"
+        && op["key"] == key
+        && op["text"] == "Il remonte le ballon."));
+    let stats =
+        t.db.with(|c| basketland_server::media::dub::recent_dub_runs(c, 5))
+            .unwrap();
+    assert_eq!(stats[0]["voicesCloned"], 1);
+    assert_eq!(stats[0]["voicesPreset"], 0);
+
+    // Ancienne piste mixte : la reprise ne doit pas recharger le timbre standard.
+    t.db.with(|c| {
+        let track = basketland_server::dub_db::get_dub_track(c, A)?.unwrap();
+        let mut state: Value = serde_json::from_str(&track.speakers).unwrap();
+        assert_eq!(state["reuse"]["1"], 0);
+        state.as_object_mut().unwrap().remove("reuse");
+        state["voices"]["1"] = serde_json::json!({"kind": "preset", "gender": "female"});
+        c.execute(
+            "UPDATE dub_tracks SET speakers = ?1 WHERE match_id = ?2",
+            (state.to_string(), A),
+        )?;
+        let seq = c.query_row(
+            "SELECT MIN(seq) FROM commentary_cues WHERE match_id = ?1 AND start_ts >= 600",
+            [A],
+            |r| r.get(0),
+        )?;
+        basketland_server::commentary_db::set_commentary_cue_translation(
+            c,
+            A,
+            seq,
+            "Il remonte la balle.",
+        )
+    })
+    .unwrap();
+    assert!(run(&t).await.0.unwrap().ok);
+    let restored = ops(&t.log);
+    assert!(!restored.iter().any(|op| op["op"] == "preset"));
+    assert!(restored[after.len()..]
+        .iter()
+        .any(|op| op["op"] == "synth" && op["key"] == key && op["text"] == "Il remonte la balle."));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn extrait_inaccessible_conserve_la_relance_reseau() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let mut t = setup().await;
+    inject_voice(&t);
+    t.deps.extract = Arc::new(|_| Box::pin(async { Err("connexion interrompue".into()) }));
+    let outcome = run(&t).await.0.unwrap();
+    assert_eq!(
+        outcome.kind,
+        Some(basketland_server::media::dub::DubFailureKind::Reseau),
+        "{outcome:?}"
+    );
+    assert!(outcome.reason.contains("connexion interrompue"));
+    assert!(t.dub.manifest(A).chunks.is_empty());
+    assert!(!ops(&t.log).iter().any(|op| op["op"] == "preset"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn le_doublage_attend_un_extrait_pendant_la_traduction() {
+    use basketland_server::media::commentary::{CommentaryOutcome, EnqueueOptions};
+    use tokio::sync::Notify;
+
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let t = setup().await;
+    let commentary = t.dub.commentary();
+    let finish = Arc::new(Notify::new());
+    let gate = finish.clone();
+    commentary.set_runner(Some(Arc::new(move |_, _, _, _| {
+        let gate = gate.clone();
+        Box::pin(async move {
+            gate.notified().await;
+            Ok(CommentaryOutcome::ok("fait"))
+        })
+    })));
+    assert!(
+        commentary
+            .enqueue(
+                A,
+                EnqueueOptions {
+                    force: true,
+                    ..Default::default()
+                }
+            )
+            .started
+    );
+    let waiting = Arc::new(Notify::new());
+    let progress = waiting.clone();
+    let job = basketland_server::media::dub::DubJob { match_id: A };
+    let ctl = DubControl::run_to_end();
+    let dub = t.dub.run_dub(
+        &job,
+        Arc::new(move |p| {
+            if p.step.as_deref() == Some("attente d’un extrait de voix exploitable") {
+                progress.notify_one();
+            }
+        }),
+        AbortSignal::new(),
+        &t.deps,
+        &ctl,
+    );
+    let publish = async {
+        waiting.notified().await;
+        assert!(t.dub.manifest(A).chunks.is_empty());
+        inject_voice(&t);
+        finish.notify_one();
+        commentary.idle().await;
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(dub, publish)
+    })
+    .await
+    .unwrap();
+    assert!(result.unwrap().ok);
+    let log = ops(&t.log);
+    assert!(log.iter().any(|op| op["op"] == "voice"));
+    assert!(!log.iter().any(|op| op["op"] == "preset"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn une_reference_refusee_declenche_un_autre_extrait_sans_voix_standard() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    for (alternative, rejected) in [
         ("He was wide open and needed just one more shot.", false),
         (
             "REFUS He was wide open and needed just one more shot.",
@@ -713,23 +909,25 @@ async fn une_reference_refusee_declenche_un_autre_extrait_puis_le_secours() {
     ] {
         let t = setup().await;
         inject_references(&t, &format!("REFUS {GALLO}"), Some(alternative));
-        assert!(run(&t).await.0.unwrap().ok);
+        let outcome = run(&t).await.0.unwrap();
+        assert_eq!(outcome.ok, !rejected);
+        if rejected {
+            assert!(outcome.reason.contains("Aucune voix du match"));
+            assert!(t.dub.manifest(A).chunks.is_empty());
+            assert!(t.dub.commentary().ready(A));
+        }
         let log = ops(&t.log);
         let voices: Vec<_> = log.iter().filter(|op| op["op"] == "voice").collect();
         assert_eq!(voices.len(), 2);
         assert!(voices[0]["text"].as_str().unwrap().starts_with("REFUS"));
         assert_eq!(voices[1]["text"], alternative);
         assert_eq!(voices[0]["key"], voices[1]["key"]);
-        assert_eq!(
-            log.iter()
-                .any(|op| op["op"] == "preset" && op["key"] == voices[0]["key"]),
-            preset
-        );
+        assert!(!log.iter().any(|op| op["op"] == "preset"));
         assert_eq!(
             basketland_server::media::dub::dub_dir(A)
                 .join("refs/s0.ogg")
                 .is_file(),
-            !preset
+            !rejected
         );
     }
 }
@@ -833,6 +1031,7 @@ async fn dossier_de_travail_d_un_match_double_garde_a_l_elagage() {
     }
     let _g = LOCK.lock().await;
     let t = setup().await;
+    inject_voice(&t);
     let (r, _) = run(&t).await;
     assert!(r.unwrap().ok);
     let dir = basketland_server::media::commentary::work_dir(&ok_id(&t.db, A));

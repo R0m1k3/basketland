@@ -204,16 +204,16 @@ class DubSyncTest {
     }
 
     @Test
-    fun duckGainKeepsTheRoomLowThroughPauses() {
+    fun roomReturnsAfterAPlayButNotBetweenWords() {
         val m = listOf(doubleArrayOf(10.0, 12.0))
         assertEquals(1f, DubSync.duckGainAt(9.75, m), 1e-6f)
-        assertEquals(0.55f, DubSync.duckGainAt(9.875, m), 1e-5f)
-        for (i in 0..100) {
-            assertEquals(0.1f, DubSync.duckGainAt(10.0 + i / 20.0, m), 1e-6f)
+        assertEquals(0.65f, DubSync.duckGainAt(9.875, m), 1e-5f)
+        for (i in 0..50) {
+            assertEquals(0.3f, DubSync.duckGainAt(10.0 + i / 20.0, m), 1e-6f)
         }
-        assertEquals(0.19f, DubSync.duckGainAt(17.0, m), 1e-6f)
-        assertEquals(0.595f, DubSync.duckGainAt(18.5, m), 1e-6f)
-        assertEquals(1f, DubSync.duckGainAt(20.0, m), 1e-6f)
+        assertEquals(0.475f, DubSync.duckGainAt(13.0, m), 1e-6f)
+        assertEquals(0.65f, DubSync.duckGainAt(13.5, m), 1e-6f)
+        assertEquals(1f, DubSync.duckGainAt(14.5, m), 1e-6f)
         assertEquals(1f, DubSync.duckGainAt(50.0, m), 1e-6f)
         assertEquals(1f, DubSync.duckGainAt(5.0, emptyList()), 1e-6f)
     }
@@ -221,13 +221,13 @@ class DubSyncTest {
     @Test
     fun nextLineInterruptsRecoveryWithoutJump() {
         val m = DubSync.mergeSpeech(listOf(
-            chunk(0, 0.0, 14.0, 10.0 to 12.0),
-            chunk(1, 14.0, 30.0, 16.25 to 18.0, 21.0 to 22.0),
+            chunk(0, 0.0, 13.0, 10.0 to 12.0),
+            chunk(1, 13.0, 30.0, 13.75 to 18.0, 18.6 to 22.0),
         ))
-        assertEquals(0.145f, DubSync.duckGainAt(16.0, m), 1e-6f)
-        assertEquals(0.1225f, DubSync.duckGainAt(16.125, m), 1e-6f)
-        for (i in 0..115) {
-            assertEquals(0.1f, DubSync.duckGainAt(16.25 + i / 20.0, m), 1e-6f)
+        assertEquals(0.65f, DubSync.duckGainAt(13.5, m), 1e-6f)
+        assertEquals(0.475f, DubSync.duckGainAt(13.625, m), 1e-6f)
+        for (i in 0..165) {
+            assertEquals(0.3f, DubSync.duckGainAt(13.75 + i / 20.0, m), 1e-6f)
         }
         assertEquals(1f, DubSync.duckGainAt(30.0, m), 1e-6f)
     }

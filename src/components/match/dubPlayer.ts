@@ -23,7 +23,7 @@
  * - vitesse ≠ ×1 : la VF se tait (Web Audio n'a pas de correction de
  *   hauteur : la voix accélérée monterait dans les aigus), la VO reste à
  *   plein ; retour à ×1 → resynchronisation et reprise ;
- * - la VO reste à 10 % du volume choisi pendant la VF et ses pauses courtes.
+ * - la VO (salle et commentaires) reste audible sous la VF, à 30 % par défaut.
  *   La salle revient doucement si la pause se prolonge. La vidéo passe par Web Audio
  *   (createMediaElementSource → GainNode) ; à défaut, on joue sur
  *   `video.volume`, toujours restauré ensuite ;
@@ -171,9 +171,10 @@ export const SEEK_REFRESH_MS = 1000;
 /** Tranches décodées gardées en mémoire, au plus. */
 export const MAX_DECODED = 3;
 // Même courbe sur Android TV dans DubSync.kt.
-export const DUCK_LEVEL = 0.1;
+export const DUCK_LEVEL = 0.3;
 export const DUCK_RAMP = 0.25;
-const HOLD = 3;
+const HOLD = 0.5;
+const RELEASE = 2;
 export const DUCK_MERGE_GAP = HOLD + DUCK_RAMP;
 /** La tranche suivante est programmée si elle commence dans moins de… (s). */
 export const QUEUE_HORIZON = 150;
@@ -266,15 +267,14 @@ export function mergeSpeech(intervals: readonly Interval[], gap = DUCK_MERGE_GAP
   return out;
 }
 
-/** Même enveloppe que DubSync sur TV. À la fin d'une phrase, garder la salle
- * discrète 3 s puis lui rendre doucement 10 % de l'écart et enfin le reste. */
-const RETURN_STEPS = [HOLD, HOLD + 2, HOLD + 5];
+/** Ignorer les respirations, mais laisser remonter la salle après l'action. */
+const RETURN_STEPS = [HOLD, HOLD + RELEASE];
 
 function roomGain(elapsed: number, level: number): number {
   const x = elapsed - HOLD;
   if (x <= 0) return level;
-  if (x >= 5) return 1;
-  return level + (1 - level) * (x <= 2 ? 0.05 * x : 0.1 + 0.3 * (x - 2));
+  if (x >= RELEASE) return 1;
+  return level + (1 - level) * (x / RELEASE);
 }
 
 /** Gain exact à la position de lecture, y compris après un saut ou sans Web Audio. */
@@ -407,7 +407,7 @@ export class DubPlayer {
   private readonly manifestUrl: string;
   private readonly createAudioContext: () => AudioContextLike;
   private readonly fetchFn: FetchLike;
-  private readonly duckLevel: number;
+  private duckLevel: number;
   private readonly events: [string, () => void][];
 
   private manifest: DubManifest | null = null;
@@ -516,6 +516,15 @@ export class DubPlayer {
       this.video.volume = volume;
     }
     this.applyDubVolume();
+  }
+
+  /** Ajuster le fond du match sans relancer la VF ni modifier le volume général. */
+  setRoomLevel(level: number) {
+    if (!Number.isFinite(level) || this.destroyed) return;
+    const next = Math.max(0, Math.min(1, level));
+    if (next === this.duckLevel) return;
+    this.duckLevel = next;
+    if (this.enabled) this.applyDuck();
   }
 
   setEnabled(on: boolean) {
@@ -990,7 +999,7 @@ export class DubPlayer {
       const previous = chunkAt(this.manifest?.chunks ?? [], start - 0.01);
       if (previous && previous.idx !== head.chunk.idx) {
         for (const [a, b] of previous.speech) {
-          if (a < start && b > start - (HOLD + 5)) intervals.push([a, Math.min(b, start)]);
+          if (a < start && b > start - (HOLD + RELEASE)) intervals.push([a, Math.min(b, start)]);
         }
       }
     }

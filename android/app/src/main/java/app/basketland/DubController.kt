@@ -20,7 +20,7 @@ import okhttp3.Request
 
 /**
  * VF doublée : voix française de synthèse jouée par un second ExoPlayer (audio seul) calé sur la
- * vidéo, avec la VO baissée à 10 % pendant la parole. Toute la décision est dans [DubSync] ;
+ * vidéo, avec la VO maintenue à 30 % pendant la parole. Toute la décision est dans [DubSync] ;
  * ici, seulement la colle ExoPlayer / réseau / minuteries (fil principal).
  */
 @OptIn(UnstableApi::class)

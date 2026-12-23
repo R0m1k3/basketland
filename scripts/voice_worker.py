@@ -33,7 +33,7 @@ par ligne, une réponse par ligne (même famille que scripts/whisper_worker.py) 
   empreinte (fichier : chemin, taille, date ; start, end, texte) : un `voice`
   identique après redémarrage recharge le fichier sans recalcul.
 - `preset` : voix française fournie avec le modèle (fr_male_standard /
-  fr_female_standard), pour les voix qu'on ne peut pas cloner.
+  fr_female_standard), pour le « Duo français » et les essais de prononciation.
 - `synth` : clé inconnue → ok:false, error "unknown voice" (le serveur renvoie
   alors `voice` ou `preset`). Le wav (mono, 16 bits) est écrit en `<out>.part`
   puis renommé. Toutes les voix visent −19,5 LUFS en mono, avec une
@@ -734,7 +734,7 @@ class Worker:
         else:
             x = y
         # Une référence muette ou tronquée dégraderait toutes les répliques
-        # du match. Son rejet déclenche le repli du serveur sur la bibliothèque.
+        # du match. Son rejet permet au serveur d'essayer un autre extrait.
         check_reference(x, self.sr, original)
         if end - start > REF_WARN:
             log(f"voix {key} : référence de {end - start:.1f} s (idéal 3 à 10 s)")
