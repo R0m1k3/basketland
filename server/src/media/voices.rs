@@ -159,18 +159,22 @@ impl VoiceRegistry {
             .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// Un mot bref peut retrouver une voix connue sans modifier son centre.
-    /// En cas de doute entre deux personnes, garder la prise non attribuée.
-    fn confident_voice(&self, e: &[f32]) -> Option<u32> {
-        let (k, score) = self.nearest(e)?;
-        let other = self
-            .voices
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != k as usize)
-            .map(|(_, v)| dot(&normed(&v.sum), e))
-            .fold(0.0_f32, f32::max);
-        (score >= 0.40 && score - other >= 0.12).then_some(k)
+    fn centers(&self) -> Vec<Vec<f32>> {
+        self.voices.iter().map(|v| normed(&v.sum)).collect()
+    }
+
+    /// Écarter les prises ambiguës, même si les deux scores sont élevés.
+    fn confident_voice(centers: &[Vec<f32>], e: &[f32], minimum: f32) -> Option<u32> {
+        let (mut best, mut score, mut other) = (0, 0.0_f32, 0.0_f32);
+        for (i, center) in centers.iter().enumerate() {
+            let sim = dot(center, e);
+            if sim > score {
+                (best, score, other) = (i as u32, sim, score);
+            } else {
+                other = other.max(sim);
+            }
+        }
+        (score >= minimum && score - other >= 0.12).then_some(best)
     }
 
     fn feed(&mut self, k: u32, center: &[f32], seconds: f64) {
@@ -248,9 +252,10 @@ impl VoiceRegistry {
         }
 
         // 3. Prises de parole courtes (ou restées sans voix) : la plus proche.
+        let centers = self.centers();
         for (i, e) in embs.iter().enumerate() {
             if labels[i].is_none() && !e.is_empty() {
-                labels[i] = self.confident_voice(e);
+                labels[i] = Self::confident_voice(&centers, e, 0.40);
             }
         }
         self.chunks.insert(chunk, labels.clone());
@@ -350,11 +355,14 @@ impl VoiceRegistry {
     }
 
     /// Seconde écoute au doublage, lorsque le registre est plus riche.
-    /// Seules les empreintes initialement inconnues sont réexaminées.
+    /// Conserver les réactions brèves déjà attribuées. Une prise assez longue
+    /// peut changer de numéro si le registre enrichi identifie nettement un
+    /// autre locuteur. Le doublage et le choix des extraits doivent s'accorder.
     pub(crate) fn dub_labels(&self, chunk: usize, turns: &[VoiceTurn]) -> Option<Vec<Option<u32>>> {
         let labels = self
             .chunk_labels(chunk)
             .filter(|l| l.len() == turns.len())?;
+        let centers = self.centers();
         Some(
             labels
                 .iter()
@@ -362,8 +370,11 @@ impl VoiceRegistry {
                 .map(|(label, turn)| {
                     if turn.emb.is_empty() {
                         None
+                    } else if turn.duration() < RELIABLE_SEC && label.is_some() {
+                        *label
                     } else {
-                        label.or_else(|| self.confident_voice(&normed(&turn.emb)))
+                        let minimum = if label.is_some() { KNOWN_SIM } else { 0.40 };
+                        Self::confident_voice(&centers, &normed(&turn.emb), minimum).or(*label)
                     }
                 })
                 .collect(),
@@ -431,9 +442,11 @@ impl VoiceRegistry {
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             let target = match nearest {
                 Some((s, sim)) if sim >= DUB_MERGE_SIM => s,
-                // Une voix déjà confirmée mais très différente ne doit pas
-                // rester collée au premier commentateur dès le premier tronçon.
-                Some((_, sim)) if sim < 0.25 && v.seconds >= NEW_VOICE_SEC && count < max => {
+                // La deuxième voix distincte peut ne faire qu'une intervention
+                // de 4 à 8 s au début. La rattacher à la première serait définitif.
+                Some((_, sim))
+                    if (count == 1 || sim < 0.25) && v.seconds >= NEW_VOICE_SEC && count < max =>
+                {
                     count as u32
                 }
                 _ if v.seconds >= DUB_SMALL_SEC && count < max => count as u32,
@@ -548,7 +561,10 @@ mod tests {
         assert_ne!(map[&0], map[&1]);
         let mut both = emb(0, 0.0);
         both[1] = 1.0;
-        assert_eq!(r.confident_voice(&normed(&both)), None);
+        assert_eq!(
+            VoiceRegistry::confident_voice(&r.centers(), &normed(&both), 0.40),
+            None
+        );
     }
 
     #[test]
@@ -608,6 +624,29 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].emb, vec![0.1, 0.2]);
         assert!(parse_voices(None).is_empty());
+    }
+
+    #[test]
+    fn deux_presentateurs_restent_distincts_apres_une_premiere_reponse_courte() {
+        let mut r = VoiceRegistry::default();
+        let mut reply = turn(15., 20., 1);
+        reply.emb[0] = 0.30;
+        assert_eq!(
+            r.label_chunk(0, &[turn(0., 14., 0), reply.clone()]),
+            [Some(0), Some(1)]
+        );
+        let first = r.dub_speakers(&DubSpeakerMap::new(), DUB_MAX_VOICES);
+        assert_eq!(first[&1], 1);
+        r.label_chunk(1, &[turn(0., 32., 1)]);
+        assert_eq!(r.dub_speakers(&first, DUB_MAX_VOICES), first);
+        // Une ancienne attribution erronée ne doit pas contaminer le clone.
+        r.chunks.insert(2, vec![Some(0), Some(0), None]);
+        let turns = [reply, turn(21., 21.4, 1), turn(22., 26., 0)];
+        assert_eq!(
+            r.dub_labels(2, &turns).unwrap(),
+            [Some(1), Some(0), Some(0)]
+        );
+        assert_eq!(r.chunk_labels(2).unwrap(), [Some(0), Some(0), None]);
     }
 
     #[test]

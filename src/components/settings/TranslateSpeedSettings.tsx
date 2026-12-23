@@ -275,6 +275,15 @@ export default function TranslateSpeedSettings({ initial, runs, dubRuns = [] }: 
                     {r.retakes ? ` · ${r.retakes} ${r.retakes > 1 ? 'reprises vocales retenues' : 'reprise vocale retenue'}` : ''}
                     {r.device ? ` · ${r.device}` : ''}
                   </p>
+                  {r.linesByVoice && Object.keys(r.linesByVoice).length > 0 && (
+                    <p className="mt-1 text-xs tabular-nums text-paper">
+                      {Object.entries(r.linesByVoice).map(([id, n]) =>
+                        `Voix ${Number(id) + 1} · ${n} réplique${n > 1 ? 's' : ''}`
+                      ).join(' / ')}
+                      {Object.values(r.linesByVoice).reduce((sum, n) => sum + n, 0) < r.lines &&
+                        ' (répartition partielle)'}
+                    </p>
+                  )}
                 </div>
                 <dl className="grid grid-cols-3 gap-4 text-xs sm:text-right">
                   <div>

@@ -7,7 +7,7 @@ peut [écouter le duo](../public/duo-francais.mp3) et régler les prochaines pis
 
 | Si vous souhaitez… | Réglage conseillé |
 | --- | --- |
-| Retrouver les voix du match, avec l’autorisation des personnes concernées | **Commentateurs du match**, réglage initial. BasketLand essaie un second extrait du locuteur, puis réutilise si nécessaire une voix clonée du même match. Les voix prédéfinies sont réservées au **Duo français**. |
+| Retrouver les voix du match, avec l’autorisation des personnes concernées | **Commentateurs du match**, réglage initial. BasketLand essaie jusqu’à quatre extraits distincts du locuteur, puis réutilise si nécessaire une voix clonée du même match. Les voix prédéfinies sont réservées au **Duo français**. |
 | Éviter la reprise des timbres ou réduire l’influence de la foule | **Duo français**. Les deux voix de démonstration alternent selon les locuteurs reconnus. Une seule voix est utilisée si un seul locuteur est détecté. |
 | Corriger un nom mal prononcé | Dans **Prononciation des noms**, saisir par exemple `Wemby = Ouèm-bi`, une entrée par ligne. Le nom complet a priorité. L’orthographe des sous-titres ne change pas. |
 
@@ -37,6 +37,20 @@ Une piste en cours garde ses réglages à la reprise. Sur la fiche du match,
 **Refaire la VF doublée** relit les sous-titres existants avec les nouveaux
 réglages vocaux. Pour un contresens, corriger ou relancer d’abord la traduction.
 Pour un essai du début à la fin, choisir un match court dont on peut utiliser le son.
+
+## Vérifier qui parle
+
+Dans **Paramètres → Traduction et voix**, le bilan indique combien de voix
+ont été préparées. Pour les nouveaux doublages, la ligne en dessous détaille
+le nombre de répliques générées avec chaque voix. Un commentateur peut
+parler plusieurs fois de suite. La répartition dépend des interventions
+reconnues dans la VO. Les reprises vocales sont des essais de synthèse
+pour une même réplique et gardent la voix choisie.
+
+Si une ancienne VF donne presque tout le match à une seule voix, choisir
+**Refaire la VF doublée**. BasketLand réexamine les empreintes conservées
+sur la durée parlée de chaque réplique. Il garde les sous-titres et évite
+de changer de voix au milieu d’une phrase.
 
 ## Garder le même volume entre les voix
 

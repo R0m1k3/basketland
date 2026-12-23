@@ -639,6 +639,10 @@ fn inject_voice(t: &T) {
 }
 
 fn inject_references(t: &T, phrase: &str, alternative: Option<&str>) {
+    inject_turns(t, phrase, alternative, false);
+}
+
+fn inject_turns(t: &T, phrase: &str, alternative: Option<&str>, two: bool) {
     let ok = ok_id(&t.db, A);
     let dir = basketland_server::media::commentary::work_dir(&ok);
     let file = std::fs::read_dir(&dir)
@@ -676,7 +680,7 @@ fn inject_references(t: &T, phrase: &str, alternative: Option<&str>) {
             .unwrap()
             .total_cmp(&b["start"].as_f64().unwrap())
     });
-    // Deux prises de parole de la même voix (assez de parole pour devenir un commentateur).
+    // Deux prises de parole, du même commentateur ou de deux présentateurs.
     let turns = [
         VoiceTurn {
             start: 9.9,
@@ -686,7 +690,11 @@ fn inject_references(t: &T, phrase: &str, alternative: Option<&str>) {
         VoiceTurn {
             start: 30.0,
             end: 36.0,
-            emb: vec![1.0, 0.02, 0.0, 0.0],
+            emb: if two {
+                vec![0.0, 1.0, 0.0, 0.0]
+            } else {
+                vec![1.0, 0.02, 0.0, 0.0]
+            },
         },
     ];
     tr.insert(
@@ -696,7 +704,7 @@ fn inject_references(t: &T, phrase: &str, alternative: Option<&str>) {
     std::fs::write(&file, serde_json::to_string(&v).unwrap()).unwrap();
     let mut reg = VoiceRegistry::default();
     let labels = reg.label_chunk(0, &turns);
-    assert_eq!(labels, [Some(0), Some(0)]);
+    assert_eq!(labels, [Some(0), Some(u32::from(two))]);
     std::fs::write(
         dir.join("voices.json"),
         serde_json::to_string(&reg.to_json()).unwrap(),
@@ -705,6 +713,78 @@ fn inject_references(t: &T, phrase: &str, alternative: Option<&str>) {
     // La première réplique (10 s) est dite par cette voix.
     t.db.with(|c| c.execute("UPDATE commentary_cues SET speaker = 0 WHERE match_id = ?1 AND start_ts BETWEEN 9 AND 18", [A]))
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deux_clones_suivent_les_interventions_meme_si_la_premiere_syllabe_manque() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let t = setup().await;
+    inject_turns(
+        &t,
+        GALLO,
+        Some("He was wide open and needed just one more shot."),
+        true,
+    );
+    t.db.with(|c| {
+        c.execute("DELETE FROM commentary_cues WHERE match_id = ?1", [A])?;
+        // Une seule des trois interventions du deuxième est bien étiquetée.
+        c.execute(
+            "INSERT INTO commentary_cues (match_id,seq,start_ts,end_ts,speech_end_ts,text_en,text_fr,untranslated,emphasis,speaker) VALUES
+            (?1,100001,10,12,11.9,'Boston takes the lead.','Boston passe devant.',0,0,0),
+            (?1,100002,29.7,31.8,31.5,'He was wide open.','Il était seul.',0,0,NULL),
+            (?1,100003,32,33.8,33.6,'Look at the screen.','Regardez cet écran.',0,0,0),
+            (?1,100004,34,36,35.9,'What a pass!','Quelle passe !',0,0,1),
+            (?1,100005,44,46,45.9,'Timeout.','Temps mort.',0,0,0)", [A]
+        )
+    }).unwrap();
+    set_env("FAKE_VOICE_BATCH", "yes");
+    let result = run(&t).await.0.unwrap();
+    assert!(result.ok, "{result:?}");
+    let log = ops(&t.log);
+    assert_eq!(log.iter().filter(|op| op["op"] == "voice").count(), 2);
+    assert!(!log.iter().any(|op| op["op"] == "preset"));
+    let keys: Vec<_> = log
+        .iter()
+        .filter_map(|op| op["lines"].as_array())
+        .flatten()
+        .map(|line| line["key"].as_str().unwrap())
+        .collect();
+    let first = format!("m{A}-s0");
+    let second = format!("m{A}-s1");
+    assert_eq!(keys, [&first, &second, &second, &second, &first]);
+    let stats =
+        t.db.with(|c| basketland_server::media::dub::recent_dub_runs(c, 1))
+            .unwrap();
+    assert_eq!(stats[0]["linesByVoice"], serde_json::json!({"0":2, "1":3}));
+
+    // Une ancienne session avait dû emprunter la voix 0, faute d'extrait.
+    // La reprise doit utiliser le deuxième clone désormais disponible.
+    t.db.with(|c| {
+        let track = basketland_server::dub_db::get_dub_track(c, A)?.unwrap();
+        let mut state: Value = serde_json::from_str(&track.speakers).unwrap();
+        state["voices"].as_object_mut().unwrap().remove("1");
+        state["reuse"] = serde_json::json!({"1":0});
+        c.execute(
+            "UPDATE dub_tracks SET speakers = ?1 WHERE match_id = ?2",
+            (state.to_string(), A),
+        )?;
+        basketland_server::commentary_db::set_commentary_cue_translation(
+            c,
+            A,
+            100002,
+            "Il est tout seul.",
+        )
+    })
+    .unwrap();
+    set_env("FAKE_VOICE_BATCH", "no");
+    assert!(run(&t).await.0.unwrap().ok);
+    let resumed = ops(&t.log);
+    assert!(resumed[log.len()..]
+        .iter()
+        .any(|op| op["op"] == "synth" && op["key"] == second && op["text"] == "Il est tout seul."));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -830,8 +910,56 @@ async fn extrait_inaccessible_conserve_la_relance_reseau() {
     assert!(!ops(&t.log).iter().any(|op| op["op"] == "preset"));
 }
 
+const REPLY: &str = "Right. He was wide open and needed just one more shot.";
+
+fn ajouter_reponse(t: &T, phrase: &str) {
+    inject_turns(t, GALLO, Some(phrase), true);
+    t.db.with(|c| c.execute(
+        "INSERT INTO commentary_cues (match_id,seq,start_ts,end_ts,speech_end_ts,text_en,text_fr,untranslated,emphasis,speaker) VALUES
+         (?1,199999,30,31,30.7,'Right.','Exactement.',0,0,1)", [A],
+    )).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn une_coupure_reseau_pendant_le_second_clonage_ne_lui_donne_pas_la_premiere_voix() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let mut t = setup().await;
+    ajouter_reponse(&t, REPLY);
+    let extract = t.deps.extract.clone();
+    t.deps.extract = Arc::new(move |r| {
+        if (28.0..36.0).contains(&r.start) {
+            Box::pin(async { Err("coupure".into()) })
+        } else {
+            extract(r)
+        }
+    });
+    let outcome = run(&t).await.0.unwrap();
+    assert_eq!(
+        outcome.kind,
+        Some(basketland_server::media::dub::DubFailureKind::Reseau)
+    );
+    let log = ops(&t.log);
+    assert!(log.iter().any(|op| op["op"] == "voice"));
+    assert!(!log
+        .iter()
+        .any(|op| op["op"] == "synth" || op["op"] == "preset"));
+    assert!(t.dub.manifest(A).chunks.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn le_doublage_attend_un_extrait_pendant_la_traduction() {
+    attendre_extrait(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn le_premier_clone_ne_remplace_pas_le_second_pendant_la_traduction() {
+    attendre_extrait(true).await;
+}
+
+async fn attendre_extrait(second: bool) {
     use basketland_server::media::commentary::{CommentaryOutcome, EnqueueOptions};
     use tokio::sync::Notify;
 
@@ -840,6 +968,9 @@ async fn le_doublage_attend_un_extrait_pendant_la_traduction() {
     }
     let _g = LOCK.lock().await;
     let t = setup().await;
+    if second {
+        ajouter_reponse(&t, "Right.");
+    }
     let commentary = t.dub.commentary();
     let finish = Arc::new(Notify::new());
     let gate = finish.clone();
@@ -879,7 +1010,11 @@ async fn le_doublage_attend_un_extrait_pendant_la_traduction() {
     let publish = async {
         waiting.notified().await;
         assert!(t.dub.manifest(A).chunks.is_empty());
-        inject_voice(&t);
+        if second {
+            inject_turns(&t, GALLO, Some(REPLY), true);
+        } else {
+            inject_voice(&t);
+        }
         finish.notify_one();
         commentary.idle().await;
     };
@@ -892,6 +1027,11 @@ async fn le_doublage_attend_un_extrait_pendant_la_traduction() {
     let log = ops(&t.log);
     assert!(log.iter().any(|op| op["op"] == "voice"));
     assert!(!log.iter().any(|op| op["op"] == "preset"));
+    if second {
+        assert!(log.iter().any(|op| op["op"] == "synth"
+            && op["key"] == format!("m{A}-s1")
+            && op["text"] == "Exactement."));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

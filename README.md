@@ -208,11 +208,13 @@ des prochaines pistes et peut [écouter le duo français](public/duo-francais.mp
   [Whisper Tiny](https://huggingface.co/Systran/faster-whisper-tiny) en vérifie
   la transcription sur le processeur (environ 78 Mo au premier téléchargement).
   Seul le modèle est téléchargé, l’audio reste sur le serveur. Si l’extrait est
-  muet, saturé ou mal transcrit, le serveur essaie un autre passage du même
-  locuteur. En cas d’échec, il réutilise un clone du même match en privilégiant
-  les voix déjà utilisées et l’empreinte la plus proche. Ce choix reste stable
-  à la reprise. Si aucun clone n’est disponible, le doublage attend les prochains
-  sous-titres. Si la traduction se termine sans extrait exploitable, la VO et
+  muet, saturé ou mal transcrit, le serveur essaie jusqu’à quatre passages
+  distincts de cette personne. Si l’un des deux premiers commentateurs n’a
+  pas encore d’extrait utilisable, le doublage attend la suite de la traduction.
+  À la reprise, il cherche à nouveau la voix de chaque commentateur qui avait
+  dû emprunter celle d’un autre. En dernier recours, il réutilise un clone
+  du même match en privilégiant les voix déjà utilisées et l’empreinte
+  la plus proche. Si la traduction se termine sans aucun extrait exploitable, la VO et
   les sous-titres restent disponibles. Obtenir l’autorisation des personnes
   avant de reprendre leur timbre.
 - **Duo français** utilise directement les voix féminine et masculine fournies
@@ -709,8 +711,10 @@ sont traduits dans le désordre. Le modèle de segmentation
 repère aussi les changements de voix sans pause et les chevauchements. Les
 plages mixtes sont exclues des références de clonage. Ce traitement local
 conserve une transcription unique. Il ne reconstitue pas les mots couverts
-par une autre voix. Le doublage réexamine les empreintes inconnues avec le
-registre disponible, sans les réutiliser pour entraîner les voix. Des fragments
+par une autre voix. Le doublage compare les empreintes au registre disponible
+et tient compte de la durée de parole de chacun entre le début et le dernier
+mot du sous-titre. Une majorité nette peut corriger une attribution erronée
+pour la VF sans modifier les sous-titres. Des fragments
 qui s’enchaînent au milieu d’une phrase gardent sa première voix reconnue,
 même à la jonction de deux tronçons déjà traduits. Une fin de phrase,
 une pause nette ou une intervention comme « Yes! » permettent à l’autre

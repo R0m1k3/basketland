@@ -6,6 +6,7 @@
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 pub fn dub_stats_key(match_id: i64) -> String {
     format!("dub-stats:{match_id}")
@@ -15,6 +16,8 @@ pub fn dub_stats_key(match_id: i64) -> String {
 pub struct DubStats {
     /// Répliques (groupes de sous-titres) dites.
     pub lines: u64,
+    /// Clé réellement utilisée pour la synthèse, y compris les répliques par lots.
+    pub lines_by_voice: BTreeMap<u32, u64>,
     /// Durée de voix générée (s), avant calage.
     pub voice_sec: f64,
     /// Temps passé à synthétiser (s).
@@ -45,6 +48,9 @@ impl DubStats {
 
     pub fn add(&mut self, o: &DubStats) {
         self.lines += o.lines;
+        for (&voice, &lines) in &o.lines_by_voice {
+            *self.lines_by_voice.entry(voice).or_default() += lines;
+        }
         self.voice_sec += o.voice_sec;
         self.compute_sec += o.compute_sec;
         self.mix_sec += o.mix_sec;
@@ -64,6 +70,7 @@ impl DubStats {
         let n = |k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0);
         DubStats {
             lines: n("lines") as u64,
+            lines_by_voice: serde_json::from_value(v["linesByVoice"].clone()).unwrap_or_default(),
             voice_sec: n("voiceSeconds"),
             compute_sec: n("computeSeconds"),
             mix_sec: n("mixSeconds"),
@@ -85,6 +92,7 @@ impl DubStats {
         json!({
             "label": label,
             "lines": self.lines,
+            "linesByVoice": self.lines_by_voice,
             "voiceSeconds": r1(self.voice_sec),
             "computeSeconds": r1(self.compute_sec),
             "mixSeconds": r1(self.mix_sec),
@@ -143,6 +151,7 @@ mod tests {
     fn bilan_cumule_et_vitesse() {
         let mut a = DubStats {
             lines: 10,
+            lines_by_voice: BTreeMap::from([(0, 7), (1, 3)]),
             voice_sec: 60.0,
             compute_sec: 30.0,
             accelerated: 3,
@@ -152,6 +161,7 @@ mod tests {
         };
         a.add(&DubStats {
             lines: 5,
+            lines_by_voice: BTreeMap::from([(1, 5)]),
             voice_sec: 30.0,
             compute_sec: 30.0,
             voices_cloned: 2,
@@ -162,6 +172,13 @@ mod tests {
         assert_eq!(a.speed(), Some(1.5));
         let v = a.to_json("A @ B", 10.0, false, "cuda");
         assert_eq!(DubStats::from_json(&v).lines, 15);
+        assert_eq!(
+            DubStats::from_json(&v).lines_by_voice,
+            BTreeMap::from([(0, 7), (1, 8)])
+        );
+        assert!(DubStats::from_json(&json!({"lines": 2}))
+            .lines_by_voice
+            .is_empty());
         assert_eq!(DubStats::from_json(&v).retakes, 3);
         assert_eq!(DubStats::from_json(&json!({"lines": 2})).retakes, 0);
         assert_eq!(v["voicesCloned"], 2);

@@ -285,6 +285,8 @@ export interface DubRun {
   label: string | null;
   /** Répliques dites. */
   lines: number;
+  /** Répliques générées par voix depuis le début de ce doublage. */
+  linesByVoice?: Record<string, number>;
   /** Secondes de voix synthétisées. */
   voiceSeconds: number;
   computeSeconds: number;
