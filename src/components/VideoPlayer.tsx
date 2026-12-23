@@ -41,6 +41,8 @@ interface Props {
   durationHint?: number | null;
   /** Identifiant du match : sert à la VF doublée (manifeste /api/matches/[id]/dub). */
   matchId?: number;
+  /** Une correction de sous-titre peut avoir retiré le son d’un tronçon. */
+  dubRevision?: number;
 }
 
 type SubSize = 'S' | 'M' | 'L' | 'XL';
@@ -192,7 +194,7 @@ function errorMessage(data: ErrorData): string {
  * Aucune donnée temporelle ne passe par l'état React de ce composant : la
  * barre de progression et le chrono s'abonnent à l'horloge `Playback`.
  */
-export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAbbr, homeAbbr, durationHint, matchId }: Props) {
+export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAbbr, homeAbbr, durationHint, matchId, dubRevision }: Props) {
   const playback = usePlayback();
   const shellRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -232,7 +234,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
   // VF doublée (voix française de synthèse) : indépendante des sous-titres. Jouée d'office dès
   // qu'elle est prête ; le choix « VO » est mémorisé (bl:dub = 0).
   const [dubOn, setDubOn] = useState(true);
-  const { state: dub, unlock: unlockDub } = useDubPlayer(videoRef, matchId ?? null, dubOn);
+  const { state: dub, unlock: unlockDub, getVolume, setVolume: changeVolume } = useDubPlayer(videoRef, matchId ?? null, dubOn, dubRevision);
   // Appli TV : télécommande (le cadre du lecteur prend le focus, voir plus bas).
   const [tv, setTv] = useState(false);
   useEffect(() => setTv(isTvApp()), []);
@@ -562,7 +564,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     const onEnded = () => setEnded(true);
     const onVolume = () => {
       setMuted(v.muted);
-      setVolume(v.volume);
+      setVolume(getVolume());
     };
     const onError = () => {
       const code = v.error?.code;
@@ -600,7 +602,7 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
       v.removeEventListener('error', onError);
       v.removeEventListener('timeupdate', onTimeUpdate);
     };
-  }, [posKey, reportStart]);
+  }, [posKey, reportStart, getVolume]);
 
   useEffect(() => {
     const onFs = () => setFullscreen(document.fullscreenElement === shellRef.current);
@@ -773,6 +775,13 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
     },
     [unlockDub],
   );
+
+  // Réécouter une phrase dans l'une ou l'autre langue. Le geste de
+  // l'administrateur autorise le son, sans enregistrer le choix pour les autres matchs.
+  useEffect(() => playback.onReviewVoice((on) => {
+    if (on) unlockDub(true);
+    setDubOn(on);
+  }), [playback, unlockDub]);
 
   const chooseSpeed = useCallback((s: number) => {
     setSpeed(s);
@@ -1164,8 +1173,10 @@ export default function VideoPlayer({ kind, src, subtitles, markers = [], awayAb
                 onChange={(e) => {
                   const v = videoRef.current;
                   if (!v) return;
-                  v.volume = Number(e.target.value);
-                  v.muted = v.volume === 0;
+                  const level = Number(e.target.value);
+                  changeVolume(level);
+                  setVolume(getVolume());
+                  v.muted = level === 0;
                 }}
                 className="player-volume hidden w-0 opacity-0 transition-all duration-200 group-hover/vol:w-20 group-hover/vol:opacity-100 focus-visible:w-20 focus-visible:opacity-100 sm:block"
                 aria-label="Volume"

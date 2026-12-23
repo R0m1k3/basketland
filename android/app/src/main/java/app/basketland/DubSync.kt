@@ -17,6 +17,9 @@ data class DubChunk(
     val url: String,
     /** Intervalles (temps vidéo) où la voix française parle. */
     val speech: List<DoubleArray>,
+    /** Bornes du fichier avant de retirer le silence commun à deux tranches. */
+    val fileStart: Double = start,
+    val fileEnd: Double = end,
 )
 
 data class DubManifest(val status: String, val chunks: List<DubChunk>) {
@@ -59,6 +62,7 @@ data class DubManifest(val status: String, val chunks: List<DubChunk>) {
                 }
             }
             chunks.sortBy { it.start }
+            DubSync.alignSilence(chunks)
             return DubManifest(o.optString("status", "none"), chunks)
         }
 
@@ -89,6 +93,22 @@ sealed class SyncDecision {
     data class Steady(val play: Boolean) : SyncDecision()
 }
 
+/** Une erreur réseau ou de décodage ne doit pas relancer le même fichier
+ * quatre fois par seconde. Une nouvelle version de la tranche, ou un saut
+ * ailleurs dans le match, reste immédiatement accessible. */
+internal class DubRetry {
+    private var failedUrl: String? = null
+    private var retryAt = 0L
+
+    fun failed(url: String, nowMs: Long) {
+        failedUrl = url
+        retryAt = nowMs + 5_000L
+    }
+
+    fun blocked(url: String, nowMs: Long): Boolean =
+        failedUrl == url && nowMs < retryAt
+}
+
 /** Ce que le lecteur sait à l'instant du calage. */
 data class SyncInput(
     val videoSec: Double,
@@ -102,13 +122,16 @@ data class SyncInput(
     val audioSec: Double?,
     /** L'audio a assez de tampon (sinon on ne juge pas la dérive). */
     val audioReady: Boolean,
+    /** Fichiers effectivement enchaînés par le lecteur audio. */
+    val playlist: List<DubChunk> = emptyList(),
 )
 
 object DubSync {
     const val DRIFT_MAX = 0.15
-    const val DUCK_LEVEL = 0.2f
-    const val DUCK_RAMP = 0.15
-    const val DUCK_MERGE_GAP = 0.5
+    const val DUCK_LEVEL = 0.1f
+    const val DUCK_RAMP = 0.25
+    private const val HOLD = 3.0
+    const val DUCK_MERGE_GAP = HOLD + DUCK_RAMP
     const val POLL_MS = 15_000L
     const val SEEK_POLL_MS = 1_000L
     /** Tranches chargées d'avance dans la playlist de l'audio (la courante comprise). */
@@ -121,6 +144,29 @@ object DubSync {
     /** Tranche qui couvre [t] (start ≤ t < end) ; la dernière commencée en cas de recouvrement. */
     fun chunkAt(chunks: List<DubChunk>, t: Double): DubChunk? =
         chunks.lastOrNull { it.start <= t && t < it.end }
+
+    /** Contrairement au web, ExoPlayer lit les fichiers bout à bout. Si une
+     * phrase commence avant la frontière théorique, il rejouerait le silence
+     * précédent avant de décaler la voix ou de recharger la suite. Raccorder
+     * uniquement dans un blanc connu, avec 20 ms de garde autour des mots. */
+    internal fun alignSilence(chunks: MutableList<DubChunk>) {
+        for (i in 1 until chunks.size) {
+            val a = chunks[i - 1]
+            val b = chunks[i]
+            if (b.start >= a.end || b.start <= a.start || b.end <= a.end) continue
+            val lastWord = a.speech.maxOfOrNull { it[1] } ?: continue
+            val firstWord = b.speech.minOfOrNull { it[0] } ?: continue
+            val split = when {
+                lastWord + 0.02 <= b.start -> b.start
+                firstWord - 0.02 >= a.end -> a.end
+                lastWord + 0.04 <= firstWord -> (lastWord + firstWord) / 2
+                else -> continue
+            }
+            if (split !in b.start..a.end) continue
+            chunks[i - 1] = a.copy(end = split)
+            chunks[i] = b.copy(start = split)
+        }
+    }
 
     /** [first] puis les tranches qui la prolongent sans trou. */
     fun playlistFrom(chunks: List<DubChunk>, first: DubChunk): List<DubChunk> {
@@ -135,11 +181,49 @@ object DubSync {
         return out
     }
 
+    /** Un texte corrigé garde son numéro de tranche mais change d'URL.
+     * null conserve la file, une liste vide l'invalide, sinon seule la
+     * suite change. Ne jamais interrompre la phrase en cours pour la suite. */
+    fun revisedPlaylist(loaded: List<DubChunk>, index: Int, chunks: List<DubChunk>): List<DubChunk>? {
+        if (loaded.isEmpty()) return null
+        val current = loaded.getOrNull(index) ?: return emptyList()
+        fun DubChunk.sameAudio(other: DubChunk) =
+            idx == other.idx && url == other.url && start == other.start && end == other.end &&
+                fileStart == other.fileStart && fileEnd == other.fileEnd
+        val live = chunks.firstOrNull { it.sameAudio(current) } ?: return emptyList()
+        val next = loaded.take(index) + playlistFrom(chunks, live).take(MAX_PLAYLIST - index)
+        if (next.size == loaded.size && next.indices.all { next[it].sameAudio(loaded[it]) }) return null
+        return next
+    }
+
+    /** Temps réellement entendu sur la piste française. Pendant un
+     * rechargement, une perte de focus ou un recalage, laisser la VO à plein. */
+    fun audibleAt(
+        videoSec: Double,
+        videoPlaying: Boolean,
+        audio: DubChunk?,
+        offsetSec: Double,
+        audioPlaying: Boolean,
+    ): Double? {
+        if (!videoPlaying || !audioPlaying || audio == null || offsetSec < 0.0) return null
+        val t = audio.start + offsetSec
+        return t.takeIf { it < audio.end && abs(it - videoSec) <= DRIFT_MAX }
+    }
+
     fun decide(i: SyncInput): SyncDecision {
         if (!isNormalRate(i.speed)) return SyncDecision.Silent
         val c = chunkAt(i.chunks, i.videoSec) ?: return SyncDecision.Silent
         val offset = (i.videoSec - c.start).coerceAtLeast(0.0)
         if (i.audioChunkIdx != c.idx || i.audioSec == null) {
+            // À la jonction, l'un des deux lecteurs peut avoir quelques ms
+            // d'avance. Recharger la même suite couperait le premier mot.
+            if (i.videoPlaying && i.audioReady && i.audioSec != null &&
+                abs(i.audioSec - i.videoSec) <= DRIFT_MAX &&
+                i.playlist.any { it.idx == i.audioChunkIdx } &&
+                i.playlist.any { it.idx == c.idx && it.url == c.url }
+            ) {
+                return SyncDecision.Steady(true)
+            }
             return SyncDecision.Load(playlistFrom(i.chunks, c), offset, i.videoPlaying)
         }
         if (i.audioReady && abs(i.audioSec - i.videoSec) > DRIFT_MAX) {
@@ -160,35 +244,43 @@ object DubSync {
         return out
     }
 
-    /**
-     * Gain de la VO à l'instant [t] (1 = plein) : rampe descendante sur les [ramp] s AVANT chaque
-     * phrase, [level] pendant, rampe montante sur les [ramp] s APRÈS. [merged] : sortie de [mergeSpeech].
-     */
+    /** Enveloppe commune avec le lecteur web. La salle reste discrète pendant les pauses
+     * brèves, puis récupère doucement 10 % de l'écart et enfin le reste. */
+    private fun roomGain(elapsed: Double, level: Float): Float {
+        val x = elapsed - HOLD
+        if (x <= 0) return level
+        if (x >= 5) return 1f
+        val ratio = if (x <= 2) 0.05 * x else 0.1 + 0.3 * (x - 2)
+        return level + (1f - level) * ratio.toFloat()
+    }
+
+    /** À chaque reprise, repartir du niveau réellement atteint dans la pause. */
     fun duckGainAt(t: Double, merged: List<DoubleArray>, level: Float = DUCK_LEVEL, ramp: Double = DUCK_RAMP): Float {
-        var g = 1f
+        var prev = Double.NEGATIVE_INFINITY
         for (s in merged) {
             val a = s[0]
             val b = s[1]
-            if (a - ramp > t) break
-            val v = when {
-                t < a -> 1f - (1f - level) * ((t - (a - ramp)) / ramp).toFloat()
-                t <= b -> level
-                t < b + ramp -> level + (1f - level) * ((t - b) / ramp).toFloat()
-                else -> 1f
+            if (t < a) {
+                val start = maxOf(prev, a - ramp)
+                if (t <= start) return roomGain(t - prev, level)
+                val from = roomGain(start - prev, level)
+                return level + (from - level) * ((a - t) / (a - start)).toFloat()
             }
-            if (v < g) g = v
+            if (t <= b) return level
+            prev = b
         }
-        return g
+        return roomGain(t - prev, level)
     }
 
     /** Adresse du manifeste ; `?t=` (signe de vie du spectateur) seulement quand la vidéo joue. */
     fun manifestUrl(base: String, videoSec: Double, playing: Boolean): String =
         if (playing) "$base${if (base.contains('?')) '&' else '?'}t=${"%.1f".format(java.util.Locale.ROOT, videoSec.coerceAtLeast(0.0))}" else base
 
-    /** Délai avant la prochaine interrogation ; null = manifeste complet, on arrête. */
+    /** Une piste terminée peut avoir été corrigée. La relire après un
+     * déplacement du spectateur, sans interrogation périodique en continu. */
     fun nextPollDelayMs(m: DubManifest?, afterSeek: Boolean): Long? = when {
-        m != null && m.ready -> null
         afterSeek -> SEEK_POLL_MS
+        m != null && m.ready -> null
         else -> POLL_MS
     }
 }

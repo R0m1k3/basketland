@@ -23,9 +23,8 @@
  * - vitesse ≠ ×1 : la VF se tait (Web Audio n'a pas de correction de
  *   hauteur : la voix accélérée monterait dans les aigus), la VO reste à
  *   plein ; retour à ×1 → resynchronisation et reprise ;
- * - pendant la parole française (`speech`), le son ORIGINAL baisse à 20 %
- *   du volume choisi (rampes de 150 ms) ; entre deux phrases, l'ambiance de
- *   la salle revient à plein. Pour cela l'élément vidéo passe par Web Audio
+ * - la VO reste à 10 % du volume choisi pendant la VF et ses pauses courtes.
+ *   La salle revient doucement si la pause se prolonge. La vidéo passe par Web Audio
  *   (createMediaElementSource → GainNode) ; à défaut, on joue sur
  *   `video.volume`, toujours restauré ensuite ;
  * - le manifeste porte `?t=<position>` seulement quand la VF doublée est
@@ -171,12 +170,11 @@ export const IDLE_REFRESH_MS = 60_000;
 export const SEEK_REFRESH_MS = 1000;
 /** Tranches décodées gardées en mémoire, au plus. */
 export const MAX_DECODED = 3;
-/** VO à 20 % du volume choisi pendant la parole française. */
-export const DUCK_LEVEL = 0.2;
-/** Durée des rampes de baisse / remontée de la VO (s). */
-export const DUCK_RAMP = 0.15;
-/** Deux phrases séparées de moins de 0,5 s : la VO reste baissée entre les deux (pas de « pompage »). */
-export const DUCK_MERGE_GAP = 0.5;
+// Même courbe sur Android TV dans DubSync.kt.
+export const DUCK_LEVEL = 0.1;
+export const DUCK_RAMP = 0.25;
+const HOLD = 3;
+export const DUCK_MERGE_GAP = HOLD + DUCK_RAMP;
 /** La tranche suivante est programmée si elle commence dans moins de… (s). */
 export const QUEUE_HORIZON = 150;
 /** Fondu d'entrée / de sortie d'une source (évite les clics). */
@@ -268,32 +266,51 @@ export function mergeSpeech(intervals: readonly Interval[], gap = DUCK_MERGE_GAP
   return out;
 }
 
-/**
- * Gain de la VO à l'instant `t` (1 = volume choisi) : rampe descendante sur
- * les `ramp` secondes AVANT chaque phrase, `level` pendant, rampe montante
- * sur les `ramp` secondes APRÈS. `merged` : sortie de mergeSpeech.
- */
-export function duckGainAt(t: number, merged: readonly Interval[], level = DUCK_LEVEL, ramp = DUCK_RAMP): number {
-  let g = 1;
-  for (const [a, b] of merged) {
-    if (a - ramp > t) break;
-    let v = 1;
-    if (t < a) v = 1 - ((1 - level) * (t - (a - ramp))) / ramp;
-    else if (t <= b) v = level;
-    else if (t < b + ramp) v = level + ((1 - level) * (t - b)) / ramp;
-    g = Math.min(g, v);
-  }
-  return g;
+/** Même enveloppe que DubSync sur TV. À la fin d'une phrase, garder la salle
+ * discrète 3 s puis lui rendre doucement 10 % de l'écart et enfin le reste. */
+const RETURN_STEPS = [HOLD, HOLD + 2, HOLD + 5];
+
+function roomGain(elapsed: number, level: number): number {
+  const x = elapsed - HOLD;
+  if (x <= 0) return level;
+  if (x >= 5) return 1;
+  return level + (1 - level) * (x <= 2 ? 0.05 * x : 0.1 + 0.3 * (x - 2));
 }
 
-/** Points de passage du gain de la VO (rampes linéaires entre deux points). */
+/** Gain exact à la position de lecture, y compris après un saut ou sans Web Audio. */
+export function duckGainAt(t: number, merged: readonly Interval[], level = DUCK_LEVEL, ramp = DUCK_RAMP): number {
+  let prev = -Infinity;
+  for (const [a, b] of merged) {
+    if (t < a) {
+      // La descente repart du niveau réellement atteint dans la pause.
+      const start = Math.max(prev, a - ramp);
+      if (t <= start) return roomGain(t - prev, level);
+      const from = roomGain(start - prev, level);
+      return level + ((from - level) * (a - t)) / (a - start);
+    }
+    if (t <= b) return level;
+    prev = b;
+  }
+  return roomGain(t - prev, level);
+}
+
+/** Points de passage Web Audio. Interrompre la remontée avant la réplique suivante. */
 export function duckPoints(merged: readonly Interval[], level = DUCK_LEVEL, ramp = DUCK_RAMP): { t: number; gain: number }[] {
-  return merged.flatMap(([a, b]) => [
-    { t: a - ramp, gain: 1 },
-    { t: a, gain: level },
-    { t: b, gain: level },
-    { t: b + ramp, gain: 1 },
-  ]);
+  const out: { t: number; gain: number }[] = [];
+  if (!merged.length) return out;
+  out.push({ t: merged[0][0] - ramp, gain: 1 });
+  for (let i = 0; i < merged.length; i++) {
+    const [a, b] = merged[i];
+    out.push({ t: a, gain: level }, { t: b, gain: level });
+    const next = merged[i + 1];
+    const end = next ? Math.max(b, next[0] - ramp) : Infinity;
+    for (const step of RETURN_STEPS) {
+      if (b + step >= end) break;
+      out.push({ t: b + step, gain: roomGain(step, level) });
+    }
+    if (next && end > b) out.push({ t: end, gain: roomGain(end - b, level) });
+  }
+  return out;
 }
 
 /**
@@ -401,6 +418,7 @@ export class DubPlayer {
   private dubVolumeApplied = -1;
   private buffers = new Map<string, BufferEntry>();
   private scheduled: Scheduled[] = [];
+  private fading: Scheduled | null = null;
   private mapping: Mapping | null = null;
   /** Intervalles de parole (fusionnés) des sources programmées. */
   private duckIntervals: Interval[] = [];
@@ -440,7 +458,7 @@ export class DubPlayer {
       ['ratechange', this.onRateChange],
       ['ended', this.onStop],
       ['emptied', this.onStop],
-      ['volumechange', this.onVolumeChange],
+      ['volumechange', this.syncVolume],
       ['timeupdate', this.onTimeUpdate],
     ];
     for (const [type, fn] of this.events) this.video.addEventListener(type, fn);
@@ -479,6 +497,25 @@ export class DubPlayer {
       }
     }
     this.onCtxState();
+  }
+
+  /** Le curseur doit indiquer le niveau choisi, même si la VO est atténuée via video.volume. */
+  getVolume(): number {
+    return this.ownVolume !== null && Math.abs(this.video.volume - this.ownVolume) < 1e-6
+      ? this.userVolume
+      : this.video.volume;
+  }
+
+  setVolume(volume: number) {
+    this.userVolume = volume;
+    if (this.enabled && this.graph && !this.graph.route && this.duckIntervals.length) {
+      // Ne pas faire entendre la VO à plein volume jusqu'au prochain tick.
+      this.applyOriginalVolume();
+    } else {
+      this.ownVolume = null;
+      this.video.volume = volume;
+    }
+    this.applyDubVolume();
   }
 
   setEnabled(on: boolean) {
@@ -630,17 +667,6 @@ export class DubPlayer {
 
   private onStop = () => this.stopAll();
 
-  private onVolumeChange = () => {
-    const v = this.video;
-    if (this.ownVolume === null || Math.abs(v.volume - this.ownVolume) > 1e-6) {
-      // Changement venu de l'utilisateur (curseur, touche M) : c'est la référence.
-      this.userVolume = v.volume;
-      this.ownVolume = null;
-    }
-    this.applyDubVolume();
-    if (this.graph && !this.graph.route) this.fallbackDuck();
-  };
-
   private onTimeUpdate = () => this.publish();
 
   private onCtxState = () => {
@@ -716,7 +742,7 @@ export class DubPlayer {
         }
       }
     }
-    if (!g.route && !this.duckTimer) this.duckTimer = setInterval(this.fallbackDuck, FALLBACK_DUCK_MS);
+    if (!g.route && !this.duckTimer) this.duckTimer = setInterval(this.syncVolume, FALLBACK_DUCK_MS);
   }
 
   private stopDuckLoop() {
@@ -737,23 +763,29 @@ export class DubPlayer {
     this.dubGain.gain.setTargetAtTime(target, this.graph.ctx.currentTime, 0.02);
   }
 
-  /** Repli sans Web Audio : la VO baisse par `video.volume` (le volume choisi est mémorisé). */
-  private fallbackDuck = () => {
+  /** Le navigateur peut livrer `volumechange` après la minuterie ou le retour
+   * en VO. Relire le réglage avant d'écrire, en distinguant notre propre baisse. */
+  private syncVolume = () => {
+    this.userVolume = this.getVolume();
+    this.applyDubVolume();
     const g = this.graph;
     if (!g || g.route || !this.enabled) return;
-    const v = this.video;
-    const gain = this.duckIntervals.length ? duckGainAt(v.currentTime, this.duckIntervals, this.duckLevel, DUCK_RAMP) : 1;
-    if (gain === 1 && this.ownVolume === null) return;
-    const target = this.userVolume * gain;
-    if (Math.abs(v.volume - target) < 0.002) return;
-    this.ownVolume = target;
-    v.volume = target;
+    if (this.duckIntervals.length || this.ownVolume !== null) this.applyOriginalVolume();
   };
+
+  private applyOriginalVolume() {
+    const v = this.video;
+    const gain = duckGainAt(v.currentTime, this.duckIntervals, this.duckLevel);
+    const target = this.userVolume * gain;
+    this.ownVolume = gain === 1 ? null : target;
+    if (v.volume !== target) v.volume = target;
+  }
 
   private restoreVolume() {
     if (this.ownVolume === null) return;
+    this.userVolume = this.getVolume();
     this.ownVolume = null;
-    this.video.volume = this.userVolume;
+    if (this.video.volume !== this.userVolume) this.video.volume = this.userVolume;
   }
 
   // --- programmation
@@ -790,7 +822,7 @@ export class DubPlayer {
     if (cur && !head && this.playable(cur, t)) return this.schedule();
     if (checkDrift && this.mapping && this.scheduled.length) {
       const expected = this.videoAt(ctx.currentTime);
-      if (Math.abs(expected - t) > DRIFT_MAX) return this.schedule();
+      if (Math.abs(expected - t) > DRIFT_MAX) return this.schedule(true);
     }
     if (!this.mapping) this.mapping = this.newMapping();
     this.queueNext();
@@ -818,12 +850,14 @@ export class DubPlayer {
     return !!b && t >= c.start && t - c.start < b.duration - 0.05;
   }
 
-  /** Arrête tout, puis programme la tranche à la position et la suivante. */
-  private schedule() {
-    this.stopSources();
-    const m = (this.mapping = this.newMapping());
+  /** Lors d'un recalage, conserver la voix en cours jusqu'au début du nouveau son. */
+  private schedule(drift = false) {
+    const m = this.newMapping();
     const cur = chunkAt(this.manifest?.chunks ?? [], m.video0);
-    if (cur && this.playable(cur, m.video0)) this.startSource(cur, m.ctx0, m.video0 - cur.start, true);
+    const next = cur && this.playable(cur, m.video0) ? cur : null;
+    this.stopSources(drift && next ? { url: next.url, when: m.ctx0 } : undefined);
+    this.mapping = m;
+    if (next) this.startSource(next, m.ctx0, m.video0 - next.start, true);
     this.queueNext();
     this.applyDuck();
     this.ensureLoads();
@@ -882,17 +916,27 @@ export class DubPlayer {
       if (i < 0) return;
       // Fin naturelle (ou passage à la tranche suivante) : on enchaîne.
       this.scheduled.splice(i, 1);
+      // La remontée lente est réservée aux pauses entre répliques d'une
+      // piste disponible. Dans un trou de diffusion, rendre aussitôt la VO.
+      if (!this.scheduled.some((next) => next.when <= g.ctx.currentTime + LEAD)) {
+        this.resetDuck();
+        if (this.scheduled.length) this.applyDuck();
+      }
       this.sync();
     };
     this.scheduled.push(s);
   }
 
   /** Coupe les sources programmées (fondu court), sans toucher à la VO. */
-  private stopSources() {
+  private stopSources(replacement?: { url: string; when: number }) {
+    const previous = this.fading;
+    this.fading = null;
+    if (previous) this.scheduled.push(previous);
     if (!this.scheduled.length) return;
     const now = this.graph?.ctx.currentTime ?? 0;
     for (const s of this.scheduled) {
       s.source.onended = () => {
+        if (this.fading === s) this.fading = null;
         s.source.onended = null;
         disconnect(s.source);
         disconnect(s.fade);
@@ -900,10 +944,21 @@ export class DubPlayer {
       try {
         if (s.when > now) s.source.stop();
         else {
-          s.fade.gain.cancelScheduledValues(now);
-          s.fade.gain.setValueAtTime(1, now);
-          s.fade.gain.linearRampToValueAtTime(0, now + FADE);
-          s.source.stop(now + FADE);
+          // Ne prolonger que la même tranche. Une pause ou une recherche
+          // doit toujours interrompre les deux côtés du fondu en cours.
+          const gain = s.fade.gain;
+          const level = gain.value;
+          gain.cancelScheduledValues(now);
+          gain.setValueAtTime(level, now);
+          let end = now + FADE;
+          if (replacement && s !== previous && s.chunk.url === replacement.url &&
+              now >= s.when + FADE && replacement.when > now) {
+            this.fading = s;
+            gain.setValueAtTime(level, replacement.when);
+            end = replacement.when + FADE;
+          }
+          gain.linearRampToValueAtTime(0, end);
+          s.source.stop(end);
         }
       } catch {
         /* source déjà arrêtée */
@@ -926,6 +981,19 @@ export class DubPlayer {
     const g = this.graph;
     if (!g || !this.mapping) return;
     const intervals: Interval[] = [];
+    // Si la tranche précédente vient de finir, conserver la fin de sa
+    // dernière phrase. Même niveau après reprogrammation et après un saut.
+    // Ne jamais baisser la VO d'une tranche manquante par anticipation.
+    const head = this.scheduled[0];
+    if (head && head.when <= g.ctx.currentTime + LEAD) {
+      const start = head.chunk.start;
+      const previous = chunkAt(this.manifest?.chunks ?? [], start - 0.01);
+      if (previous && previous.idx !== head.chunk.idx) {
+        for (const [a, b] of previous.speech) {
+          if (a < start && b > start - (HOLD + 5)) intervals.push([a, Math.min(b, start)]);
+        }
+      }
+    }
     for (const s of this.scheduled) {
       // Bornes : l'audio réellement disponible (et la coupure si la suivante enchaîne).
       const to = Math.min(this.audioEnd(s), s.stopAt ?? Infinity);
@@ -937,7 +1005,7 @@ export class DubPlayer {
     }
     this.duckIntervals = mergeSpeech(intervals);
     if (!g.route) {
-      this.fallbackDuck();
+      this.syncVolume();
       return;
     }
     const param = g.route.gain.gain;
@@ -958,7 +1026,7 @@ export class DubPlayer {
     this.duckIntervals = [];
     if (!g) return;
     if (!g.route) {
-      this.fallbackDuck();
+      this.syncVolume();
       return;
     }
     if (!this.duckDirty && !force) return;
@@ -968,7 +1036,7 @@ export class DubPlayer {
     const current = this.mapping && prev.length ? duckGainAt(this.videoAt(now), prev, this.duckLevel, DUCK_RAMP) : param.value;
     param.cancelScheduledValues(now);
     param.setValueAtTime(current, now);
-    param.linearRampToValueAtTime(1, now + DUCK_RAMP);
+    param.linearRampToValueAtTime(1, now + 0.15); // Retour rapide à la VO quand la VF s’arrête.
   }
 
   // --- téléchargement et décodage des tranches
@@ -1045,8 +1113,11 @@ export class DubPlayer {
     this.manifest = m;
     // Tranches disparues ou régénérées (nouvelle URL ?v=) : on oublie l'ancienne version.
     const urls = new Set(m.chunks.map((c) => c.url));
+    // Interrompre aussi la lecture programmée, sinon le texte périmé
+    // peut rester audible jusqu'à la fin des dix minutes déjà décodées.
+    if (this.scheduled.some((s) => !urls.has(s.chunk.url))) this.stopAll();
     for (const url of [...this.buffers.keys()]) {
-      if (!urls.has(url) && !this.scheduled.some((s) => s.chunk.url === url)) this.buffers.delete(url);
+      if (!urls.has(url)) this.buffers.delete(url);
     }
     this.sync();
     this.publish();

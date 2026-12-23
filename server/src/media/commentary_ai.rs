@@ -14,9 +14,12 @@
 //! ligne seule en texte brut, et enfin l'anglais, marqué `untranslated`).
 
 use super::abort::{is_aborted, sleep, wait_aborted, AbortSignal};
-use super::basket_jargon::{basketball_terms, jargon_in, shot_reaction, strip_jargon};
-use super::commentary_clock;
+use super::basket_jargon::{
+    basketball_terms, english_commentary, french_commentary, jargon_in, shot_reaction, strip_jargon,
+};
 use super::commentary_cues::{parse_verbose_json, Transcript};
+use super::commentary_facts;
+use super::commentary_meaning;
 use super::local_ai::{
     ai_client, embedded_ollama_available, embedded_ollama_url, embedded_whisper_available,
     ollama_num_ctx,
@@ -782,6 +785,8 @@ pub struct TranslateLine {
 pub struct TranslateStats {
     /// Phrases déjà traduites pendant ce match, y compris les attentes partagées.
     pub mt_hits: AtomicU64,
+    /// Nouvelles demandes après un échec du contrôle en mode phrase.
+    pub mt_retries: AtomicU64,
     /// Requêtes envoyées au modèle (tous essais).
     pub requests: AtomicU64,
     /// Requêtes sans réponse exploitable (réseau, délai dépassé, HTTP ≥ 400).
@@ -834,6 +839,7 @@ impl TranslateStats {
         json!({
             "requests": g(&self.requests),
             "mtHits": g(&self.mt_hits),
+            "mtRetries": g(&self.mt_retries),
             "failed": g(&self.failed),
             "wholeRetries": g(&self.whole_retries),
             "targetedRetries": g(&self.targeted_retries),
@@ -856,9 +862,10 @@ impl TranslateStats {
             return None;
         }
         let mut s = format!(
-            "{requests} requête(s) en {:.0} s cumulées ({} échouée(s)) ; reprises : {} lot(s) entier(s), {} ciblée(s), {} lot(s) coupé(s), {} ligne(s) en texte brut, {} réparation(s)",
+            "{requests} requête(s) en {:.0} s cumulées ({} échouée(s)) ; reprises : {} phrase(s) MT, {} lot(s) entier(s), {} ciblée(s), {} lot(s) coupé(s), {} ligne(s) en texte brut, {} réparation(s)",
             g(&self.wall_ms) as f64 / 1000.0,
             g(&self.failed),
+            g(&self.mt_retries),
             g(&self.whole_retries),
             g(&self.targeted_retries),
             g(&self.splits),
@@ -886,6 +893,8 @@ fn count(o: &TranslateContext, pick: impl Fn(&TranslateStats) -> &AtomicU64) {
 /// Contexte d'une traduction.
 #[derive(Clone, Default)]
 pub struct TranslateContext {
+    /// Graine reproductible pour le banc MT. Les matchs gardent le tirage normal.
+    pub mt_seed: Option<u32>,
     /// Début de réplique qui ne peut pas être traduit avec la précédente.
     pub mt_breaks: Vec<i64>,
     /// Phrases du moteur MT, partagées uniquement pendant ce match.
@@ -964,7 +973,7 @@ pub fn build_user_message(
             lines
                 .iter()
                 .map(|l| {
-                    let en = commentary_clock::source(&l.en);
+                    let en = english_commentary(&l.en, &names_for(&l.en, roster));
                     if l.strong {
                         json!({ "i": l.i, "en": en, "fort": true })
                     } else {
@@ -1017,7 +1026,10 @@ pub fn build_plain_message(
             context.join("\n")
         ));
     }
-    parts.push(format!("ligne :\n{}", commentary_clock::source(en)));
+    parts.push(format!(
+        "ligne :\n{}",
+        english_commentary(en, &names_for(en, roster))
+    ));
     format!(
         "{}{}",
         parts.join("\n\n"),
@@ -1499,7 +1511,7 @@ pub fn anchors(en: &str) -> Anchors {
 /// `consistentTranslation` : la traduction garde-t-elle les chiffres et les
 /// noms de la ligne (un nom corrigé vers un joueur proche compte comme rendu) ?
 pub fn consistent_translation(en: &str, fr: &str, roster: Option<&RosterIndex>) -> bool {
-    let a = anchors(&commentary_clock::source(en));
+    let a = anchors(&english_commentary(en, &[]));
     let fr_digits: Vec<&str> = jsre!(r"\d+").find_iter(fr).map(|m| m.as_str()).collect();
     if a.numbers.iter().any(|n| !fr_digits.contains(&n.as_str())) {
         return false;
@@ -1514,12 +1526,17 @@ pub fn consistent_translation(en: &str, fr: &str, roster: Option<&RosterIndex>) 
 /// jamais être traduit (« Vert », « Blanc »).
 pub fn names_kept(en: &str, fr: &str, roster: Option<&RosterIndex>) -> bool {
     let Some(roster) = roster else { return true };
+    has_players(fr, &roster_names_in(en, roster))
+}
+
+fn has_players(fr: &str, names: &[String]) -> bool {
+    if names.is_empty() {
+        return true;
+    }
     // Un nom déjà identifié dans l'effectif ne doit pas être « retrouvé »
     // par proximité avec un autre joueur de la phrase (Brown et Braun).
     let f = format!(" {} ", fold(fr));
-    roster_names_in(en, roster)
-        .iter()
-        .all(|n| f.contains(&format!(" {} ", fold(n))))
+    names.iter().all(|n| f.contains(&format!(" {} ", fold(n))))
 }
 
 /// `schemaSafe` : schéma JSON imposé sans décaler les lignes (Gemma 4 E2B/E4B ;
@@ -1840,6 +1857,9 @@ pub async fn chat_completion_for(
                 warn_if_thinking(d, &cfg.translate_model);
                 log_reload(d, &cfg.translate_model);
             }
+            if incomplete_response(d) {
+                return Ok(String::new());
+            }
             let content = if raw {
                 js::prop(d, "response")
             } else if native {
@@ -1953,14 +1973,14 @@ async fn chat_attempt(
         let Some(raw_fr) = raw.get(&l.i) else {
             continue;
         };
-        let fr = commentary_clock::french(&l.en, raw_fr);
+        let fr = french_commentary(&l.en, raw_fr);
         if !valid_translation(&l.en, Some(&fr)) {
             continue;
         }
         if !consistent_translation(&l.en, &fr, o.roster.as_ref()) {
             suspect += 1;
         }
-        got.insert(l.i, fr.into_owned());
+        got.insert(l.i, fr);
     }
     let extra = raw
         .keys()
@@ -2009,8 +2029,8 @@ async fn plain_attempt_note(
     let fr = parse_plain_translation(
         &chat_completion(plain_translate_prompt(), &user, cfg, o, temperature, false).await?,
     );
-    let fr = commentary_clock::french(&line.en, &fr);
-    Ok(valid_translation(&line.en, Some(&fr)).then(|| fr.into_owned()))
+    let fr = french_commentary(&line.en, &fr);
+    Ok(valid_translation(&line.en, Some(&fr)).then_some(fr))
 }
 
 fn doubtful(r: &Attempt, n: usize) -> bool {
@@ -2041,6 +2061,15 @@ pub async fn translate_batch(
     let system = batch_system_prompt(cfg);
     let mut out = translate_chat(&system, lines, context, cfg, o).await?;
     repair_lines(lines, &mut out, context, cfg, o).await;
+    // Dernière barrière, y compris si le service de réparation est en panne.
+    // Une ligne douteuse reste récupérable à la seconde passe. Elle ne doit
+    // ni passer dans le doublage ni remplacer une traduction signalée.
+    for (line, result) in lines.iter().zip(&mut out) {
+        if !result.untranslated && !publishable(&line.en, &result.fr, o) {
+            result.untranslated = true;
+            result.fr = line.en.clone();
+        }
+    }
     Ok(out)
 }
 
@@ -2057,10 +2086,9 @@ async fn redo_line(
     let note = format!(
         "Un spectateur a signalé que cette traduction de la ligne est mauvaise : « {previous} ». Relis l'anglais et le contexte, puis propose une autre traduction, juste et naturelle, différente de celle-ci."
     );
-    let same = |fr: &str| fold(fr) == fold(previous);
     for temperature in [0.3, 0.7] {
         let fr = plain_attempt_note(line, context, cfg, o, temperature, Some(&note)).await?;
-        if let Some(fr) = fr.filter(|f| !f.is_empty() && !same(f)) {
+        if let Some(fr) = fr.filter(|f| publishable(&line.en, f, o)) {
             return Ok(Some(TranslatedLine {
                 i: line.i,
                 fr,
@@ -2072,17 +2100,27 @@ async fn redo_line(
 }
 
 /// Consigne ajoutée pour reprendre une ligne mal traduite.
-const REPAIR_NOTE: &str = "Attention : la traduction précédente de cette ligne était fautive (contresens sur le basket, mots restés en anglais, nom de joueur traduit ou oublié, caractères étrangers ou mots collés). Écris-la entièrement en français, sans aucun mot anglais : seuls restent les noms propres, recopiés exactement (un nom comme Green, White ou Smart ne se traduit jamais), et le jargon de basket d'usage en France (pick-and-roll, close-out, step-back, dunk, lay-up…). Aucun caractère chinois ni symbole parasite.";
+const REPAIR_NOTE: &str = "Attention : la traduction précédente de cette ligne était fautive. Reprends l'action en français oral et concis. Garde chaque joueur, le score dans le même ordre, les minutes et les secondes. Conserve chaque statistique avec son chiffre et son unité. Recopie exactement les noms propres (Green, White, Smart…) et garde le jargon du basket d'usage en France (pick-and-roll, close-out, step-back, dunk, lay-up…). Aucun autre mot anglais ni symbole parasite.";
 
-/// Après rejet des contresens certains, départager les autres propositions.
-fn repair_score(en: &str, fr: &str, roster: Option<&RosterIndex>) -> usize {
-    english_leftovers(fr).len() + usize::from(!names_kept(en, fr, roster)) * 2
+/// Même contrôle pour tous les moteurs, leurs reprises et les signalements.
+/// Contrôler une phrase MT entière avant de répartir les mots sur les lignes.
+pub(crate) fn faithful(en: &str, fr: &str, roster: Option<&RosterIndex>) -> bool {
+    let names = roster.map(|r| roster_names_in(en, r)).unwrap_or_default();
+    has_players(fr, &names) && facts_kept(en, fr, &names)
 }
 
-/// Une ligne à reprendre : non traduite, traduite avec de l'anglais resté, ou
-/// qui a perdu un joueur.
-fn needs_repair(en: &str, l: &TranslatedLine, roster: Option<&RosterIndex>) -> bool {
-    l.untranslated || repair_score(en, &l.fr, roster) > 0
+/// Le banc compte les omissions de noms dans une colonne distincte.
+/// Il a tout de même besoin de l'effectif pour rattacher une stat au joueur.
+pub(crate) fn facts_kept(en: &str, fr: &str, names: &[String]) -> bool {
+    english_leftovers(fr).is_empty()
+        && commentary_facts::kept(en, fr, names)
+        && !(fold(en) == fold(fr)
+            && jsre!(r"\b(?:scores|misses|shoots|throws|gets|rebound|foul|timeout|steal|blocked|clock|yes|no|makes|drives|points? left|what a play)\b", "i").is_match(en))
+}
+
+/// Sur une demande manuelle, la proposition doit aussi différer de la précédente.
+fn publishable(en: &str, fr: &str, o: &TranslateContext) -> bool {
+    faithful(en, fr, o.roster.as_ref()) && o.previous.as_deref().is_none_or(|p| fold(fr) != fold(p))
 }
 
 /// Reprend une à une, avec une consigne stricte, les lignes non traduites ou
@@ -2096,7 +2134,6 @@ async fn repair_lines(
     cfg: &CommentaryConfig,
     o: &TranslateContext,
 ) {
-    let roster = o.roster.as_ref();
     let en_of = |i: i64| {
         lines
             .iter()
@@ -2104,7 +2141,7 @@ async fn repair_lines(
             .map_or("", |l| l.en.as_str())
     };
     let todo: Vec<usize> = (0..out.len())
-        .filter(|k| needs_repair(en_of(out[*k].i), &out[*k], roster))
+        .filter(|k| out[*k].untranslated || !publishable(en_of(out[*k].i), &out[*k].fr, o))
         .collect();
     if todo.is_empty() {
         return;
@@ -2120,11 +2157,22 @@ async fn repair_lines(
         .iter()
         .copied()
         .map(|k| {
-            let line = lines.iter().find(|l| l.i == out[k].i).cloned();
+            let position = lines.iter().position(|l| l.i == out[k].i);
             async move {
-                let line = line?;
+                let position = position?;
+                let line = &lines[position];
+                // Le contexte d'une reprise commence juste avant la ligne
+                // visée et non avant le lot, parfois bien plus tôt.
+                let mut preceding: Vec<_> = context
+                    .iter()
+                    .chain(lines[..position].iter().map(|l| &l.en))
+                    .rev()
+                    .take(rcfg.context_lines())
+                    .cloned()
+                    .collect();
+                preceding.reverse();
                 let _slot = o.slot().await;
-                plain_attempt_note(&line, context, rcfg, o, 0.0, Some(REPAIR_NOTE))
+                plain_attempt_note(line, &preceding, rcfg, o, 0.0, Some(REPAIR_NOTE))
                     .await
                     .ok()
                     .flatten()
@@ -2150,9 +2198,7 @@ async fn repair_lines(
         let Some(fr) = fr else { continue };
         let before = &out[k];
         let en = en_of(before.i);
-        let better = before.untranslated
-            || repair_score(en, &fr, roster) < repair_score(en, &before.fr, roster);
-        if better {
+        if publishable(en, &fr, o) {
             out[k] = TranslatedLine {
                 i: before.i,
                 fr,
@@ -2328,6 +2374,7 @@ pub fn is_hy_mt3(model: &str) -> bool {
 /// gabarits « Background Information » et « Terminology » de Tencent.
 #[derive(Clone, Copy, Default)]
 struct MtHints<'a> {
+    seed: Option<u32>,
     game: Option<&'a str>,
     preceding: Option<&'a str>,
     retry: bool,
@@ -2356,7 +2403,7 @@ fn hy_mt3_prompt(en: &str, names: &[String], hints: MtHints<'_>) -> String {
         }
     }
     if hints.retry {
-        body.push_str("Rephrase in natural French basketball language. Check who did what, the game clock and the score. Avoid word-for-word translation.\n");
+        body.push_str("Rephrase in natural French basketball language. Preserve each player's name and action. Keep the score in the same order and each number in digits with its original statistic or unit of time. Translate the source only.\n");
     }
     format!("{body}\nPlease translate the following text into French, taking the provided background information into consideration. Output only the translation.\n\n[Source Text]\n\n{en}<|extra_0|>")
 }
@@ -2381,14 +2428,14 @@ pub fn mt_body(en: &str, cfg: &CommentaryConfig, names: &[String]) -> String {
 }
 
 fn mt_body_for(en: &str, cfg: &CommentaryConfig, names: &[String], hints: MtHints<'_>) -> String {
-    let source = commentary_clock::source(en);
+    let source = english_commentary(en, names);
     let en = source.as_ref();
     let predict = (40 + js::utf16_len(en) * 2).min(512);
     let model = &cfg.translate_model;
     if is_hy_mt3(model) {
         // Réglages conseillés par Tencent pour les modèles 1.8B et 7B
         // (température 0,7, top_p 0,6, top_k 20, pénalité de répétition 1,05).
-        return json!({
+        let mut body = json!({
             "model": model,
             "prompt": hy_mt3_prompt(en, names, hints),
             "raw": true,
@@ -2398,8 +2445,11 @@ fn mt_body_for(en: &str, cfg: &CommentaryConfig, names: &[String], hints: MtHint
                 "temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05,
                 "num_predict": predict, "stop": ["\n", "<|eos|>"],
             },
-        })
-        .to_string();
+        });
+        if let Some(seed) = hints.seed {
+            body["options"]["seed"] = json!(seed);
+        }
+        return body.to_string();
     }
     let hunyuan = is_hunyuan_mt(model);
     let prompt = if hunyuan {
@@ -2421,6 +2471,19 @@ fn mt_body_for(en: &str, cfg: &CommentaryConfig, names: &[String], hints: MtHint
         "options": { "temperature": 0, "top_k": 1, "num_predict": predict, "stop": stop },
     })
     .to_string()
+}
+
+/// Même une phrase grammaticalement correcte peut être une sortie coupée
+/// à la limite du modèle. Certains serveurs omettent ces champs.
+fn incomplete_response(data: Option<&Value>) -> bool {
+    let Some(data) = data else { return true };
+    data.get("done").and_then(Value::as_bool) == Some(false)
+        || data.get("done_reason").and_then(Value::as_str) == Some("length")
+        || matches!(
+            data.pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str),
+            Some("length" | "content_filter")
+        )
 }
 
 /// `mtComplete` : une traduction en complétion brute (`/api/generate`, `raw`), arrêt au saut de ligne.
@@ -2482,8 +2545,11 @@ async fn mt_complete(
                 s.record_ollama(data.as_ref());
                 TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
             }
+            if incomplete_response(data.as_ref()) {
+                return Ok(String::new());
+            }
             return Ok(match js::prop(data.as_ref(), "response") {
-                Some(Value::String(s)) => squash(&commentary_clock::french(en, s)),
+                Some(Value::String(s)) => squash(&french_commentary(en, s)),
                 _ => String::new(),
             });
         }
@@ -2514,19 +2580,38 @@ pub fn group_sentences(lines: &[TranslateLine]) -> Vec<Vec<TranslateLine>> {
     group_runs(lines, &[])
 }
 
+pub(super) fn sentence_end(text: &str) -> bool {
+    let text = js::trim(text);
+    jsre!(r#"[.!?…]["»”')\]]*$"#).is_match(text)
+        && !jsre!(r"\b(?:jr|sr|mr|mrs|ms|dr|st|vs)\.$", "i").is_match(text)
+        && !jsre!(r"(?:^|\s)(?:\p{Lu}\.){1,3}$").is_match(text)
+}
+
 fn group_runs(lines: &[TranslateLine], breaks: &[i64]) -> Vec<Vec<TranslateLine>> {
     let mut groups = Vec::new();
     let mut cur: Vec<TranslateLine> = Vec::new();
     let mut len = 0;
-    for l in lines {
+    for (index, l) in lines.iter().enumerate() {
         if !cur.is_empty() && breaks.contains(&l.i) {
             groups.push(std::mem::take(&mut cur));
             len = 0;
         }
         cur.push(l.clone());
         len += js::utf16_len(&l.en) + 1;
-        if jsre!(r#"[.!?…]["»”')\]]*$"#).is_match(js::trim(&l.en)) || cur.len() >= 4 || len >= 300
-        {
+        // À la limite des quatre lignes, laisser le modèle voir le nom
+        // ou l'infinitif qui suit. Ne jamais ignorer une rupture de voix.
+        let continuation = cur.len() == 4
+            && jsre!(
+                r"\b(?:to|the|into|for|a|an|of|by|with|his|her|their)\s*$",
+                "i"
+            )
+            .is_match(&l.en)
+            && lines.get(index + 1).is_some_and(|next| {
+                !breaks.contains(&next.i)
+                    && len + js::utf16_len(&next.en) <= 300
+                    && next.en.trim_start().starts_with(char::is_lowercase)
+            });
+        if sentence_end(&l.en) || (cur.len() >= 4 && !continuation) || len >= 300 {
             groups.push(std::mem::take(&mut cur));
             len = 0;
         }
@@ -2542,50 +2627,132 @@ fn group_runs(lines: &[TranslateLine], breaks: &[i64]) -> Vec<Vec<TranslateLine>
 /// préférence après une ponctuation) ; `None` si trop peu de mots.
 pub fn split_proportional(fr: &str, weights: &[f64]) -> Option<Vec<String>> {
     let n = weights.len();
+    if n == 0 {
+        return None;
+    }
     if n == 1 {
         return Some(vec![fr.to_string()]);
     }
-    let words: Vec<&str> = jsre!(r"\s+").split(fr).filter(|w| !w.is_empty()).collect();
-    if words.len() < n * 2 {
+    let raw: Vec<&str> = jsre!(r"\s+").split(fr).filter(|w| !w.is_empty()).collect();
+    if raw.len() < n * 2 {
+        return None;
+    }
+    // Garder ensemble la ponctuation française séparée par une espace,
+    // les unités et les deux moitiés d'un score ou d'un bilan aux tirs.
+    // Si la phrase ne permet pas une coupe propre, reprendre ligne par ligne.
+    let mut words: Vec<String> = Vec::new();
+    for (i, &word) in raw.iter().enumerate() {
+        let num = |k: usize| {
+            raw.get(k)
+                .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        let separator = |s: &str| matches!(s, "sur" | "à" | "contre" | "-" | "–" | "/");
+        // La ponctuation de « St. Louis » et « P.J. Washington » ne
+        // termine pas une phrase. Même règle pour le suffixe « Jr. ».
+        let name = i > 0
+            && ((jsre!(r"^(?:(?:\p{Lu}\.){1,4}|(?:St|Ste|Dr|Mr|Mme|Mlle)\.)$")
+                .is_match(raw[i - 1])
+                && word.starts_with(char::is_uppercase))
+                || (raw[i - 1].starts_with(char::is_uppercase)
+                    && jsre!(r"^(?:Jr|Sr)\.[,;:]?$").is_match(word)));
+        let glue = name
+            || jsre!(r"^[?!…:;,.%»)\]]+$").is_match(word)
+            || (i > 0
+                && num(i - 1)
+                && (jsre!(
+                    r"^(?:secondes?|minutes?|points?|rebonds?|passes?|fautes?|tirs?|lancers?)\b",
+                    "i"
+                )
+                .is_match(word)
+                    || (separator(word) && num(i + 1))))
+            || (i > 1 && num(i - 2) && separator(raw[i - 1]) && num(i));
+        if let Some(last) = words.last_mut().filter(|_| glue) {
+            last.push(' ');
+            last.push_str(word);
+        } else {
+            words.push(word.to_owned());
+        }
+    }
+    if words.len() < n {
         return None;
     }
     let total: f64 = weights.iter().map(|w| js::max(1.0, *w)).sum();
-    let mut ends = Vec::with_capacity(words.len());
+    if !total.is_finite() {
+        return None;
+    }
+    let mut ends = Vec::with_capacity(words.len() + 1);
+    ends.push(0.0);
     let mut pos = 0.0;
     for w in &words {
         pos += js::utf16_len(w) as f64 + 1.0;
         ends.push(pos);
     }
-    let mut out = Vec::new();
-    let mut from = 0usize;
-    let mut acc = 0.0;
-    for (k, w) in weights.iter().enumerate().take(n - 1) {
-        acc += js::max(1.0, *w);
-        let ideal = (acc / total) * pos;
-        let min_j = from;
-        let max_j = words.len() as i64 - (n - k - 1) as i64 - 1;
-        let mut best = min_j;
-        let mut best_score = f64::INFINITY;
-        let mut j = min_j as i64;
-        while j <= max_j {
-            let ju = j as usize;
-            let dist = (ends[ju] - ideal).abs();
-            let bonus = if jsre!(r"[,;:.!?…]$").is_match(words[ju]) {
-                12.0
-            } else {
-                0.0
-            };
-            let score = dist - bonus;
-            if score < best_score {
-                best_score = score;
-                best = ju;
-            }
-            j += 1;
+    let m = words.len();
+    let mut penalty = vec![0.0; m];
+    let counting = words
+        .iter()
+        .any(|w| w.eq_ignore_ascii_case("un") || w.eq_ignore_ascii_case("une"))
+        && commentary_facts::counting(fr);
+    for (i, pair) in words.windows(2).enumerate() {
+        let w = &pair[0];
+        if jsre!(r"[,;:.!?…]$").is_match(w) {
+            penalty[i] = -12.0;
+        } else if counting {
+            continue;
+        } else if jsre!(r"^(?:pour|à|de|du|des|au|aux|le|la|les|un|une|dans|sur|avec|vers|et|mais|en|son|sa|ses|leur|leurs|qui|que|ce|cet|cette|ces|numéro|«)$", "i").is_match(w)
+            || (jsre!(r"^(?:(?:qu|d|l)['’])?\p{Lu}[\p{L}'’-]+$").is_match(w) && pair[1].starts_with(char::is_uppercase))
+            || jsre!(r"(?:^| )(?:rebonds? (?:offensifs?|défensifs?)|lancers? francs?|passes? décisives?|fautes? (?:personnelles?|flagrantes?|techniques?|offensives?|défensives?)|temps morts?)\b", "i")
+                .is_match(&format!("{} {}", w, pair[1]))
+        {
+            penalty[i] = 18.0;
         }
-        out.push(words[from..=best].join(" "));
-        from = best + 1;
     }
-    out.push(words[from.min(words.len())..].join(" "));
+    // Optimiser les coupes ensemble. Une première virgule un peu éloignée
+    // peut permettre de garder la seconde et éviter une ligne « commet sa ».
+    // prev[j] = meilleur coût pour les j premiers groupes de mots. On
+    // privilégie la longueur de chaque réplique, puis la position cumulée.
+    // group_runs borne la recherche à cinq lignes de commentaire.
+    let mut prev = vec![f64::INFINITY; m + 1];
+    prev[0] = 0.0;
+    let mut cuts = Vec::with_capacity(n);
+    let mut acc = 0.0;
+    for (k, &w) in weights.iter().enumerate() {
+        let target = js::max(1.0, w) / total * pos;
+        acc += target;
+        let mut costs = vec![f64::INFINITY; m + 1];
+        let mut starts = vec![0; m + 1];
+        let first = if k + 1 == n { m } else { k + 1 };
+        for end in first..=(m - (n - k - 1)) {
+            // Un mot isolé est normal sur un appel bref, moins sur une
+            // longue réplique source. Un score groupé reste une unité.
+            let short = w >= 8.0
+                && !words[end - 1]
+                    .split_whitespace()
+                    .skip(1)
+                    .any(|s| s.chars().any(char::is_alphanumeric));
+            let count = if k == 0 { 1 } else { end };
+            for start in k..count {
+                let length = ends[end] - ends[start];
+                let isolated = if short && start + 1 == end { 6.0 } else { 0.0 };
+                let cost = prev[start] + (length - target).abs() + isolated;
+                if cost < costs[end] {
+                    costs[end] = cost;
+                    starts[end] = start;
+                }
+            }
+            costs[end] += 0.25 * (ends[end] - acc).abs() + penalty[end - 1];
+        }
+        cuts.push(starts);
+        prev = costs;
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut end = m;
+    for starts in cuts.iter().rev() {
+        let start = starts[end];
+        out.push(words[start..end].join(" "));
+        end = start;
+    }
+    out.reverse();
     Some(out)
 }
 
@@ -2624,9 +2791,8 @@ async fn translate_cached(
     let result = cell
         .get_or_try_init(|| async {
             reused = false;
-            let roster = o.roster.as_ref();
             match mt_translate_one(en, preceding, cfg, o).await {
-                Ok(Some(fr)) if repair_score(en, &fr, roster) == 0 => Ok(fr),
+                Ok(Some(fr)) => Ok(fr),
                 other => Err(other),
             }
         })
@@ -2642,12 +2808,64 @@ async fn translate_cached(
     }
 }
 
+/// Ne décider que pour une tentative isolée et explicite. « Makes the
+/// first and misses the second » contient les deux résultats légitimes.
+fn shot_reversed(en: &str, fr: &str) -> bool {
+    if jsre!(r"\b(?:and|but|after|before|while|if|never|not|doesn.t|didn.t|then|up for|would|could)\b|[,;]")
+        .is_match(en)
+        || commentary_meaning::sentence_break(en)
+        // « Il réussit le double pas » n'est pas une négation.
+        || jsre!(r"\b(?:jamais|pas|sans|ni|mais|avant|après|aucune?)\b")
+            .is_match(&jsre!(r"\bdouble[ -]pas\b").replace_all(fr, "lay-up"))
+    {
+        return false;
+    }
+    // « Puts up a three » décrit le départ du tir. Un éventuel résultat
+    // arrive souvent dans la réplique suivante. Exiger une tentative
+    // isolée et ne pas rejeter « pour tenter de marquer ».
+    if jsre!(r"\b(?:puts up|attempts|tries|shoots) (?:a|the|another) (?:three(?:[ -]pointer)?|three[ -]point shot|jumper|lay[ -]?up|free throw)(?: (?:at the buzzer|from (?:deep|downtown|the corner)))?[!.…]*$")
+        .is_match(en)
+        && jsre!(r"\b(?:rate|manque|marque|réussit|inscrit|convertit|enfile|plante|rentre|marqué|raté|réussi|manqué|converti)(?:[^\p{L}]|$)").is_match(fr)
+    {
+        return true;
+    }
+    let miss = if let Some(c) = jsre!(r"\b(misses|missed|makes|made|hits|knocks down|drains|sinks)\s+(?:[\p{L}0-9’-]+\s+){0,6}(?:free throws?|shots?|jumpers?|lay[- ]?ups?|three(?:-pointers?)?|dunks?)\b").captures(en) {
+        if jsre!(r"\bno\b").is_match(en) {
+            return false;
+        }
+        matches!(&c[1], "missed" | "misses")
+    } else if let Some(c) = jsre!(r"\b(?:free throws?|shot|jumper|lay[- ]?up|three(?:-pointer)?|dunk) (?:is|are|was|were) (no good|good)\b").captures(en) {
+        &c[1] == "no good"
+    } else {
+        return false;
+    };
+    let scored =
+        jsre!(r"\b(?:marque|réussit|convertit|inscrit|rentre|marqué|réussi|converti|est bon|sont bons)s?(?:[^\p{L}]|$)")
+            .is_match(fr);
+    let missed = jsre!(r"\b(?:rate|manque|loupe|raté|manqué|loupé|est trop court)s?(?:[^\p{L}]|$)")
+        .is_match(fr);
+    scored != missed && miss == scored
+}
+
 /// Une mauvaise traduction ne se détecte pas par le français seul.
 fn literal_basket(en: &str, fr: &str) -> bool {
     let source = en.to_ascii_lowercase();
     let target = fr.to_lowercase();
-    (jsre!(r"\b(?:down|into|through|in) the lane\b").is_match(&source)
-        && jsre!(r"\b(?:la (?:voie|file|piste|route|raie|lane)|le couloir|le long de la ligne)\b")
+    shot_reversed(&source, &target)
+        || commentary_meaning::contradicted(&source, &target)
+        || (super::basket_jargon::jersey_action(&source).is_some()
+            && !jsre!(r"\b(?:meters?|metres?|feet|foot|yards?)\b").is_match(&source)
+            && jsre!(r"\b[0-9]{1,2}\s*(?:m|mètres?|pieds?|yards?)\b").is_match(&target))
+        || (jsre!(r"\bgoal[ -]?tend(?:ing|ed|s)?\b").is_match(&source)
+            && !jsre!(r"\b(?:hockey|goalie|goalkeeper|soccer)\b").is_match(&source)
+            && jsre!(r"\b(?:gardien(?:ne)?(?: de but)?|but refusé|hors-jeu)(?:[^\p{L}]|$)").is_match(&target))
+        || (jsre!(r"\b(?:the book|score[ -]?book|at the table)\b").is_match(&source)
+            && !jsre!(r"\bcards?\b").is_match(&source)
+            && jsre!(r"\bcarton (?:jaune|rouge)\b").is_match(&target))
+        || (jsre!(r"\b(?:down|into|through|in) the lane\b").is_match(&source)
+            && jsre!(
+                r"\b(?:la (?:voie|file|piste|route|raie|lane)|le couloir|le long de la ligne)\b"
+            )
             .is_match(&target))
         || (source.contains("buy a bucket") && target.contains("achet"))
         || (jsre!(r"\bknocks down (a|the|another) (three|triple)\b").is_match(&source)
@@ -2659,8 +2877,45 @@ fn literal_basket(en: &str, fr: &str) -> bool {
         || (source.contains("the paint") && target.contains("peinture"))
         || (source.contains("turnover")
             && jsre!(r"\b(renversements?|chiffre d.affaires)\b").is_match(&target))
+        || (super::basket_jargon::shot_clock_violation(&source)
+            && !jsre!(r"\b(?:chrono\w*|horloge|temps|secondes?|24|14|délai|retard)\b").is_match(&target))
         || (jsre!(r"\bthree[- ]ball\b").is_match(&source) && target.contains("trois balles"))
         || (source.contains("off the glass") && target.contains("vitre"))
+        || (source.contains("run")
+            && commentary_facts::scoring_runs(&source).next().is_some()
+            && jsre!(r"\b(?:victoires?|défaites?)\b").is_match(&target)
+            && !jsre!(r"\b(?:wins?|losses|record)\b").is_match(&source))
+        || (jsre!(r"\bfrom the (?:field|floor)\b").is_match(&source)
+            && !jsre!(r"\b(?:from (?:three|3)|(?:three|3)[ -]point\w*|3pt|deep|downtown|arc|triple|threes|outside|beyond|free throws?)\b").is_match(&source)
+            && jsre!(r"(?:^|\s)(?:à (?:trois|3) points|aux lancers francs|de loin|depuis l['’]extérieur)\b").is_match(&target))
+        || (jsre!(r"\bfrom (?:three|3|deep|downtown)\b").is_match(&source)
+            && !jsre!(r"\b(?:foul|line|stripe|free throws?)\b").is_match(&source)
+            && target.contains("aux lancers francs"))
+        || (source.contains("passing lane")
+            && jsre!(r"\b(?:saute|bondit) (?:sur|dans) la ligne de passe\b").is_match(&target))
+        || (source.contains("up a prayer") && target.contains("tiroir"))
+        || (source.contains("splits the pair") && target.contains("égalise"))
+        || (source.contains("a foul to give")
+            && jsre!(r"\b(?:doit|doivent|faut|obligés? de)\b").is_match(&target)
+            && !source.contains("have to")
+            && !source.contains("must"))
+        || (source.contains("straight up")
+            && jsre!(r"\b(?:foul|block|whistle|call|contact)\b").is_match(&source)
+            && target.contains("infériorité numérique"))
+        || (source.contains("in stride")
+            && jsre!(r"\bhits (?:him|her) in stride\b").is_match(&source)
+            && jsre!(r"\b(?:frappe|heurte|percute)\b").is_match(&target))
+        || (source.contains("single digits") && target.contains("une seule dizaine"))
+        || (jsre!(r"\b(?:a travel on|(?:called|whistled) for (?:a travel|traveling))\b").is_match(&source)
+            && jsre!(r"\b(?:déplacement|voyage)\b").is_match(&target))
+        || (source.contains("was off") && target.contains("hors-jeu"))
+        || (jsre!(r"\bat the (?:four|five)\b").is_match(&source)
+            && jsre!(r"\b(?:arrière|ailier) (?:droit|gauche)\b").is_match(&target))
+        || (jsre!(r"\bflagrant (?:one|1) on\b").is_match(&source)
+            && !jsre!(r"\b(?:1\b|premier degré|(?:flagrante|type|niveau|catégorie) (?:un|une)\b)")
+                .is_match(&target))
+        || (jsre!(r"\bflagrant (?:two|2) on\b").is_match(&source)
+            && !jsre!(r"\b(?:2|deux|deuxième)\b").is_match(&target))
         || (jsre!(r"\bboards\b").is_match(&source)
             && !source.contains("advertising boards")
             && target.contains("planches"))
@@ -2678,29 +2933,23 @@ async fn mt_translate_one(
     cfg: &CommentaryConfig,
     o: &TranslateContext,
 ) -> Result<Option<String>, ServiceError> {
-    let roster = o.roster.as_ref();
-    let same = |fr: &str| o.previous.as_deref().is_some_and(|p| fold(p) == fold(fr));
     let attempts = if o.previous.is_some() { 3 } else { 2 };
-    let mut fallback = None;
     for attempt in 0..attempts {
+        if attempt > 0 {
+            count(o, |s| &s.mt_retries);
+        }
         let hints = MtHints {
+            seed: o.mt_seed,
             game: o.match_label.as_deref(),
             preceding,
             retry: attempt > 0 || o.previous.is_some(),
         };
         let fr = mt_complete(en, cfg, o, hints).await?;
-        if !valid_translation(en, Some(&fr)) || same(&fr) {
-            continue;
-        }
-        let score = repair_score(en, &fr, roster);
-        if score == 0 {
+        if valid_translation(en, Some(&fr)) && publishable(en, &fr, o) {
             return Ok(Some(fr));
         }
-        if fallback.as_ref().is_none_or(|(best, _)| score < *best) {
-            fallback = Some((score, fr));
-        }
     }
-    Ok(fallback.map(|(_, fr)| fr))
+    Ok(None)
 }
 
 /// `translateBatchMt` : phrase par phrase (`cfg.parallel` à la fois), puis
@@ -2830,6 +3079,91 @@ mod tests {
     }
 
     #[test]
+    fn ne_pas_transformer_une_tentative_en_panier_ni_un_numero_en_distance() {
+        for (en, fr) in [
+            (
+                "She puts up a three.",
+                "Elle inscrit un panier à trois points.",
+            ),
+            ("He attempts another jumper.", "Il rate un autre tir."),
+            (
+                "Now 15 attacks the rim.",
+                "Il attaque le panier de 15 mètres.",
+            ),
+        ] {
+            assert!(literal_basket(en, fr), "{en}");
+        }
+        for (en, fr) in [
+            ("She puts up a three.", "Elle tente un tir à trois points."),
+            ("He shoots a layup.", "Il tente de marquer en double pas."),
+            (
+                "Curry puts up a three and hits it!",
+                "Curry tire et marque à trois points !",
+            ),
+            ("Now 15 attacks the rim.", "Le numéro 15 attaque le cercle."),
+        ] {
+            assert!(!literal_basket(en, fr), "{en}");
+        }
+    }
+
+    #[test]
+    fn eviter_de_couper_juste_avant_un_infinitif() {
+        let mut lines: Vec<_> = [
+            "She wins the ball",
+            "and runs the floor,",
+            "scoring twice",
+            "to",
+            "bring them within two.",
+            "Here we go!",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, s)| TranslateLine {
+            i: i as i64,
+            en: (*s).into(),
+            strong: false,
+        })
+        .collect();
+        let sizes = |lines: &[TranslateLine], breaks: &[i64]| {
+            group_runs(lines, breaks)
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&lines, &[]), [5, 1]);
+        assert_eq!(sizes(&lines, &[4]), [4, 1, 1]);
+        lines[3].en = "and scores".into();
+        assert_eq!(sizes(&lines, &[]), [4, 1, 1]);
+        lines[3].en = "on the".into();
+        lines[4].en = "rim ".repeat(80);
+        assert_eq!(sizes(&lines, &[]), [4, 1, 1]);
+    }
+
+    #[test]
+    fn pas_de_gardien_ni_de_carton_inventes_sur_le_parquet() {
+        assert!(literal_basket(
+            "The refs called a goaltend.",
+            "Ils ont sifflé un arrêt du gardien."
+        ));
+        assert!(!literal_basket(
+            "The refs called a goaltend.",
+            "Ils ont sifflé un contre illégal."
+        ));
+        assert!(!literal_basket(
+            "Goaltending in hockey.",
+            "Les gardiens au hockey."
+        ));
+        assert!(literal_basket(
+            "They're looking in the book.",
+            "Ils prennent un carton jaune."
+        ));
+        assert!(!literal_basket(
+            "A red card in the book.",
+            "Un carton rouge dans le registre."
+        ));
+    }
+
+    #[test]
     fn chrono_de_jeu_dans_les_trois_formats() {
         let line = TranslateLine {
             i: 1,
@@ -2849,6 +3183,17 @@ mod tests {
             &line.en,
             "Il reste 1 minute et 1 seconde.",
             None
+        ));
+        let input = "Ball to Denver. 752 to go.";
+        assert!(facts_kept(
+            input,
+            "Ballon à Denver. Il reste 7 minutes et 52 secondes.",
+            &[]
+        ));
+        assert!(!facts_kept(
+            input,
+            "Ballon à Denver. Il reste 752 points à marquer.",
+            &[]
         ));
     }
 
@@ -2974,24 +3319,291 @@ mod tests {
         assert!(prompt.contains("blocks translates to contres"));
         assert_eq!(
             basketball_terms("points in the paint"),
-            [("points in the paint", "points dans la raquette")]
+            [("points in the paint", "points dans la raquette".to_owned())]
         );
         assert!(basketball_terms("Fans traveling downtown to see the game").is_empty());
         assert!(literal_basket("another turnover", "un autre renversement"));
+        assert!(literal_basket("shot clock turnover ", "Ballon perdu."));
+        assert!(!literal_basket(
+            "Shot clock violation.",
+            "Violation des 24 secondes."
+        ));
+        assert!(!literal_basket(
+            "No shot clock violation.",
+            "Pas de violation."
+        ));
         assert!(!literal_basket(
             "another turnover",
             "une autre perte de balle"
         ));
         assert!(!literal_basket("a bucket of water", "un seau d’eau"));
         let stats = basketball_terms("Three assists and two free-throws");
-        assert_eq!(stats[0], ("assists", "passes décisives"));
-        assert_eq!(stats[1], ("free-throws", "lancers francs"));
+        assert_eq!(stats[0], ("assists", "passes décisives".to_owned()));
+        assert_eq!(stats[1], ("free-throws", "lancers francs".to_owned()));
         assert!(!literal_basket("billboards", "planches"));
         assert!(!literal_basket("two blocks away", "deux blocs plus loin"));
         assert!(!valid_translation("three blocks", Some("trois blocs")));
-        assert_eq!(repair_score("three blocks", "trois contres", None), 0);
+        assert!(faithful("three blocks", "trois contres", None));
+        assert!(!valid_translation(
+            "They have a foul to give.",
+            Some("Ils doivent commettre une faute.")
+        ));
+        assert!(valid_translation(
+            "They have a foul to give.",
+            Some("Ils peuvent encore faire une faute sans donner de lancers francs.")
+        ));
+        assert!(!valid_translation(
+            "Castle hits him in stride.",
+            Some("Castle le frappe dans sa course.")
+        ));
         let plain = build_plain_message("Ten boards", &[], "gemma", None, None);
         assert!(plain.contains("« boards » se traduit par « rebonds »"));
+    }
+
+    #[test]
+    fn les_reponses_incompletes_sont_signalees() {
+        assert!(incomplete_response(Some(&json!({"done_reason":"length"}))));
+        assert!(incomplete_response(Some(
+            &json!({"choices":[{"finish_reason":"length"}]})
+        )));
+        assert!(!incomplete_response(Some(
+            &json!({"done":true,"done_reason":"stop"})
+        )));
+        assert!(!incomplete_response(Some(
+            &json!({"choices":[{"message":{"content":"Oui."}}]})
+        )));
+    }
+
+    #[test]
+    fn sens_des_statistiques_et_de_l_arbitrage() {
+        for (en, bad, good) in [
+            (
+                "Fox misses a free throw.",
+                "Fox réussit un lancer franc.",
+                "Fox rate un lancer franc.",
+            ),
+            (
+                "Tatum makes a three.",
+                "Tatum manque un tir à trois points.",
+                "Tatum marque à trois points.",
+            ),
+            ("He makes the shot.", "C'est raté !", "C'est marqué !"),
+            (
+                "He misses his jumper.",
+                "Il a marqué.",
+                "Il a manqué son tir.",
+            ),
+            (
+                "A twelve to two run.",
+                "12 victoires et 2 défaites.",
+                "Une série de 12-2.",
+            ),
+            (
+                "A 9-0 run.",
+                "9 victoires et 0 défaite.",
+                "Une série de 9-0.",
+            ),
+            (
+                "40 percent from the field.",
+                "40 % à trois points.",
+                "40 % aux tirs.",
+            ),
+            (
+                "A travel on Tatum.",
+                "Un voyage de Tatum.",
+                "Marcher de Tatum.",
+            ),
+            (
+                "Flagrant one on Green.",
+                "Faute flagrante sur Green.",
+                "Faute flagrante de type 1 de Green.",
+            ),
+            (
+                "Flagrant 2 on Brown.",
+                "Faute flagrante de type 1 de Brown.",
+                "Faute flagrante de type 2 de Brown.",
+            ),
+            (
+                "He splits the pair.",
+                "Il égalise les deux séries.",
+                "Il met un lancer sur deux.",
+            ),
+            (
+                "It was off Brown.",
+                "C’était un hors-jeu de Brown.",
+                "Brown a touché le ballon en dernier.",
+            ),
+        ] {
+            assert!(!valid_translation(en, Some(bad)), "{en} → {bad}");
+            assert!(valid_translation(en, Some(good)), "{en} → {good}");
+        }
+        assert!(valid_translation(
+            "A 9-0 record.",
+            Some("9 victoires et 0 défaite.")
+        ));
+        assert!(valid_translation(
+            "40 percent from the field, 31 from deep.",
+            Some("40 % au tir, 31 à trois points.")
+        ));
+    }
+
+    #[test]
+    fn tirs_et_bilans_aux_tirs_contradictoires() {
+        for (en, good, bad) in [
+            (
+                "Brunson hits a three!",
+                "Brunson marque à trois points !",
+                "Brunson rate son tir à trois points !",
+            ),
+            (
+                "Both free throws are good.",
+                "Les deux lancers sont réussis.",
+                "Il rate ses deux lancers.",
+            ),
+            (
+                "T.J. McConnell makes the two-point shot.",
+                "T.J. McConnell réussit son tir à deux points.",
+                "T.J. McConnell rate son tir à deux points.",
+            ),
+            (
+                "He misses both free throws.",
+                "Il manque ses deux lancers.",
+                "Il réussit ses deux lancers.",
+            ),
+            (
+                "He missed his last seven shots.",
+                "Il a raté ses sept derniers tirs.",
+                "Il a réussi ses sept derniers tirs.",
+            ),
+            (
+                "The three is no good.",
+                "Le tir à trois points est raté.",
+                "Le tir à trois points est réussi.",
+            ),
+            (
+                "They are 3 of 17 from the floor.",
+                "Ils sont à 3 sur 17 aux tirs.",
+                "Ils sont à 3 sur 17 à trois points.",
+            ),
+            (
+                "39.5 percent from three.",
+                "39,5 % à trois points.",
+                "39,5 % aux lancers francs.",
+            ),
+            (
+                "He's called for a travel.",
+                "Un marcher est sifflé.",
+                "Il est rappelé pour un voyage.",
+            ),
+            (
+                "He misses the layup.",
+                "Il ne réussit pas son double pas.",
+                "Il réussit son double-pas.",
+            ),
+        ] {
+            assert!(valid_translation(en, Some(good)), "{en} → {good}");
+            assert!(!valid_translation(en, Some(bad)), "{en} → {bad}");
+        }
+    }
+
+    #[test]
+    fn les_actions_a_plusieurs_tirs_ne_sont_pas_des_inversions() {
+        for (en, fr) in [
+            (
+                "He makes the first free throw and misses the second.",
+                "Il met le premier et rate le second.",
+            ),
+            (
+                "If he misses this free throw.",
+                "S'il ne convertit pas ce lancer franc.",
+            ),
+            ("He misses his shot.", "Il ne marque pas."),
+            ("He makes a pass.", "Il réussit sa passe."),
+            (
+                "He makes up for his missed shot.",
+                "Il se rattrape après son tir raté.",
+            ),
+        ] {
+            assert!(
+                !shot_reversed(&en.to_lowercase(), &fr.to_lowercase()),
+                "{en}"
+            );
+        }
+    }
+
+    #[test]
+    fn les_coupures_respectent_les_scores_les_noms_et_la_ponctuation() {
+        assert!(!sentence_end("Michael Porter Jr."));
+        assert!(sentence_end("Porter Jr. for three!"));
+        for (text, together) in [
+            (
+                "Le ballon revient à Jaylen Brown pour le tir !",
+                "Jaylen Brown",
+            ),
+            ("Boston gagne 112 à 104 à Denver.", "112 à 104"),
+            ("Brown est à 2 sur 3 derrière la ligne.", "2 sur 3"),
+            ("Curry affiche 48,5 % de réussite.", "48,5 %"),
+            ("Il reste exactement 8 secondes à jouer.", "8 secondes"),
+            ("Le ballon ressort ! Brown marque !", "marque !"),
+            ("En direct du lycée de St. Louis.", "St. Louis."),
+            ("On attend qu’Ellie Johnson se démarque.", "Ellie Johnson"),
+            ("Le ballon revient à P.J. Washington !", "P.J. Washington"),
+            ("Ballon pour Porter Jr. à trois points.", "Porter Jr."),
+        ] {
+            for weights in [[1., 1.], [1., 10.], [10., 1.]] {
+                let parts = split_proportional(text, &weights).unwrap();
+                assert_eq!(parts.join(" "), text);
+                assert!(parts.iter().any(|p| p.contains(together)), "{parts:?}");
+                assert!(parts.iter().all(|p| p.chars().any(char::is_alphanumeric)));
+            }
+        }
+        assert_eq!(split_proportional("102 à 101 !", &[1., 1.]), None);
+        assert_eq!(split_proportional("Essai", &[]), None);
+    }
+
+    #[test]
+    fn le_decompte_suit_les_temps_et_les_articles_restent_avec_leur_nom() {
+        let parts = split_proportional("Un deux trois quatre cinq six", &[3., 25.]).unwrap();
+        assert_eq!(parts, ["Un", "deux trois quatre cinq six"]);
+        assert!(commentary_facts::counting(
+            "Cinq, quatre, trois, deux, un !"
+        ));
+        assert!(commentary_facts::counting("3 2 une…"));
+        assert!(!commentary_facts::counting("Un deux contre un"));
+        let parts = split_proportional("Un tir à trois points", &[3., 25.]).unwrap();
+        assert!(parts[0].starts_with("Un tir"));
+    }
+
+    #[test]
+    fn les_quatre_lignes_gardent_les_propositions_de_la_phrase() {
+        let phrase = "Alice Thompson, numéro vingt, commet sa première faute personnelle, et la première de la soirée pour les Sharks.";
+        let parts = split_proportional(phrase, &[25., 13., 26., 42.]).unwrap();
+        assert_eq!(
+            parts,
+            [
+                "Alice Thompson,",
+                "numéro vingt,",
+                "commet sa première faute personnelle,",
+                "et la première de la soirée pour les Sharks.",
+            ]
+        );
+        assert_eq!(parts.join(" "), phrase);
+
+        let text = "Harrison répond toutefois sur le rebond offensif : Alexis Carlstrom marque à trois points elle aussi, portant l'avance des Hornets à neuf points à nouveau.";
+        let reply = split_proportional(text, &[32., 26., 41., 42.]).unwrap();
+        assert_eq!(reply[1], "sur le rebond offensif :");
+        assert!(reply[2].starts_with("Alexis Carlstrom marque"));
+        assert_eq!(reply.join(" "), text);
+        let text = "Le joueur aura cependant vite la réponse, alors qu'Ellie Johnson transforme un tir à trois points.";
+        let reply = split_proportional(text, &[47., 43.]).unwrap();
+        assert!(
+            reply.iter().any(|line| line.contains("Ellie Johnson")),
+            "{reply:?}"
+        );
+        assert_eq!(
+            split_proportional("Un deux trois quatre", &[1., f64::INFINITY]),
+            None
+        );
     }
 
     #[test]
@@ -3209,15 +3821,7 @@ mod tests {
         ));
         assert!(!names_kept("Brunson drives.", "Il pénètre.", Some(&r)));
         assert!(names_kept("Brunson drives.", "Brunson pénètre.", Some(&r)));
-        assert!(needs_repair(
-            "Brunson drives.",
-            &TranslatedLine {
-                i: 1,
-                fr: "Il pénètre.".into(),
-                untranslated: false
-            },
-            Some(&r)
-        ));
+        assert!(!faithful("Brunson drives.", "Il pénètre.", Some(&r)));
     }
 
     #[test]

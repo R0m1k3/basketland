@@ -121,6 +121,7 @@ export interface StandingsPage {
 
 /** Moteur de transcription embarqué (Paramètres). */
 export type TranscribeEngine = 'parakeet' | 'whisper' | 'whisper-large';
+export type DubVoiceMode = 'original' | 'duo';
 /** « Moteur de traduction » (Paramètres). */
 export type TranslateSettingsView = {
   /** Moteur réellement utilisé. */
@@ -144,6 +145,8 @@ export interface SettingsPage {
     users: PublicUser[];
     auto_translate: boolean;
     transcribe_engine: TranscribeEngine;
+    dub_voice_mode: DubVoiceMode;
+    dub_pronunciations: string;
     /** Pourquoi ce choix n'est pas appliqué (TRANSCRIBE_URL, TRANSCRIBE_MODEL…), sinon null. */
     transcribe_engine_override: string | null;
     translate: TranslateSettingsView;
@@ -286,7 +289,9 @@ export interface DubRun {
   voiceSeconds: number;
   computeSeconds: number;
   /** Secondes de voix produites par seconde de calcul. */
-  speed: number;
+  speed: number | null;
+  /** Répliques pour lesquelles le moteur a retenu une seconde prise. */
+  retakes?: number;
   /** Répliques accélérées pour tenir dans leur place. */
   accelerated: number;
   /** Répliques décalées après la place prévue. */
@@ -319,12 +324,13 @@ export interface TranslateRun {
   chunksTotal: number;
   seconds: number;
   /** Minutes de vidéo traduites par minute de calcul. */
-  speed: number;
+  speed: number | null;
   /** Le match a été traduit jusqu'au bout par ce travail. */
   finished: boolean;
   stats: {
     requests: number;
     failed: number;
+    mtRetries?: number;
     wholeRetries: number;
     targetedRetries: number;
     splits: number;

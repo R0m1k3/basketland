@@ -24,7 +24,6 @@ use crate::jsval::{js_number_string, js_string};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -177,7 +176,6 @@ pub fn voices_enabled() -> bool {
 #[derive(Clone)]
 pub struct WhisperSession {
     worker: JsonWorker,
-    closed: Arc<AtomicBool>,
     model: String,
 }
 
@@ -411,7 +409,6 @@ impl WhisperSession {
         })?;
         let s = WhisperSession {
             worker,
-            closed: Arc::new(AtomicBool::new(false)),
             model: model.to_string(),
         };
         let timeout = timeout.unwrap_or_else(|| {
@@ -535,11 +532,11 @@ impl WhisperSession {
             message,
             service: false,
         };
-        if self.closed.load(Ordering::SeqCst) {
+        if self.worker.is_closed() {
             return Err(service("session Whisper fermée".into()));
         }
         if is_aborted(signal) {
-            self.spawn_close();
+            self.worker.spawn_close(Duration::from_secs(5));
             return Err(other("transcription interrompue".into()));
         }
         let mut req = Map::new();
@@ -554,7 +551,6 @@ impl WhisperSession {
         if voices_enabled() {
             req.insert("voices".into(), Value::from(true));
         }
-        let (id, rx) = self.worker.request(req).await;
         let expired = async {
             match limit {
                 Some(d) => tokio::time::sleep(d).await,
@@ -562,15 +558,13 @@ impl WhisperSession {
             }
         };
         let reply = tokio::select! {
-            r = rx => r.unwrap_or_else(|_| Err("session Whisper fermée".into())),
+            r = self.worker.reply(req, "session Whisper fermée") => r,
             _ = wait_aborted(signal) => {
-                self.worker.forget(id);
-                self.spawn_close();
+                self.worker.spawn_close(Duration::from_secs(5));
                 return Err(other("transcription interrompue".into()));
             }
             _ = expired => {
-                self.worker.forget(id);
-                self.spawn_close();
+                self.worker.spawn_close(Duration::from_secs(5));
                 return Err(service(format!(
                     "Whisper ne répond plus (aucun résultat après {} s) : session arrêtée",
                     limit.unwrap_or_default().as_secs()
@@ -598,16 +592,8 @@ impl WhisperSession {
         }
     }
 
-    fn spawn_close(&self) {
-        let s = self.clone();
-        tokio::spawn(async move { s.close().await });
-    }
-
     /// Ferme la session : stdin fermé, processus arrêté (5 s de grâce).
     pub async fn close(&self) {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return;
-        }
         self.worker.close(Duration::from_secs(5)).await;
     }
 

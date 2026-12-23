@@ -1,0 +1,41 @@
+{
+  "about": "Deuxième série de commentaires fictifs pour vérifier les réglages sur d’autres équipes. Relire le sens des actions, les fautes, le chrono et les joueurs avec --details.",
+  "match": "San Antonio Spurs @ Los Angeles Lakers",
+  "roster": [
+    "Victor Wembanyama", "De'Aaron Fox", "Stephon Castle", "Harrison Barnes", "Devin Vassell",
+    "Keldon Johnson", "Jeremy Sochan", "Luka Dončić", "LeBron James", "Austin Reaves",
+    "Marcus Smart", "Rui Hachimura", "Jaxson Hayes", "Jarred Vanderbilt"
+  ],
+  "phrases": [
+    "Seven oh six left here in the second quarter.",
+    "Castle jumps the passing lane and throws it down with two hands!",
+    "Smart gives it up to Reaves in the corner for three.",
+    "Got it!",
+    "San Antonio answers with a 10-0 run.",
+    "The Spurs have won 10 of their last 12 games.",
+    "Here comes Fox with a no-look pass to Wembanyama.",
+    "Barnes is just 1 for 6 from deep, but 5 for 12 from the field.",
+    "Dončić has twenty-seven points and eight assists.",
+    "James has 11 rebounds, Reaves has 6.",
+    "With 0:42 to go, the Lakers lead 101 to 99.",
+    "That's his second foul in the last 30 seconds.",
+    "Wembanyama was straight up, that's a tough call.",
+    "After review, the officials upgrade it to a flagrant two on Hayes.",
+    "The shot was still in his hand when the clock expired.",
+    "No basket, and we've got overtime!",
+    "Vassell's first free throw is good.",
+    "He splits the pair, it's a one-point game.",
+    "Fox cuts backdoor, Castle hits him in stride.",
+    "It's a travel on Smart, and the Spurs get it back.",
+    "They traveled all night after the game in Dallas.",
+    "Johnson can't buy a bucket, he's missed his last five.",
+    "A chase-down block by James!",
+    "The Lakers are shooting 51.2 percent from the field.",
+    "The lead is down to single digits again.",
+    "Smart play by the rookie to let the clock run.",
+    "San Antonio has a foul to give.",
+    "The Spurs are out of timeouts, down two with 4.7 seconds left.",
+    "Fox from way downtown at the horn!",
+    "No good!"
+  ]
+}

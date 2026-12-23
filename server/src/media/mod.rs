@@ -35,6 +35,8 @@ pub mod commentary;
 pub mod commentary_ai;
 mod commentary_clock;
 pub mod commentary_cues;
+mod commentary_facts;
+mod commentary_meaning;
 pub mod dash_audio;
 pub mod disk_guard;
 pub mod dub;

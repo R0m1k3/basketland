@@ -1,7 +1,7 @@
 //! Banc de traduction rejouable :
 //!
 //! ```text
-//! docker exec basketland basketland-server bench translate [--models a,b,c]
+//! docker exec basketland basketland-server bench translate [--models a,b,c] [--details] [--seed 42] [--corpus validation|fichier.json]
 //! ```
 //!
 //! Traduit les phrases de `server/bench/translate_phrases.json` (commentaire
@@ -27,10 +27,12 @@ use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Instant;
 
-const USAGE: &str = "Usage : basketland-server bench translate [--models modele1,modele2,…]";
+const USAGE: &str =
+    "Usage : basketland-server bench translate [--models modele1,modele2,…] [--details] [--seed 42] [--corpus validation|fichier.json]";
 
 /// Phrases du banc (gardées dans le binaire : rien à monter dans le conteneur).
 const PHRASES: &str = include_str!("../bench/translate_phrases.json");
+const VALIDATION: &str = include_str!("../bench/translate_validation.json");
 
 #[derive(Deserialize)]
 struct Bench {
@@ -83,12 +85,11 @@ pub fn score(
             .find(|l| l.i == i as i64)
             .filter(|l| !l.untranslated);
         let fr = fr.map(|l| l.fr.as_str());
-        if !ai::valid_translation(en, fr)
-            || fr.is_some_and(|f| !ai::english_leftovers(f).is_empty())
-        {
+        let names = roster_names_in(en, roster);
+        if !ai::valid_translation(en, fr) || fr.is_some_and(|f| !ai::facts_kept(en, f, &names)) {
             row.invalid += 1;
         }
-        if !roster_names_in(en, roster).is_empty() {
+        if !names.is_empty() {
             row.with_names += 1;
             if fr.is_some_and(|f| ai::names_kept(en, f, Some(roster))) {
                 row.names_kept += 1;
@@ -174,29 +175,48 @@ pub fn table(rows: &[Row]) -> String {
     out.join("\n")
 }
 
-/// `--models a,b,c` ; `None` sans l'option, `Err` pour une option inconnue.
-fn parse_models(args: &[String]) -> Result<Option<Vec<String>>, String> {
-    let mut models = None;
+#[derive(Debug, Default, PartialEq)]
+struct Options {
+    models: Option<Vec<String>>,
+    details: bool,
+    seed: Option<u32>,
+    corpus: Option<String>,
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut options = Options::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let list = if let Some(v) = a.strip_prefix("--models=") {
-            v.to_string()
-        } else if a == "--models" {
-            it.next().cloned().ok_or(USAGE)?
-        } else {
-            return Err(USAGE.into());
-        };
-        let v: Vec<String> = list
-            .split(',')
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty())
-            .collect();
-        if v.is_empty() {
-            return Err(USAGE.into());
+        if a == "--details" {
+            options.details = true;
+            continue;
         }
-        models = Some(v);
+        let (key, value) = a.split_once('=').map_or_else(
+            || (a.as_str(), it.next().map(String::as_str)),
+            |(k, v)| (k, Some(v)),
+        );
+        let value = value
+            .filter(|v| !v.is_empty() && !v.starts_with("--"))
+            .ok_or(USAGE)?;
+        match key {
+            "--models" => {
+                let models: Vec<_> = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if models.is_empty() {
+                    return Err(USAGE.into());
+                }
+                options.models = Some(models);
+            }
+            "--corpus" => options.corpus = Some(value.to_owned()),
+            "--seed" => options.seed = Some(value.parse().map_err(|_| USAGE)?),
+            _ => return Err(USAGE.into()),
+        }
     }
-    Ok(models)
+    Ok(options)
 }
 
 /// Réglages enregistrés (base en lecture seule), sinon les valeurs par défaut.
@@ -235,6 +255,7 @@ async fn bench_model(
     roster: &RosterIndex,
     cfg: &CommentaryConfig,
     ollama: Option<&OllamaSession>,
+    options: &Options,
 ) -> Row {
     let model = cfg.translate_model.as_str();
     let fail = |e: String| Row {
@@ -256,6 +277,7 @@ async fn bench_model(
     }
     let stats = Arc::new(TranslateStats::default());
     let o = TranslateContext {
+        mt_seed: options.seed,
         stats: Some(stats.clone()),
         match_label: Some(bench.match_label.clone()),
         roster: Some(roster.clone()),
@@ -311,6 +333,19 @@ async fn bench_model(
     if let Some(e) = first_err {
         eprintln!("{model} : {failed} lot(s) sur {lots_total} en erreur (phrases comptées invalides) : {e}");
     }
+    if options.details {
+        // Montrer aussi ce que les compteurs ignorent (sens, registre, rythme).
+        // L'ordre des réponses concurrentes ne doit pas changer la comparaison.
+        for (i, en) in bench.phrases.iter().enumerate() {
+            let fr = out.iter().find(|l| l.i == i as i64 && !l.untranslated);
+            println!(
+                "{:>3}  {}",
+                i + 1,
+                serde_json::json!({"en": en, "fr": fr.map(|l| &l.fr)})
+            );
+        }
+        println!("[banc] {}", stats.to_json());
+    }
     score(
         model,
         &bench.phrases,
@@ -327,18 +362,11 @@ pub async fn run(args: &[String]) -> i32 {
         eprintln!("{USAGE}");
         return 2;
     }
-    let models = match parse_models(&args[1..]) {
+    let options = match parse_options(&args[1..]) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("{e}");
             return 2;
-        }
-    };
-    let bench: Bench = match serde_json::from_str(PHRASES) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("[banc] phrases illisibles : {e}");
-            return 1;
         }
     };
     // `docker exec` tourne en root : les modèles téléchargés doivent rester
@@ -347,8 +375,37 @@ pub async fn run(args: &[String]) -> i32 {
         eprintln!("[banc] {e}");
         return 1;
     }
+    let file;
+    let source = match options.corpus.as_deref() {
+        None => PHRASES,
+        Some("validation") => VALIDATION,
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(text) => {
+                file = text;
+                &file
+            }
+            Err(e) => {
+                eprintln!("[banc] lecture du corpus impossible : {e}");
+                return 1;
+            }
+        },
+    };
+    let bench = match serde_json::from_str::<Bench>(source) {
+        Ok(b) if b.phrases.is_empty() || b.phrases.iter().any(|p| p.trim().is_empty()) => {
+            eprintln!("[banc] corpus ou phrase vide");
+            return 1;
+        }
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("[banc] phrases illisibles : {e}");
+            return 1;
+        }
+    };
     let base = ai::commentary_config(&load_settings());
-    let models = models.unwrap_or_else(|| vec![base.translate_model.clone()]);
+    let models = options
+        .models
+        .clone()
+        .unwrap_or_else(|| vec![base.translate_model.clone()]);
     let roster = roster_index(&bench.roster);
     let cfgs: Vec<CommentaryConfig> = models.iter().map(|m| config_for(&base, m)).collect();
     let embedded = cfgs
@@ -374,7 +431,7 @@ pub async fn run(args: &[String]) -> i32 {
     let mut rows = Vec::new();
     for cfg in &cfgs {
         println!("[banc] {} …", cfg.translate_model);
-        rows.push(bench_model(&bench, &roster, cfg, ollama.as_ref()).await);
+        rows.push(bench_model(&bench, &roster, cfg, ollama.as_ref(), &options).await);
     }
     if let Some(s) = &ollama {
         s.close().await;
@@ -398,6 +455,10 @@ mod tests {
     #[test]
     fn phrases_du_banc_lisibles() {
         let b: Bench = serde_json::from_str(PHRASES).unwrap();
+        let validation: Bench = serde_json::from_str(VALIDATION).unwrap();
+        assert!(validation.phrases.len() >= 30 && validation.roster.len() >= 10);
+        assert_ne!(b.match_label, validation.match_label);
+        assert!(validation.phrases.iter().all(|p| !p.trim().is_empty()));
         assert!(b.phrases.len() >= 30 && b.roster.len() >= 10);
         let r = roster_index(&b.roster);
         // La plupart des phrases citent un joueur : la colonne des noms compte.
@@ -408,6 +469,15 @@ mod tests {
                 .count()
                 >= 25
         );
+    }
+
+    #[test]
+    fn deux_stats_inversees_comptent_meme_si_les_noms_sont_presents() {
+        let roster = roster_index(&["LeBron James", "Austin Reaves"]);
+        let phrases = ["James has 11 rebounds, Reaves has 6 rebounds.".to_owned()];
+        let out = [line(0, "James a 6 rebonds, Reaves a 11 rebonds.")];
+        let r = score("m", &phrases, &out, &roster, 1.0, None);
+        assert_eq!((r.invalid, r.names_kept), (1, 1));
     }
 
     #[test]
@@ -464,7 +534,9 @@ mod tests {
 
     #[test]
     fn options() {
-        let a = |v: &[&str]| parse_models(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let parse =
+            |v: &[&str]| parse_options(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let a = |v: &[&str]| parse(v).map(|p| p.models);
         assert_eq!(a(&[]), Ok(None));
         assert_eq!(
             a(&["--models", "a, b,,c"]),
@@ -472,5 +544,11 @@ mod tests {
         );
         assert_eq!(a(&["--models=x"]), Ok(Some(vec!["x".into()])));
         assert!(a(&["--models"]).is_err() && a(&["--models", ","]).is_err() && a(&["-x"]).is_err());
+        let p = parse(&["--seed=42", "--corpus", "vf.json", "--details"]).unwrap();
+        assert!(p.details);
+        assert_eq!(p.seed, Some(42));
+        assert_eq!(p.corpus.as_deref(), Some("vf.json"));
+        assert!(parse(&["--models", "--details"]).is_err());
+        assert!(parse(&["--seed=-1"]).is_err());
     }
 }

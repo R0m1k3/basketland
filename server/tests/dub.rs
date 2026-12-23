@@ -39,6 +39,30 @@ fn protocole_reverb_sans_gpu() {
     assert!(status.success());
 }
 
+#[tokio::test]
+async fn une_voix_sans_reponse_ferme_aussi_les_copies_de_la_session() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let t = setup().await;
+    let session = VoiceSession::open(None).await.unwrap();
+    let copy = session.clone();
+    set_env("VOICE_REQUEST_TIMEOUT_MS", "300");
+    let stopped = session.preset("SANS_REPONSE", "male", None).await;
+    unset_env("VOICE_REQUEST_TIMEOUT_MS");
+    assert!(stopped.unwrap_err().message().contains("ne répond plus"));
+    let error = copy
+        .preset("VOIX_SUIVANTE", "female", None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.message(), "session des voix fermée");
+    session.close().await;
+    let events = ops(&t.log);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["key"], "SANS_REPONSE");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn synthese_par_lots_et_repli_individuel() {
     if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
@@ -175,6 +199,10 @@ fn dub_deps_with(c: &CommentaryDeps, real: Option<(String, f64)>) -> DubDeps {
 }
 
 async fn run(t: &T) -> (Result<DubOutcome, String>, Vec<DubProgress>) {
+    run_at(t, 0.0).await
+}
+
+async fn run_at(t: &T, target: f64) -> (Result<DubOutcome, String>, Vec<DubProgress>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let e2 = events.clone();
     let r = t
@@ -184,7 +212,10 @@ async fn run(t: &T) -> (Result<DubOutcome, String>, Vec<DubProgress>) {
             Arc::new(move |p| e2.lock().unwrap().push(p)),
             AbortSignal::new(),
             &t.deps,
-            &DubControl::run_to_end(),
+            &DubControl {
+                target: Arc::new(move || target),
+                ..DubControl::run_to_end()
+            },
         )
         .await;
     let ev = events.lock().unwrap().clone();
@@ -216,6 +247,63 @@ fn ops(log: &str) -> Vec<Value> {
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn une_traduction_entierement_absente_ne_publie_pas_une_vf_muette() {
+    if !ffmpeg_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let t = setup().await;
+    let first =
+        t.db.with(|c| {
+            c.execute(
+                "UPDATE commentary_cues SET untranslated=1, text_fr=text_en WHERE match_id=?1",
+                [A],
+            )?;
+            c.execute(
+                "UPDATE commentary_tracks SET untranslated=cues WHERE match_id=?1",
+                [A],
+            )?;
+            c.query_row(
+                "SELECT MIN(seq) FROM commentary_cues WHERE match_id=?1",
+                [A],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .unwrap();
+    let req = t.dub.request(A);
+    assert!(!req.queued && !req.started);
+    assert!(req.message.contains("Aucune phrase"));
+    let (result, _) = run(&t).await;
+    assert!(!result.unwrap().ok);
+    assert!(ops(&t.log).is_empty());
+    let m = t.dub.manifest(A);
+    assert_eq!(m.status, "failed");
+    assert!(m.chunks.is_empty());
+    assert_eq!(m.reason.as_deref(), Some(req.message.as_str()));
+    assert!(t.dub.chunk_path(A, 0).is_none());
+
+    // Corriger une seule phrase rend le doublage possible. Les tronçons
+    // silencieux restent autorisés pour ne pas déplacer les suivants.
+    t.db.with(|c| {
+        basketland_server::commentary_db::set_commentary_cue_translation(
+            c,
+            A,
+            first,
+            "Le rebond est pour Denver.",
+        )
+    })
+    .unwrap();
+    let (result, _) = run(&t).await;
+    assert!(result.unwrap().ok);
+    let m = t.dub.manifest(A);
+    assert_eq!(m.status, "ready");
+    assert!(m
+        .chunks
+        .iter()
+        .any(|c| c.speech.as_array().is_some_and(|s| !s.is_empty())));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -350,6 +438,126 @@ async fn meme_voix_pour_la_passe_entre_deux_troncons_puis_reaction_distincte() {
     // L'écran laisse 0,1 s entre les deux lignes, la parole s'arrête 0,7 s.
     assert_eq!(key("Il a"), format!("m{A}-s1"));
     assert_eq!(key("le ballon."), format!("m{A}-s0"));
+    // Deux locuteurs sans référence exploitable doivent rester audibles
+    // comme deux voix différentes.
+    for (sp, gender) in [(0, "male"), (1, "female")] {
+        assert!(log.iter().any(|op| op["op"] == "preset"
+            && op["key"] == format!("m{A}-s{sp}")
+            && op["gender"] == gender));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn une_replique_qui_deborde_ne_couvre_pas_le_troncon_suivant_apres_un_saut() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let t = setup().await;
+    t.db.with(|c| {
+        c.execute("DELETE FROM commentary_cues WHERE match_id = ?1", [A])?;
+        c.execute(
+            "INSERT INTO commentary_cues (match_id, seq, start_ts, end_ts, speech_end_ts, text_en, text_fr, untranslated, emphasis, speaker) VALUES
+            (?1, 199999, 599.4, 599.95, 599.90, 'Tatum with the shot!', 'Tatum prend le tir !', 0, 0, 1),
+            (?1, 200001, 600, 602, 601.8, 'Off the rim.', 'Sur le cercle.', 0, 0, 0)",
+            [A]
+        )
+    }).unwrap();
+    // Un saut dans le match fait produire la deuxième piste avant la première.
+    let (r, events) = run_at(&t, 601.0).await;
+    assert!(r.unwrap().ok);
+    assert_eq!(events.iter().find_map(|e| e.chunk), Some(1));
+    let m = t.dub.manifest(A);
+    let end = m.chunks.iter().find(|c| c.idx == 0).unwrap().speech[0][1]
+        .as_f64()
+        .unwrap();
+    let start = m.chunks.iter().find(|c| c.idx == 1).unwrap().speech[0][0]
+        .as_f64()
+        .unwrap();
+    assert!(end > 600.0);
+    assert!(
+        (start - end - 0.05).abs() < 0.01,
+        "fin {end}, reprise {start}"
+    );
+
+    // Une fois les deux voix calées, une reprise ne doit rien régénérer.
+    let count = ops(&t.log).iter().filter(|x| x["op"] == "synth").count();
+    assert!(run(&t).await.0.unwrap().ok);
+    assert_eq!(
+        ops(&t.log).iter().filter(|x| x["op"] == "synth").count(),
+        count
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn le_duo_ignore_une_reference_valide_et_conserve_son_mode_a_la_reprise() {
+    use basketland_server::{dub_db, media::dub::DubSpeakers, settings};
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let t = setup().await;
+    inject_voice(&t);
+    t.db.with(|c| {
+        settings::setting_set(c, settings::keys::DUB_VOICE_MODE, Some("duo"))?;
+        settings::setting_set(c, settings::keys::DUB_PRONUNCIATIONS, Some("Wemby = Ouèm-bi"))?;
+        c.execute(
+            "UPDATE commentary_cues SET text_fr = 'Wemby au rebond !' WHERE match_id = ?1 AND seq = (SELECT MIN(seq) FROM commentary_cues WHERE match_id = ?1)",
+            [A],
+        )?;
+        Ok(())
+    }).unwrap();
+    assert!(run(&t).await.0.unwrap().ok);
+    let state = || {
+        let track = t.db.with(|c| dub_db::get_dub_track(c, A)).unwrap().unwrap();
+        DubSpeakers::parse(&track.speakers)
+    };
+    assert!(state().duo);
+    assert_eq!(state().pronunciations, "Wemby = Ouèm-bi");
+    assert!(!DubSpeakers::parse(r#"{"map":{},"voices":{}}"#).duo);
+    let before = ops(&t.log);
+    assert!(before.iter().any(|op| op["op"] == "preset"));
+    assert!(!before.iter().any(|op| op["op"] == "voice"));
+    assert!(before.iter().any(
+        |op| op["op"] == "synth" && op["text"].as_str().is_some_and(|s| s.contains("Ouèm-bi"))
+    ));
+    assert_eq!(
+        rows(
+            &t.db,
+            "SELECT text_fr FROM commentary_cues ORDER BY seq LIMIT 1"
+        )[0]["text_fr"],
+        "Wemby au rebond !"
+    );
+    // Une correction de sous-titre redemande le tronçon. Le réglage global
+    // entre-temps ne doit pas faire changer la voix de cette piste.
+    t.db.with(|c| {
+        settings::setting_set(c, settings::keys::DUB_VOICE_MODE, Some("original"))?;
+        settings::setting_set(c, settings::keys::DUB_PRONUNCIATIONS, None)?;
+        let seq: i64 = c.query_row(
+            "SELECT MIN(seq) FROM commentary_cues WHERE match_id = ?1",
+            [A],
+            |row| row.get(0),
+        )?;
+        basketland_server::commentary_db::set_commentary_cue_translation(
+            c,
+            A,
+            seq,
+            "Wemby marque !",
+        )
+    })
+    .unwrap();
+    assert!(run(&t).await.0.unwrap().ok);
+    assert!(state().duo);
+    let after = ops(&t.log);
+    assert!(after.len() > before.len());
+    assert!(after[before.len()..].iter().any(
+        |op| op["op"] == "synth" && op["text"].as_str().is_some_and(|s| s.contains("Ouèm-bi"))
+    ));
+    assert!(!after.iter().any(|op| op["op"] == "voice"));
+    let refs = basketland_server::media::dub::dub_dir(A).join("refs");
+    assert!(std::fs::read_dir(refs)
+        .ok()
+        .is_none_or(|mut d| d.next().is_none()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -418,6 +626,10 @@ const GALLO: &str =
 /// (prises de parole + `voices.json`), comme le ferait la transcription avec
 /// empreintes : le doublage doit alors cloner cette voix (et non la prédéfinir).
 fn inject_voice(t: &T) {
+    inject_references(t, GALLO, None);
+}
+
+fn inject_references(t: &T, phrase: &str, alternative: Option<&str>) {
     let ok = ok_id(&t.db, A);
     let dir = basketland_server::media::commentary::work_dir(&ok);
     let file = std::fs::read_dir(&dir)
@@ -433,7 +645,7 @@ fn inject_voice(t: &T) {
         })
         .expect("tronçon 0 transcrit");
     let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    let words: Vec<&str> = GALLO.split(' ').collect();
+    let words: Vec<&str> = phrase.split(' ').collect();
     let step = 7.0 / words.len() as f64;
     let tr = v["transcript"].as_object_mut().unwrap();
     let ws = tr["words"].as_array_mut().unwrap();
@@ -441,6 +653,13 @@ fn inject_voice(t: &T) {
     for (i, w) in words.iter().enumerate() {
         let a = 10.0 + i as f64 * step;
         ws.push(serde_json::json!({ "word": format!(" {w}"), "start": a, "end": a + step * 0.9 }));
+    }
+    if let Some(other) = alternative {
+        ws.retain(|w| !(29.7..=36.3).contains(&w["start"].as_f64().unwrap()));
+        for (i, word) in other.split_whitespace().enumerate() {
+            let a = 30.1 + i as f64 * 0.5;
+            ws.push(serde_json::json!({ "word": format!(" {word}"), "start": a, "end": a + 0.45 }));
+        }
     }
     ws.sort_by(|a, b| {
         a["start"]
@@ -477,6 +696,42 @@ fn inject_voice(t: &T) {
     // La première réplique (10 s) est dite par cette voix.
     t.db.with(|c| c.execute("UPDATE commentary_cues SET speaker = 0 WHERE match_id = ?1 AND start_ts BETWEEN 9 AND 18", [A]))
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn une_reference_refusee_declenche_un_autre_extrait_puis_le_secours() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    for (alternative, preset) in [
+        ("He was wide open and needed just one more shot.", false),
+        (
+            "REFUS He was wide open and needed just one more shot.",
+            true,
+        ),
+    ] {
+        let t = setup().await;
+        inject_references(&t, &format!("REFUS {GALLO}"), Some(alternative));
+        assert!(run(&t).await.0.unwrap().ok);
+        let log = ops(&t.log);
+        let voices: Vec<_> = log.iter().filter(|op| op["op"] == "voice").collect();
+        assert_eq!(voices.len(), 2);
+        assert!(voices[0]["text"].as_str().unwrap().starts_with("REFUS"));
+        assert_eq!(voices[1]["text"], alternative);
+        assert_eq!(voices[0]["key"], voices[1]["key"]);
+        assert_eq!(
+            log.iter()
+                .any(|op| op["op"] == "preset" && op["key"] == voices[0]["key"]),
+            preset
+        );
+        assert_eq!(
+            basketland_server::media::dub::dub_dir(A)
+                .join("refs/s0.ogg")
+                .is_file(),
+            !preset
+        );
+    }
 }
 
 /// Les voix clonées : tronçon étiqueté → `pick_reference` → `voice` (extrait
@@ -552,7 +807,7 @@ async fn voix_clonee_sur_le_commentateur_du_tronçon() {
 
 /// Essai avec le VRAI worker Reverb-TTS (CPU, lent : plusieurs minutes) :
 /// `VOICE_REAL=1 VOICE_PYTHON=<python du venv> VOICE_WORKER=<repo>/scripts/voice_worker.py
-/// VOICE_DEVICE=cpu MODELS_DIR=<dossier contenant voice/ avec le modèle>
+/// WHISPER_PYTHON=<python avec faster-whisper> VOICE_DEVICE=cpu MODELS_DIR=<dossier contenant voice/>
 /// VOICE_SRC=<wav : Gallo à 33,3 – 40,3 s> cargo test --test dub vraie_voix -- --ignored --nocapture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "vrai worker de voix (Reverb-TTS sur CPU) : voir la doc du test"]
@@ -560,8 +815,14 @@ async fn vraie_voix_reverb_clone_et_m4a() {
     let _g = LOCK.lock().await;
     let src = std::env::var("VOICE_SRC").expect("VOICE_SRC (wav source)");
     assert!(std::env::var("VOICE_REAL").is_ok(), "VOICE_REAL=1 requis");
+    // env_setup neutralise Whisper pendant la traduction simulée. La
+    // vérification du timbre a ensuite besoin du vrai transcripteur.
+    let check_python = std::env::var("WHISPER_PYTHON").ok();
     // Le temps 10 s du match = 33,3 s du fichier.
     let t = setup_with(Some((src, 23.3))).await;
+    if let Some(python) = check_python {
+        set_env("WHISPER_PYTHON", &python);
+    }
     clone_flow(&t).await;
 }
 

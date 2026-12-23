@@ -124,8 +124,8 @@ export default function MiniMaxSettings({
                 Traduction des commentaires par MiniMax
               </p>
               <p className="text-sm text-paper-mute">
-                La traduction passe par un modèle texte MiniMax (même clé) au lieu du modèle local. La transcription
-                (Whisper) reste locale.
+                BasketLand envoie le texte des commentaires à MiniMax pour le traduire avec la même clé.
+                Ce choix ne change pas le moteur de transcription audio.
               </p>
             </div>
             <button

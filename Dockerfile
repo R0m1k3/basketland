@@ -98,7 +98,7 @@ COPY --from=rust /basketland-server /usr/local/bin/basketland-server
 # serveur compromis ne peut pas réécrire l'interface ni le script qu'il lance.
 COPY --from=rust /out ./out
 ENV BL_STATIC_DIR=/app/out
-COPY scripts/whisper_worker.py scripts/voice_worker.py ./scripts/
+COPY scripts/whisper_worker.py scripts/voice_worker.py scripts/bench_voice.py ./scripts/
 RUN chmod -R go-w,a+rX /app/out /app/scripts
 # Récupération d'accès : docker exec -it basketland basketland-server reset-password <identifiant>  (mot de passe demandé)
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

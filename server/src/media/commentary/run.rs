@@ -507,8 +507,8 @@ fn chunk_audio(dir: &Path, p: &ChunkPlan) -> PathBuf {
 /// Réglages de la transcription qui changent son résultat : une transcription
 /// gardée n'est reprise que s'ils n'ont pas changé (sinon elle est refaite).
 /// Le moteur d'abord (`parakeet` ou `whisper`, d'après le modèle qui a
-/// réellement transcrit). Whisper `v2` : recherche en faisceau, pleine
-/// précision ; Parakeet `v1` : précision (`PARAKEET_QUANTIZATION`) ; tous deux,
+/// réellement transcrit). Whisper `v3` : limite OpenMP respectée sur le
+/// processeur ; Parakeet `v1` : précision (`PARAKEET_QUANTIZATION`) ; tous deux,
 /// détection de la parole réglée pour le commentaire sportif. `|voix` : avec
 /// les empreintes de voix des commentateurs (une transcription plus
 /// ancienne, sans elles, est refaite).
@@ -518,7 +518,7 @@ pub fn asr_settings(model: &str) -> String {
         format!("parakeet|v1|quant={}", env("PARAKEET_QUANTIZATION"))
     } else {
         format!(
-            "whisper|v2|beam={}|compute={}",
+            "whisper|v3|beam={}|compute={}",
             crate::media::local_ai::whisper_beam_size(),
             env("WHISPER_COMPUTE_TYPE")
         )
@@ -532,7 +532,7 @@ pub fn asr_settings(model: &str) -> String {
             if env("COMMENTARY_SEGMENTATION").trim() == "0" {
                 "|voix"
             } else {
-                "|voix-seg1"
+                "|voix-seg2"
             }
         } else {
             ""
@@ -685,6 +685,49 @@ fn lot_slots(cfg: &CommentaryConfig) -> usize {
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn mt_break(prev: &ChunkCue, cue: &ChunkCue) -> bool {
+    if prev.speaker != cue.speaker || cue.seq != prev.seq + 1 {
+        return true;
+    }
+    let gap = cue.start - prev.speech_end;
+    // Un commentateur peut laisser l'action se dérouler au milieu
+    // d'un groupe nominal. Avec « into the … paint », traduire « the »
+    // avant de connaître le nom fait souvent choisir le mauvais genre.
+    // Exiger une vraie continuation, sans changer les instants de lecture.
+    gap > 0.8
+        && !(gap <= 2.0
+            && jsre!(r"\b(?:the|an?|his|her|their)\s*$", "i").is_match(&prev.text)
+            && jsre!(r"^\s*[a-z]").is_match(&cue.text))
+}
+
+/// Une limite de lot ne doit pas séparer inutilement les deux moitiés
+/// d'une phrase. Le moteur MT réunit au plus cinq sous-titres.
+fn translation_lots(
+    cues: &[ChunkCue],
+    batch: usize,
+    engine: TranslateEngine,
+) -> Vec<std::ops::Range<usize>> {
+    let mut lots = Vec::new();
+    let mut from = 0;
+    while from < cues.len() {
+        let limit = from.saturating_add(batch.max(1)).min(cues.len());
+        let end = if engine == TranslateEngine::Mt && limit < cues.len() {
+            ((from + 1).max(limit.saturating_sub(4))..=limit)
+                .rev()
+                .find(|&i| {
+                    mt_break(&cues[i - 1], &cues[i])
+                        || crate::media::commentary_ai::sentence_end(&cues[i - 1].text)
+                })
+                .unwrap_or(limit)
+        } else {
+            limit
+        };
+        lots.push(from..end);
+        from = end;
+    }
+    lots
 }
 
 impl RunCtx {
@@ -1019,23 +1062,23 @@ impl RunCtx {
         } else {
             Vec::new()
         };
-        let batch = self.cfg.batch.max(1);
-        let starts: Vec<usize> = (0..cues.len()).step_by(batch).collect();
+        let lots = translation_lots(&cues, self.cfg.batch, self.cfg.translate_engine);
         let next_batch = Mutex::new(0usize);
         // Lots indépendants : `cfg.parallel` lots partent en même temps.
         let worker = || async {
             loop {
-                let k = {
+                let range = {
                     let mut n = locked(&next_batch);
-                    if *n >= starts.len() {
+                    if *n >= lots.len() {
                         break;
                     }
-                    let k = starts[*n];
+                    let range = lots[*n].clone();
                     *n += 1;
-                    k
+                    range
                 };
                 self.check_aborted()?;
-                let lot = &cues[k..(k + batch).min(cues.len())];
+                let k = range.start;
+                let lot = &cues[range];
                 self.batches.fetch_add(1, Ordering::SeqCst);
                 let todo: Vec<&ChunkCue> =
                     lot.iter().filter(|c| self.needs_translation(c)).collect();
@@ -1070,11 +1113,8 @@ impl RunCtx {
                 if self.cfg.translate_engine == TranslateEngine::Mt {
                     let mut prev = k.checked_sub(1).map(|p| &cues[p]);
                     for &cue in &todo {
-                        if prev.is_some_and(|p| {
-                            p.speaker != cue.speaker
-                                || cue.seq != p.seq + 1
-                                || cue.start - p.speech_end > 0.8
-                        }) || (prev.is_none() && cue.seq != lot[0].seq)
+                        if prev.is_some_and(|p| mt_break(p, cue))
+                            || (prev.is_none() && cue.seq != lot[0].seq)
                         {
                             lot_ctx.mt_breaks.push(cue.seq);
                         }
@@ -1108,7 +1148,7 @@ impl RunCtx {
             }
             Ok::<(), CommentaryError>(())
         };
-        let n = self.cfg.parallel.min(starts.len());
+        let n = self.cfg.parallel.min(lots.len());
         futures_util::future::try_join_all((0..n).map(|_| worker())).await?;
         let rows: Vec<CueInput> = {
             let cache = locked(&self.cache);
@@ -1837,6 +1877,89 @@ mod tests {
     };
 
     #[test]
+    fn pause_entre_determinant_et_nom_sans_changement_de_voix() {
+        let first = ChunkCue {
+            seq: 12,
+            start: 17.0,
+            end: 18.4,
+            speech_end: 18.1,
+            speaker: Some(0),
+            text: "She goes to the".into(),
+            emphasis: None,
+        };
+        let mut next = ChunkCue {
+            seq: 13,
+            start: 19.5,
+            end: 21.3,
+            speech_end: 21.2,
+            speaker: Some(0),
+            text: "free throw line.".into(),
+            emphasis: None,
+        };
+        assert!(!mt_break(&first, &next));
+        next.speaker = Some(1);
+        assert!(mt_break(&first, &next));
+        next.speaker = first.speaker;
+        next.seq += 1;
+        assert!(mt_break(&first, &next));
+        next.seq -= 1;
+        next.text = "Now a timeout!".into();
+        assert!(mt_break(&first, &next));
+        next.text = "free throw line.".into();
+        next.start = 20.5;
+        assert!(mt_break(&first, &next));
+        next.start = 19.5;
+        assert!(mt_break(
+            &ChunkCue {
+                text: "Now they lead.".into(),
+                ..first
+            },
+            &next
+        ));
+    }
+
+    #[test]
+    fn les_lots_mt_respectent_la_phrase_sans_perdre_de_ligne() {
+        let mut cues: Vec<_> = [
+            "Time out.",
+            "Back to",
+            "Porter Jr.",
+            "for three!",
+            "No good!",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, text)| ChunkCue {
+            seq: i as i64,
+            start: i as f64,
+            end: i as f64 + 1.0,
+            speech_end: i as f64 + 0.9,
+            speaker: Some(0),
+            text: text.to_string(),
+            emphasis: None,
+        })
+        .collect();
+        assert_eq!(
+            translation_lots(&cues, 3, TranslateEngine::Mt),
+            [0..1, 1..4, 4..5]
+        );
+        assert_eq!(
+            translation_lots(&cues, 3, TranslateEngine::Chat),
+            [0..3, 3..5]
+        );
+        cues[3].speaker = Some(1);
+        assert_eq!(
+            translation_lots(&cues, 3, TranslateEngine::Mt),
+            [0..3, 3..5]
+        );
+        for size in 0..=6 {
+            let lots = translation_lots(&cues, size, TranslateEngine::Mt);
+            assert!(lots.iter().all(|l| !l.is_empty() && l.len() <= size.max(1)));
+            assert!(lots.into_iter().flatten().eq(0..cues.len()));
+        }
+    }
+
+    #[test]
     fn doublage_exige_deux_cartes_et_de_la_marge() {
         let gpu = "0, 16311, 6623\n1, 12288, 10106\n";
         assert!(room_for_dub(gpu, 1, 0));
@@ -1865,8 +1988,8 @@ mod tests {
         ]);
         let p = asr_settings(PARAKEET_MODEL);
         let w = asr_settings(DEFAULT_TRANSCRIBE_MODEL);
-        assert_eq!(p, "parakeet|v1|quant=|vad=,,|voix-seg1");
-        assert_eq!(w, "whisper|v2|beam=5|compute=|vad=,,|voix-seg1");
+        assert_eq!(p, "parakeet|v1|quant=|vad=,,|voix-seg2");
+        assert_eq!(w, "whisper|v3|beam=5|compute=|vad=,,|voix-seg2");
         assert_eq!(asr_settings(WHISPER_LARGE_MODEL), w);
         std::env::set_var("PARAKEET_QUANTIZATION", "fp16");
         assert_ne!(asr_settings(PARAKEET_MODEL), p);

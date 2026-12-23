@@ -769,6 +769,44 @@ async fn ligne_manquante_redemandee_seule() {
 }
 
 #[tokio::test]
+async fn une_reparation_chat_inexacte_ou_indisponible_ne_valide_pas_un_faux_score() {
+    let _g = clean_env().await;
+    for mode in ["échec", "inexact", "réussi"] {
+        let (base, log) = serve(Arc::new(move |_, b| {
+            if is_plain(b) {
+                let user = b["messages"][1]["content"].as_str().unwrap();
+                assert!(user.contains("It's over."), "{user}");
+                return match mode {
+                    "échec" => (400, "indisponible".to_string()),
+                    "inexact" => chat_res("Boston s’impose 102 à 104."),
+                    _ => chat_res("Boston s’impose 104 à 102."),
+                };
+            }
+            chat_res(
+                &json!({"t":[
+                    {"i":1,"fr":"C’est fini."},
+                    {"i":2,"fr":"Boston gagne 114 à 102."}
+                ]})
+                .to_string(),
+            )
+        }))
+        .await;
+        let mut cfg = remote_cfg(&base);
+        cfg.repair_model = Some("secours".into());
+        let src = lines(&[(1, "It's over."), (2, "Boston wins 104 to 102.")]);
+        let out = ai::translate_batch(&src, &[], &cfg, &ctx()).await.unwrap();
+        assert_eq!(out[0], ok_line(1, "C’est fini."));
+        if mode == "réussi" {
+            assert_eq!(out[1], ok_line(2, "Boston s’impose 104 à 102."));
+        } else {
+            assert!(out[1].untranslated);
+            assert_eq!(out[1].fr, src[1].en);
+        }
+        assert_eq!(log.lock().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
 async fn lignes_douteuses_reprises_par_le_modele_de_secours() {
     let _g = clean_env().await;
     let models: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
@@ -1153,6 +1191,44 @@ async fn hy_mt3_noms_et_reprises() {
         .await
         .unwrap();
     assert_eq!(out[0].fr, "Et White plante le tir à trois points !");
+}
+
+#[tokio::test]
+async fn les_erreurs_de_chiffres_et_les_phrases_tronquees_ne_restent_pas_en_cache() {
+    let _g = clean_env().await;
+    let n = Mutex::new(0);
+    let (base, log) = serve(Arc::new(move |_, _| {
+        let mut i = n.lock().unwrap();
+        *i += 1;
+        let response = match *i {
+            1 => json!({"response":"Boston gagne 102 à 104."}),
+            2 => json!({"response":"Boston gagne 104 à 102", "done":true, "done_reason":"length"}),
+            3 => json!({"response":"Boston gagne 104 à 102", "done":false}),
+            _ => json!({"response":"Boston s’impose 104 à 102.", "done":true}),
+        };
+        (200, response.to_string())
+    }))
+    .await;
+    let mut cfg = remote_cfg(&base);
+    cfg.translate_model = ai::DEFAULT_TRANSLATE_MODEL.into();
+    cfg.translate_engine = TranslateEngine::Mt;
+    let stats = Arc::new(ai::TranslateStats::default());
+    let o = TranslateContext {
+        mt_cache: Some(Arc::default()),
+        stats: Some(stats.clone()),
+        ..ctx()
+    };
+    let src = lines(&[(3, "Boston wins 104 to 102.")]);
+    let out = ai::translate_batch(&src, &[], &cfg, &o).await.unwrap();
+    assert!(out[0].untranslated);
+    assert_eq!(out[0].fr, src[0].en);
+    for _ in 0..2 {
+        let out = ai::translate_batch(&src, &[], &cfg, &o).await.unwrap();
+        assert_eq!(out[0], ok_line(3, "Boston s’impose 104 à 102."));
+    }
+    assert_eq!(log.lock().unwrap().len(), 4);
+    assert_eq!(stats.to_json()["mtRetries"], 2);
+    assert_eq!(stats.to_json()["mtHits"], 1);
 }
 
 #[tokio::test]
@@ -1803,6 +1879,7 @@ async fn whisper_fige_ou_tue_panne_du_service() {
     set("MODELS_DIR", dir.path().join("models"));
     // Worker qui ne répond jamais : le délai coupe, la session est fermée.
     let s = WhisperSession::open("distil-large-v3", None).await.unwrap();
+    let copy = s.clone();
     let t0 = std::time::Instant::now();
     let e = s
         .transcribe_within(
@@ -1818,11 +1895,13 @@ async fn whisper_fige_ou_tue_panne_du_service() {
     assert!(e.service, "{e:?}");
     assert!(e.message.starts_with("Whisper ne répond plus"), "{e:?}");
     // La session ne sert plus : toute nouvelle demande est aussi une panne.
-    let e = s
+    let e = copy
         .transcribe_within("/tmp/chunk-000.ogg", None, None, None, None)
         .await
         .unwrap_err();
     assert!(e.service, "{e:?}");
+    assert_eq!(e.message, "session Whisper fermée");
+    s.close().await;
     // Processus tué en pleine transcription : panne du service aussi.
     let s = WhisperSession::open("distil-large-v3", None).await.unwrap();
     let e = s

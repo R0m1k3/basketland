@@ -47,6 +47,102 @@ class DubSyncTest {
     }
 
     @Test
+    fun prefetchAcrossOverlappingFilesWithoutRepeatingSilence() {
+        val m = mutableListOf(
+            chunk(1, 120.0, 240.0, 237.0 to 239.83),
+            chunk(2, 239.88, 360.0, 239.88 to 242.0, 355.0 to 358.68),
+            chunk(3, 359.56, 480.0, 359.56 to 361.0),
+        )
+        DubSync.alignSilence(m)
+        assertEquals(239.88, m[0].end, 1e-6)
+        assertEquals(240.0, m[0].fileEnd, 1e-6)
+        assertEquals(359.56, m[1].end, 1e-6)
+        assertEquals(360.0, m[1].fileEnd, 1e-6)
+        assertEquals(m, DubSync.playlistFrom(m, m.first()))
+        assertEquals(2, DubSync.chunkAt(m, 239.88)?.idx)
+        assertEquals(3, DubSync.chunkAt(m, 359.56)?.idx)
+        val transition = SyncInput(239.89, true, 1.0, m, 1, 239.85, true, m)
+        assertEquals(SyncDecision.Steady(true), DubSync.decide(transition))
+        assertTrue(DubSync.decide(transition.copy(playlist = listOf(m.first()))) is SyncDecision.Load)
+        assertTrue(DubSync.decide(transition.copy(audioSec = 239.50)) is SyncDecision.Load)
+        assertTrue(DubSync.decide(transition.copy(videoPlaying = false)) is SyncDecision.Load)
+    }
+
+    @Test
+    fun preserveLastWordAndSkipOnlyTheNextLeadingSilence() {
+        val m = mutableListOf(
+            chunk(0, 0.0, 120.4, 118.0 to 120.4),
+            chunk(1, 120.0, 240.0, 120.45 to 121.6),
+        )
+        DubSync.alignSilence(m)
+        assertEquals(120.4, m[0].end, 1e-6)
+        assertEquals(120.4, m[1].start, 1e-6)
+        assertEquals(120.0, m[1].fileStart, 1e-6)
+        assertEquals(0, DubSync.chunkAt(m, 120.39)?.idx)
+        assertEquals(1, DubSync.chunkAt(m, 120.41)?.idx)
+        assertEquals(120.45, DubSync.audibleAt(120.45, true, m[1], 0.05, true)!!, 1e-6)
+    }
+
+    @Test
+    fun alignOnlyWhenThereIsSpaceBetweenWords() {
+        val a = chunk(0, 0.0, 120.5, 116.0 to 120.2)
+        val b = chunk(1, 120.0, 240.0, 120.3 to 121.0)
+        val m = mutableListOf(a, b)
+        DubSync.alignSilence(m)
+        assertEquals(120.25, m[0].end, 1e-6)
+        assertEquals(120.25, m[1].start, 1e-6)
+        for (next in listOf(chunk(1, 120.0, 240.0), chunk(1, 120.0, 240.0, 120.1 to 121.0))) {
+            val overlap = mutableListOf(a, next)
+            DubSync.alignSilence(overlap)
+            assertEquals(listOf(a, next), overlap)
+        }
+    }
+
+    @Test
+    fun correctedCurrentChunkIsReloadedEvenWithTheSameIndex() {
+        val loaded = listOf(c0, c1)
+        val current = c0.copy(url = c0.url + "?v=2")
+        assertEquals(emptyList<DubChunk>(), DubSync.revisedPlaylist(loaded, 0, listOf(current, c1)))
+        assertEquals(emptyList<DubChunk>(), DubSync.revisedPlaylist(loaded, 0, listOf(c1)))
+        assertEquals(emptyList<DubChunk>(), DubSync.revisedPlaylist(loaded, 0, listOf(c0.copy(start = 0.1), c1)))
+        assertNull(DubSync.revisedPlaylist(loaded, 1, listOf(current, c1)))
+    }
+
+    @Test
+    fun changedFutureChunkOnlyReplacesTheQueueAfterThePlayingItem() {
+        val loaded = listOf(c0, c1)
+        val next = c1.copy(url = c1.url + "?v=2")
+        assertEquals(listOf(c0, next), DubSync.revisedPlaylist(loaded, 0, listOf(c0, next, c3)))
+        assertEquals(listOf(c0), DubSync.revisedPlaylist(loaded, 0, listOf(c0, c3)))
+        assertEquals(loaded, DubSync.revisedPlaylist(listOf(c0), 0, all))
+        // De nouveaux tableaux d'intervalles ne signifient pas que le son a changé.
+        val moreSpeech = c0.copy(speech = listOf(doubleArrayOf(5.0, 7.0)))
+        assertNull(DubSync.revisedPlaylist(loaded, 0, listOf(moreSpeech, c1)))
+        assertNull(DubSync.revisedPlaylist(emptyList(), 0, all))
+    }
+
+    @Test
+    fun onlyAttenuateOriginalWhenTheFrenchTrackIsPlayingInSync() {
+        assertEquals(122.12, DubSync.audibleAt(122.0, true, c1, 2.12, true)!!, 1e-6)
+        assertNull(DubSync.audibleAt(122.0, true, c1, 2.0, false)) // mise en mémoire tampon
+        assertNull(DubSync.audibleAt(122.0, false, c1, 2.0, true)) // pause ou perte du focus
+        assertNull(DubSync.audibleAt(122.0, true, null, 2.0, true))
+        assertNull(DubSync.audibleAt(122.0, true, c1, 1.7, true)) // recalage
+        assertNull(DubSync.audibleAt(240.0, true, c1, 120.0, true))
+    }
+
+    @Test
+    fun failedAudioDoesNotLoopOrBlockCorrectedAudio() {
+        val retry = DubRetry()
+        assertEquals(false, retry.blocked(c0.url, 1000))
+        retry.failed(c0.url, 1000)
+        assertTrue(retry.blocked(c0.url, 5999))
+        assertEquals(false, retry.blocked(c1.url, 1250))
+        assertEquals(false, retry.blocked(c0.url + "?v=2", 1250))
+        assertEquals(false, retry.blocked(c0.url, 6000))
+    }
+
+    @Test
     fun loadsChunkWithOffset() {
         val d = DubSync.decide(input(150.5))
         assertTrue(d is SyncDecision.Load)
@@ -108,18 +204,32 @@ class DubSyncTest {
     }
 
     @Test
-    fun duckGainRamps150ms() {
+    fun duckGainKeepsTheRoomLowThroughPauses() {
         val m = listOf(doubleArrayOf(10.0, 12.0))
-        assertEquals(1f, DubSync.duckGainAt(9.0, m), 1e-6f)
-        assertEquals(1f, DubSync.duckGainAt(9.85, m), 1e-6f)
-        assertEquals(0.6f, DubSync.duckGainAt(9.925, m), 1e-4f)
-        assertEquals(0.2f, DubSync.duckGainAt(10.0, m), 1e-6f)
-        assertEquals(0.2f, DubSync.duckGainAt(11.0, m), 1e-6f)
-        assertEquals(0.2f, DubSync.duckGainAt(12.0, m), 1e-6f)
-        assertEquals(0.6f, DubSync.duckGainAt(12.075, m), 1e-4f)
-        assertEquals(1f, DubSync.duckGainAt(12.15, m), 1e-6f)
+        assertEquals(1f, DubSync.duckGainAt(9.75, m), 1e-6f)
+        assertEquals(0.55f, DubSync.duckGainAt(9.875, m), 1e-5f)
+        for (i in 0..100) {
+            assertEquals(0.1f, DubSync.duckGainAt(10.0 + i / 20.0, m), 1e-6f)
+        }
+        assertEquals(0.19f, DubSync.duckGainAt(17.0, m), 1e-6f)
+        assertEquals(0.595f, DubSync.duckGainAt(18.5, m), 1e-6f)
+        assertEquals(1f, DubSync.duckGainAt(20.0, m), 1e-6f)
         assertEquals(1f, DubSync.duckGainAt(50.0, m), 1e-6f)
         assertEquals(1f, DubSync.duckGainAt(5.0, emptyList()), 1e-6f)
+    }
+
+    @Test
+    fun nextLineInterruptsRecoveryWithoutJump() {
+        val m = DubSync.mergeSpeech(listOf(
+            chunk(0, 0.0, 14.0, 10.0 to 12.0),
+            chunk(1, 14.0, 30.0, 16.25 to 18.0, 21.0 to 22.0),
+        ))
+        assertEquals(0.145f, DubSync.duckGainAt(16.0, m), 1e-6f)
+        assertEquals(0.1225f, DubSync.duckGainAt(16.125, m), 1e-6f)
+        for (i in 0..115) {
+            assertEquals(0.1f, DubSync.duckGainAt(16.25 + i / 20.0, m), 1e-6f)
+        }
+        assertEquals(1f, DubSync.duckGainAt(30.0, m), 1e-6f)
     }
 
     @Test
@@ -135,6 +245,7 @@ class DubSyncTest {
         assertEquals(15_000L, DubSync.nextPollDelayMs(running, false))
         assertEquals(15_000L, DubSync.nextPollDelayMs(null, false))
         assertEquals(1_000L, DubSync.nextPollDelayMs(running, true))
+        assertEquals(1_000L, DubSync.nextPollDelayMs(DubManifest("ready", all), true))
         assertNull(DubSync.nextPollDelayMs(DubManifest("ready", emptyList()), false))
     }
 

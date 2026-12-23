@@ -303,7 +303,7 @@ fn play_items(plays: &[crate::espn_events::PlayRow]) -> Vec<Value> {
             let cat = crate::vf::classify_play(&p.event_type, &p.text_en, scoring).as_str();
             let mut with_pts = p.clone();
             with_pts.score_value = Some(pts);
-            let text = crate::vf::translate_play(&with_pts);
+            let text = crate::vf::render_action(&crate::vf::translate_play(&with_pts));
             let is_key = p.is_key != 0.0 && !p.is_key.is_nan();
             json!({
                 "seq": js_num_value(p.seq),
@@ -713,6 +713,8 @@ pub fn parametres(c: &Connection, session: &Session) -> rusqlite::Result<Value> 
             "users": crate::accounts::list_users(c)?,
             "auto_translate": settings::auto_translate_enabled(&s),
             "transcribe_engine": settings::transcribe_engine(&s),
+            "dub_voice_mode": settings::dub_voice_mode(&s),
+            "dub_pronunciations": s.get(settings::keys::DUB_PRONUNCIATIONS).unwrap_or_default(),
             "transcribe_engine_override": crate::media::commentary_ai::transcribe_engine_override(&s),
             "minimax_key_set": settings::minimax_api_key(&s).is_some(),
             "translate_repair_model": settings::translate_repair_model(&s),

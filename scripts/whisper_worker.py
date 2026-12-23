@@ -52,11 +52,30 @@ def send(obj: dict) -> None:
     _PROTO.flush()
 
 
+def whisper_cpu_threads() -> int:
+    """Ne pas demander à CTranslate2 plus de fils qu'OpenMP ne peut en créer.
+    L'image fixe OMP_THREAD_LIMIT=1 pour Tesseract. Avec cette limite et le
+    nombre automatique, Whisper int8 peut répéter un symbole sur tout le son.
+    Sans plafond, laisser CTranslate2 déterminer le nombre de fils (0)."""
+    try:
+        limit = int(os.environ.get("OMP_THREAD_LIMIT", "0"))
+    except ValueError:
+        return 0
+    if limit <= 0:
+        return 0
+    try:
+        requested = int(os.environ.get("OMP_NUM_THREADS", "4").split(",")[0])
+    except ValueError:
+        requested = 4
+    return min(limit, requested if requested > 0 else 4)
+
+
 def load_model(name: str, device: str, compute_type: str, download_root: str):
     from faster_whisper import WhisperModel
 
     def make(dev: str, ct: str):
-        return WhisperModel(name, device=dev, compute_type=ct, download_root=download_root or None)
+        return WhisperModel(name, device=dev, compute_type=ct, download_root=download_root or None,
+                            cpu_threads=whisper_cpu_threads() if dev == "cpu" else 0)
 
     if device in ("auto", "cuda"):
         try:
@@ -302,12 +321,56 @@ def boundaries(labels, offset):
         a = offset + (i * 270 + 360) / SR
         i += n
         b = offset + (i * 270 + 360) / SR
-        if label >= 4 and n >= 7:
+        # L'ASR étire parfois la fin d'un mot jusqu'au mot suivant. Même
+        # si le numéro local ne change pas, ne pas mélanger deux voix
+        # séparées par une vraie pause dans la même empreinte. Couper au
+        # milieu du silence préserve le début de « Jaylen Brown » quand
+        # la reprise acoustique est détectée après le début du prénom.
+        if label == 0 and n * 270 >= TURN_GAP * SR:
+            if last is not None and i < len(labels):
+                middle = (a + b) * 0.5
+                yield middle, middle, False
+            last = None  # ne pas couper également au premier phonème
+        elif label >= 4 and n >= 7:
             yield a, b, True
         elif 1 <= label <= 3 and n >= 14:
             if last is not None and label != last:
                 yield a, a, False
             last = label
+
+
+def sentence_cuts(words, cuts, mixed):
+    """Affiner les longues zones sans changement de voix détecté.
+
+    Quand deux commentateurs enchaînent sans pause, une fenêtre fixe
+    de quatre secondes peut emporter le prénom dit par le suivant.
+    Dans les zones courtes, conserver le maximum de son pour reconnaître
+    le timbre malgré la foule.
+    """
+    from bisect import bisect_right
+    import re
+
+    if len(words) < 2:
+        return []
+    limits = sorted(cuts + [x for pair in mixed for x in pair])
+    extra = []
+    for left, right in zip(words, words[1:]):
+        token = left.get("word", "").strip().rstrip('"”’')
+        if not token.endswith((".", "!", "?")) or re.fullmatch(
+            r"(?:[A-Za-z]\.)+|(?:Jr|Sr|St|Dr|Mr|Mrs|Ms)\.", token
+        ):
+            continue
+        point = (left["end"] + right["start"]) / 2
+        slot = bisect_right(limits, point)
+        start = limits[slot - 1] if slot else words[0]["start"]
+        end = limits[slot] if slot < len(limits) else words[-1]["end"]
+        # Une empreinte entière et deux prises assez longues pour être
+        # identifiables. Ne pas redécouper au ras d'une limite acoustique.
+        if end - start < TURN_MAX + 2 * EMBED_MIN or end - point < 0.35:
+            continue
+        if point - max(start, extra[-1] if extra else start) >= EMBED_MIN:
+            extra.append(point)
+    return extra
 
 
 def segmented_turns(words, cuts, mixed):
@@ -343,6 +406,8 @@ def voice_turns(audio, words) -> list:
     total = len(audio) / SR
     regions = voice_regions(audio) if words else None
     cuts, mixed = regions or ([], [])
+    if regions is not None:
+        cuts = cuts + sentence_cuts(words, cuts, mixed)
     turns = segmented_turns(words, cuts, mixed) if regions else turns_of(words)
     out = [{"start": round(a, 3), "end": round(b, 3), "overlap": True} for a, b in mixed]
     for start, end in turns:

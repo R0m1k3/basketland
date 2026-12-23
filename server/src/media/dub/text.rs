@@ -4,7 +4,7 @@
 
 use crate::commentary_db::CommentaryCueRow;
 use crate::js::{self, jsre};
-use crate::media::commentary_clock;
+use crate::media::basket_jargon::french_commentary;
 use sha2::{Digest, Sha256};
 
 /// Moment fort (emphasis 2) : une réplique qui ne finit pas par « ! », « ? »
@@ -81,25 +81,46 @@ pub const CLIP_GAP_SEC: f64 = 0.05;
 /// Fréquence d'échantillonnage des pistes doublées.
 pub const DUB_SAMPLE_RATE: u32 = 24_000;
 
-/// Place jusqu'au début du sous-titre suivant, au plus 0,6 s après la fin du
-/// sien ; trop longue : accélérée (au plus ×1,3) ; au-delà, elle déborde.
+/// Réserver la respiration avant le sous-titre suivant dès le calcul du
+/// tempo. L'ajouter seulement au montage décalerait chaque réplique de 50 ms.
 pub fn fit_cue(duration: f64, start: f64, end: f64, next_start: Option<f64>) -> CueFit {
+    fit_at(duration, start, end, next_start, f64::NEG_INFINITY).1
+}
+
+fn clip_start(start: f64, prev_end: f64) -> f64 {
+    (start.max(prev_end + CLIP_GAP_SEC) * 1000.0).round() / 1000.0
+}
+
+/// Une prise précédente peut dépasser sa place malgré le plafond de tempo.
+/// Rattraper ce retard sur la place réellement disponible, sans superposer
+/// deux voix, avancer le début d'une réplique ou en couper la fin.
+pub(super) fn fit_at(
+    duration: f64,
+    start: f64,
+    end: f64,
+    next_start: Option<f64>,
+    prev_end: f64,
+) -> (f64, CueFit) {
+    let at = clip_start(start, prev_end);
     let next = next_start.filter(|n| *n > start).unwrap_or(f64::INFINITY);
-    let limit = next.min(end + SLOT_TAIL_SEC);
-    let slot = (((limit - start) * 1000.0).round() / 1000.0).max(0.2);
+    let limit = (next - CLIP_GAP_SEC).min(end + SLOT_TAIL_SEC);
+    let slot = (((limit - at) * 1000.0).round() / 1000.0).max(0.2);
     let tempo = if duration > slot {
         (duration / slot).min(MAX_TEMPO)
     } else {
         1.0
     };
-    let t = (tempo * 1000.0).round() / 1000.0;
+    let t = (tempo * 1000.0).ceil() / 1000.0;
     let fitted = duration / t;
-    CueFit {
-        slot,
-        tempo: t,
-        fitted,
-        overrun: fitted > slot + 0.01,
-    }
+    (
+        at,
+        CueFit {
+            slot,
+            tempo: t,
+            fitted,
+            overrun: at + fitted > limit + 0.01,
+        },
+    )
 }
 
 /// Position de chaque réplique (s) : au début de son sous-titre, ou juste
@@ -109,7 +130,7 @@ pub fn place_clips(clips: &[(f64, f64)]) -> Vec<f64> {
     clips
         .iter()
         .map(|&(start, fitted)| {
-            let at = (start.max(prev_end + CLIP_GAP_SEC) * 1000.0).round() / 1000.0;
+            let at = clip_start(start, prev_end);
             prev_end = at + fitted;
             at
         })
@@ -165,7 +186,7 @@ pub struct CueGroup {
 }
 
 /// Version orale seulement. Le sous-titre, les noms et le score restent intacts.
-pub(super) fn spoken(group: &CueGroup, slot: f64) -> String {
+pub(crate) fn spoken(group: &CueGroup, slot: f64) -> String {
     let mut text = emphasize(&group.text, group.emphasis);
     if slot < 0.7 || text.chars().count() as f64 > 22.0 * slot {
         for (long, short) in [
@@ -190,7 +211,7 @@ pub fn group_cues(cues: &[CommentaryCueRow], speakers: &[Option<i64>]) -> Vec<Cu
     let mut cur: Option<usize> = None;
     let mut previous_speech_end = 0.0;
     for (i, c) in cues.iter().enumerate() {
-        let utterance = commentary_clock::french(&c.text_en, &c.text_fr);
+        let utterance = french_commentary(&c.text_en, &c.text_fr);
         let text = js::trim(&utterance);
         let sp = speakers.get(i).copied().flatten();
         if c.untranslated != 0 || text.is_empty() {
@@ -302,6 +323,32 @@ mod tests {
         let over = fit_cue(5.0, 10.0, 12.0, Some(20.0));
         assert_eq!(over.tempo, MAX_TEMPO);
         assert!(over.overrun && over.fitted > over.slot);
+    }
+
+    #[test]
+    fn les_respirations_ne_decalent_pas_une_serie_rapide() {
+        let mut prev_end = f64::NEG_INFINITY;
+        for i in 0..60 {
+            let start = f64::from(i);
+            let (at, fit) = fit_at(1.0, start, start + 1.0, Some(start + 1.0), prev_end);
+            assert_eq!(at, start);
+            assert!(!fit.overrun);
+            assert!(at - prev_end >= CLIP_GAP_SEC - 0.001);
+            assert_eq!(fit.slot, 0.95);
+            assert!(fit.tempo <= MAX_TEMPO);
+            prev_end = at + fit.fitted;
+        }
+    }
+
+    #[test]
+    fn un_retard_se_rattrape_sans_tronquer_les_voix() {
+        let (at, a) = fit_at(1.45, 0.0, 1.0, Some(1.0), f64::NEG_INFINITY);
+        assert!(a.overrun);
+        assert_eq!(a.tempo, MAX_TEMPO);
+        let (next, b) = fit_at(0.95, 1.0, 2.0, Some(2.0), at + a.fitted);
+        assert!(next > 1.15 && b.tempo > 1.0 && !b.overrun);
+        let (last, _) = fit_at(1.0, 2.0, 3.0, None, next + b.fitted);
+        assert_eq!(last, 2.0);
     }
 
     #[test]

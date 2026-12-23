@@ -71,8 +71,14 @@ const NAME_WORDS: &str = "green white brown black smart love rose young holiday 
 pub struct RosterIndex {
     /// Nom de famille plié → orthographe exacte (ordre d'insertion).
     pub surnames: IndexMap<String, String>,
+    /// Noms courts (Fox, Bol, Lee…) à protéger dans la traduction. Pas
+    /// de correction phonétique sur seulement trois lettres.
+    short_surnames: IndexMap<String, String>,
     /// Noms complets, pour le prompt de traduction.
     pub full: Vec<String>,
+    /// Conserver le prénom quand la VO le précise. Dans une même équipe,
+    /// « Jalen Williams » et « Jaylin Williams » sont deux joueurs.
+    by_first_last: IndexMap<(String, String), String>,
     /// Prénom plié (≥ 4 lettres) → orthographe exacte.
     pub firsts: IndexMap<String, String>,
 }
@@ -88,7 +94,9 @@ pub fn roster_index<S: AsRef<str>>(names: &[S]) -> RosterIndex {
         }
     }
     let mut surnames = IndexMap::new();
+    let mut short_surnames = IndexMap::new();
     let mut firsts = IndexMap::new();
+    let mut by_first_last = IndexMap::new();
     for n in &full {
         let parts: Vec<&str> = jsre!(r"\s+")
             .split(n)
@@ -98,10 +106,15 @@ pub fn roster_index<S: AsRef<str>>(names: &[S]) -> RosterIndex {
             let f = fold_name(last);
             if js::utf16_len(&f) >= 4 {
                 surnames.insert(f, last.to_string());
+            } else if js::utf16_len(&f) == 3 && parts.len() >= 2 && !is_common(&f) {
+                short_surnames.insert(f, last.to_string());
             }
         }
         if parts.len() >= 2 {
             let f = fold_name(parts[0]);
+            if parts.len() == 2 {
+                by_first_last.insert((f.clone(), fold_name(parts[1])), parts.join(" "));
+            }
             if js::utf16_len(&f) >= 4 {
                 firsts.entry(f).or_insert_with(|| parts[0].to_string());
             }
@@ -109,7 +122,9 @@ pub fn roster_index<S: AsRef<str>>(names: &[S]) -> RosterIndex {
     }
     RosterIndex {
         surnames,
+        short_surnames,
         full,
+        by_first_last,
         firsts,
     }
 }
@@ -209,9 +224,11 @@ pub fn nearest_first(word: &str, roster: &RosterIndex) -> Option<String> {
 /// s'il est le sujet d'une action de jeu (« Smart finds White »).
 pub fn roster_names_in(en: &str, roster: &RosterIndex) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut previous = "";
     let mut prev_ends = true;
     let mut tokens = jsre!(r"\s+").split(en).filter(|t| !t.is_empty()).peekable();
     while let Some(tok) = tokens.next() {
+        let before = std::mem::replace(&mut previous, tok);
         let first = prev_ends;
         prev_ends = jsre!(r#"[.!?…:"“]$"#).is_match(tok);
         let word = jsre!(r"^[^\p{L}]+|[^\p{L}'’-]+$").replace_all(tok, "");
@@ -220,16 +237,22 @@ pub fn roster_names_in(en: &str, roster: &RosterIndex) -> Vec<String> {
             continue;
         }
         let f = fold_name(&word);
-        let Some(exact) = roster.surnames.get(&f) else {
+        let Some(exact) = roster
+            .surnames
+            .get(&f)
+            .or_else(|| roster.short_surnames.get(&f))
+        else {
             continue;
         };
-        if first && (is_common(&f) || NAME_WORDS.split(' ').any(|x| x == f))
+        let full = roster.by_first_last.get(&(fold_name(before), f.clone()));
+        if full.is_none() && first && (is_common(&f) || NAME_WORDS.split(' ').any(|x| x == f))
             && !tokens.peek().is_some_and(|next| {
-                jsre!(r"^(?:finds|scores|drives|attacks|shoots|pulls|hits|knocks|drains|misses|makes|gets|takes|goes|picks|passes|kicks|brings|draws|dunks|steals|blocks|grabs|buries|puts|finishes|checks|for|with)\b", "i").is_match(next)
+                jsre!(r"^(?:finds|scores|drives|attacks|shoots|pulls|hits|knocks|drains|misses|makes|gets|takes|goes|picks|passes|kicks|brings|draws|dunks|steals|blocks|grabs|buries|puts|finishes|checks|for|with|jumps|cuts|tips|beats|blows|pushes|feeds|to|is|has|jr|sr)\b", "i").is_match(next)
             })
         {
             continue;
         }
+        let exact = full.unwrap_or(exact);
         if !out.contains(exact) {
             out.push(exact.clone());
         }
@@ -285,19 +308,57 @@ pub fn nearest_surname_tol(word: &str, roster: &RosterIndex, tol: usize) -> Opti
     }
 }
 
-/// `fixRosterNames` : corrige, dans une ligne anglaise, les mots à majuscule
-/// presque identiques à un nom de famille de l'effectif ; possessif conservé.
+// Parakeet peut écrire « working against bridges » ou « number five
+// on green ». Exiger le nom exact, une action qui désigne un joueur
+// et une fin de groupe. Jamais de rapprochement phonétique en minuscules.
+fn player_in_context<'a>(
+    before: &str,
+    word: &str,
+    after: &str,
+    roster: &'a RosterIndex,
+) -> Option<&'a str> {
+    let key = fold_name(word);
+    let name = roster
+        .surnames
+        .get(&key)
+        .or_else(|| roster.short_surnames.get(&key))?;
+    let previous = before.split_whitespace().next_back().unwrap_or_default();
+    if roster
+        .by_first_last
+        .contains_key(&(fold_name(previous), key))
+    {
+        return Some(name);
+    }
+    let role = jsre!(
+        r"\b(?:working against|defended by|matched up (?:with|against)|guarded by|guarding|blocked by|steal by|stolen by|rebound by|pass to|passes (?:it )?to|over to|finds|feeds|foul (?:is )?on|number (?:[1-6]|one|two|three|four|five|six) on)\s+$",
+        "i"
+    );
+    let end = jsre!(
+        r"^(?:$|[.,!?:;…]| (?:now|who|with|for|in the (?:corner|paint)|at the (?:rim|line))\b)",
+        "i"
+    );
+    (role.is_match(before) && end.is_match(after)).then_some(name)
+}
+
+/// `fixRosterNames` : restitue les noms exacts dans les actions de jeu.
+/// Seuls les mots à majuscule acceptent une orthographe approchée.
 pub fn fix_roster_names(text: &str, roster: &RosterIndex) -> String {
-    if roster.surnames.is_empty() {
+    if roster.surnames.is_empty() && roster.short_surnames.is_empty() {
         return text.to_string();
     }
     let text = join_compound_names(text, roster);
-    jsre!(r"\b(\p{Lu}[\p{L}'’-]{2,})")
+    jsre!(r"\b(\p{L}[\p{L}'’-]{2,})")
         .replace_all(&text, |c: &regex::Captures| {
             let m = &c[0];
             let base = jsre!(r"['’]s$", "i").replace(m, "").into_owned();
             let suffix = &m[base.len()..];
             let at = c.get(0).map_or(0, |g| g.start());
+            if !base.chars().next().is_some_and(char::is_uppercase) {
+                return match player_in_context(&text[..at], &base, &text[at + m.len()..], roster) {
+                    Some(name) => format!("{name}{suffix}"),
+                    None => m.to_string(),
+                };
+            }
             let near = nearest_surname(&base, roster)
                 .or_else(|| nearest_first(&base, roster))
                 .or_else(|| {
@@ -412,6 +473,48 @@ mod tests {
     }
 
     #[test]
+    fn minuscule_uniquement_si_le_role_et_le_nom_sont_clairs() {
+        let r = roster_index(&[
+            "Mikal Bridges",
+            "Draymond Green",
+            "Derrick White",
+            "De’Aaron Fox",
+            "Marcus Smart",
+        ]);
+        for (en, expected) in [
+            (
+                "Curry working against bridges.",
+                "Curry working against Bridges.",
+            ),
+            (
+                "That's number five on green.",
+                "That's number five on Green.",
+            ),
+            (
+                "Guarded by white in the corner.",
+                "Guarded by White in the corner.",
+            ),
+            ("Here comes Mikal bridges.", "Here comes Mikal Bridges."),
+            ("Stolen by fox!", "Stolen by Fox!"),
+        ] {
+            let fixed = fix_roster_names(en, &r);
+            assert_eq!(fixed, expected);
+            assert_eq!(roster_names_in(&fixed, &r).len(), 1);
+        }
+        for en in [
+            "They have the green light.",
+            "He finds green space.",
+            "Working against smart defenders.",
+            "A steal by white jerseys.",
+            "The foul is on green number twenty.",
+            "Pass to bridegs.",
+            "Every city has bridges.",
+        ] {
+            assert_eq!(fix_roster_names(en, &r), en);
+        }
+    }
+
+    #[test]
     fn dans_une_ligne() {
         let r = roster();
         assert_eq!(
@@ -453,6 +556,20 @@ mod tests {
     }
 
     #[test]
+    fn un_homophone_du_joueur_doit_etre_confirme_par_leffectif() {
+        let line = "Michael Jordan, Sam Perkins, Charles Barclay.";
+        let roster = roster_index(&["Charles Barkley", "Sam Perkins", "Michael Jordan"]);
+        assert_eq!(
+            fix_roster_names(line, &roster),
+            "Michael Jordan, Sam Perkins, Charles Barkley."
+        );
+        assert_eq!(
+            fix_roster_names(line, &roster_index(&["Sam Perkins"])),
+            line
+        );
+    }
+
+    #[test]
     fn prenoms_et_noms_composes() {
         let r = roster_index(&[
             "Shai Gilgeous-Alexander",
@@ -480,5 +597,53 @@ mod tests {
             ["Smart", "Green"]
         );
         assert_eq!(roster_names_in("What a pass, Smart!", &r2), ["Smart"]);
+        let r3 = roster_index(&[
+            "Jrue Holiday",
+            "Jaylen Brown",
+            "Derrick White",
+            "Michael Porter Jr.",
+        ]);
+        assert_eq!(roster_names_in("White to Brown!", &r3), ["White", "Brown"]);
+        assert_eq!(roster_names_in("Brown is 2 of 3.", &r3), ["Brown"]);
+        assert_eq!(
+            roster_names_in("Holiday jumps the passing lane.", &r3),
+            ["Holiday"]
+        );
+        assert_eq!(
+            roster_names_in("Porter Jr. from the wing.", &r3),
+            ["Porter"]
+        );
+        assert!(roster_names_in("White jerseys tonight.", &r3).is_empty());
+        let r4 = roster_index(&["De'Aaron Fox", "Bol Bol"]);
+        assert_eq!(roster_names_in("Fox with the steal.", &r4), ["Fox"]);
+        assert_eq!(roster_names_in("Bol's second rebound.", &r4), ["Bol"]);
+        assert_eq!(
+            fix_roster_names("The box is full.", &r4),
+            "The box is full."
+        );
+    }
+
+    #[test]
+    fn prenom_precise_par_le_commentateur() {
+        let names = roster_index(&[
+            "Jalen Williams",
+            "Jaylin Williams",
+            "T.J. McConnell",
+            "Michael Porter Jr.",
+            "Luka Dončić",
+        ]);
+        assert_eq!(
+            roster_names_in("Jalen Williams finds Jaylin Williams!", &names),
+            ["Jalen Williams", "Jaylin Williams"]
+        );
+        assert_eq!(roster_names_in("Williams scores!", &names), ["Williams"]);
+        assert_eq!(
+            roster_names_in("T.J. McConnell guards Luka Doncic.", &names),
+            ["T.J. McConnell", "Luka Dončić"]
+        );
+        assert_eq!(
+            roster_names_in("Michael Porter Jr. drives.", &names),
+            ["Michael Porter"]
+        );
     }
 }

@@ -124,6 +124,7 @@ fn content_type(file: &Path) -> &'static str {
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
         Some("avif") => "image/avif",
+        Some("mp3") => "audio/mpeg",
         Some("woff2") => "font/woff2",
         Some("woff") => "font/woff",
         Some("xml") => "application/xml",
@@ -251,6 +252,34 @@ async fn file_response(
             Err(_) => return error(StatusCode::NOT_FOUND, "introuvable"),
         },
     };
+    // Sans réponse 206 le lecteur HTML peut annoncer la bonne durée et
+    // revenir systématiquement à zéro quand on vise la seconde lecture.
+    // Les MP3 de démonstration sont courts et déjà lus en mémoire.
+    let audio =
+        status == StatusCode::OK && encoding.is_none() && content_type(file) == "audio/mpeg";
+    let total = bytes.len();
+    let mut bytes = axum::body::Bytes::from(bytes);
+    let mut status = status;
+    let mut content_range = None;
+    if audio && !head && !req_headers.contains_key(header::IF_RANGE) {
+        let range = req_headers
+            .get(header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.contains(','));
+        match crate::mp4_proxy::parse_range(range, total as u64) {
+            Some(Some((start, end))) => {
+                bytes = bytes.slice(start as usize..=end as usize);
+                status = StatusCode::PARTIAL_CONTENT;
+                content_range = Some(format!("bytes {start}-{end}/{total}"));
+            }
+            None => {
+                bytes = axum::body::Bytes::new();
+                status = StatusCode::RANGE_NOT_SATISFIABLE;
+                content_range = Some(format!("bytes */{total}"));
+            }
+            Some(None) => {}
+        }
+    }
     let len = bytes.len();
     let mut res = Response::new(if head {
         Body::empty()
@@ -264,13 +293,24 @@ async fn file_response(
         HeaderValue::from_static(content_type(file)),
     );
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    if audio {
+        h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    }
+    if let Some(range) = content_range {
+        h.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&range).unwrap(),
+        );
+    }
     if let Some(coding) = encoding {
         h.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
     }
     if has_variant {
         h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
-    let cache = if rel.starts_with("/_next/static/") {
+    let cache = if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        "no-store"
+    } else if rel.starts_with("/_next/static/") {
         "public, max-age=31536000, immutable"
     } else if rel.starts_with("/logos/") {
         // Logos d'équipes (public/logos/) : nom stable ; changer un logo =

@@ -1,10 +1,48 @@
 //! Générateur de VF française déterministe (équivalent de `src/lib/vf.ts`) :
 //! classement des actions ESPN, traduction par gabarits, sélection des
-//! lignes. Les lignes produites sont identiques à celles de Node.
+//! lignes. Les gabarits bruts restent identiques à ceux de Node.
+//! La chronologie applique `render_action` à l'affichage, y compris pour
+//! les matchs déjà enregistrés. La base conserve les données d'origine.
 
 use crate::espn_events::PlayRow;
 use crate::js::{self, jsre};
 use crate::jsval::js_number_string;
+
+/// Les noms propres sont insérés après traduction. Éviter « de Anthony »
+/// sans modifier « de OKC », « de De'Aaron » ou un mot à l'intérieur du nom.
+pub(crate) fn elide_names(text: &str) -> std::borrow::Cow<'_, str> {
+    jsre!(r"\b([Dd])e ([AEIOUÀÂÄÉÈÊËÎÏÔÖÙÛÜ]\p{Ll})").replace_all(text, "$1’$2")
+}
+
+/// Le rang d'un lancer dans la série n'est pas le bilan du joueur.
+/// « Rate le lancer franc 2 sur 2 » donnerait à entendre deux réussites.
+pub(crate) fn free_throw_order(index: &str, total: &str) -> Option<&'static str> {
+    Some(match (index, total) {
+        ("1", "1") => "son unique lancer franc",
+        ("1", "2") => "le premier de ses deux lancers francs",
+        ("2", "2") => "le deuxième de ses deux lancers francs",
+        ("1", "3") => "le premier de ses trois lancers francs",
+        ("2", "3") => "le deuxième de ses trois lancers francs",
+        ("3", "3") => "le dernier de ses trois lancers francs",
+        _ => return None,
+    })
+}
+
+pub fn render_action(text: &str) -> String {
+    let text = elide_names(text);
+    let text =
+        jsre!(r"\ble lancer franc( \((?:technique|faute flagrante)\))? ([123]) sur ([123])\b")
+            .replace_all(&text, |c: &regex::Captures| {
+                match free_throw_order(&c[2], &c[3]) {
+                    Some(order) => format!("{order}{}", cap(c, 1).unwrap_or_default()),
+                    None => c[0].to_owned(),
+                }
+            });
+    text.replace(
+        "Perte de balle de shot clock (24 secondes)",
+        "Ballon perdu, les 24 secondes sont écoulées",
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
@@ -990,4 +1028,45 @@ pub fn build_commentary(
     let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
     lines.retain(|l| seen.insert(seq_key(l.seq)));
     lines
+}
+
+#[cfg(test)]
+mod tests_affichage {
+    use super::*;
+
+    #[test]
+    fn distingue_numero_du_lancer_et_bilan_aux_lancers() {
+        assert_eq!(
+            render_action("Green rate le lancer franc 1 sur 1"),
+            "Green rate son unique lancer franc"
+        );
+        assert_eq!(
+            render_action("Green rate le lancer franc (faute flagrante) 2 sur 2"),
+            "Green rate le deuxième de ses deux lancers francs (faute flagrante)"
+        );
+        assert_eq!(
+            render_action("Green à 2 sur 2 aux lancers francs"),
+            "Green à 2 sur 2 aux lancers francs"
+        );
+    }
+
+    #[test]
+    fn noms_apres_de_et_violation_des_24_secondes() {
+        let s = "Dunk de Anthony Davis, passe décisive de Élie Okobo !";
+        assert_eq!(
+            render_action(s),
+            "Dunk d’Anthony Davis, passe décisive d’Élie Okobo !"
+        );
+        for s in [
+            "Faute de De'Aaron Fox",
+            "Temps mort de OKC",
+            "Perte de balle de Brown",
+        ] {
+            assert_eq!(render_action(s), s);
+        }
+        assert_eq!(
+            render_action("Perte de balle de shot clock (24 secondes)"),
+            "Ballon perdu, les 24 secondes sont écoulées"
+        );
+    }
 }

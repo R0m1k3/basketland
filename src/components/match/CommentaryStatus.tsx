@@ -270,8 +270,9 @@ export default function CommentaryStatus({
   const dubStatus = dub?.status;
   const dubEngineOn = !!dub && dubStatus !== 'disabled';
   const dubStopped = !!dub?.stopped;
-  /** « Demander la VF doublée » : pas demandée, échouée, ou arrêtée en cours de route. */
-  const dubStart = !!onDub && dubEngineOn && status !== 'disabled' && !noReplay && (dubStatus === 'none' || dubStatus === 'failed' || (dubStatus === 'partial' && dubStopped));
+  /** Une correction retire le son périmé. Reprendre sans effacer les autres passages. */
+  const resumeDub = dubStopped || (dubStatus === 'partial' && !dub?.progress);
+  const dubStart = !!onDub && dubEngineOn && status !== 'disabled' && !noReplay && (dubStatus === 'none' || dubStatus === 'failed' || (dubStatus === 'partial' && resumeDub));
   /** « Refaire la VF doublée » : piste doublée (complète ou arrêtée) et rien en cours. */
   const dubRedo = !!onDubRedo && dubEngineOn && (dubStatus === 'ready' || (dubStatus === 'partial' && dubStopped));
   /** « Arrêter » : pendant la VF doublée de ce match ou son attente. */
@@ -394,7 +395,7 @@ export default function CommentaryStatus({
                 className="btn !py-1.5 text-xs"
                 title="Traduire les commentaires (si besoin), puis les faire dire par des voix françaises"
               >
-                {dubStopped ? 'Reprendre la VF doublée' : 'Demander la VF doublée'}
+                {resumeDub ? 'Reprendre la VF doublée' : 'Demander la VF doublée'}
               </button>
             )}
             {dubStop && onDubStop && (
@@ -415,7 +416,7 @@ export default function CommentaryStatus({
                 onClick={() => setConfirming('doublage')}
                 disabled={busy}
                 className={RELAUNCH_CLASS}
-                title="Administrateurs : effacer la VF doublée de ce match et la refaire (voix reclonées)"
+                title="Refaire le doublage avec les voix choisies dans les paramètres"
               >
                 {RELAUNCH_ICON}
                 Refaire la VF doublée
@@ -476,7 +477,7 @@ export default function CommentaryStatus({
           busy={busy}
           onConfirm={() => void run(onDubRedo, true)}
           onCancel={() => setConfirming(null)}
-          text="Refaire la VF doublée ? La version doublée actuelle sera effacée, puis les voix seront reclonées et tout le match redoublé."
+          text="Refaire la VF doublée ? La piste actuelle sera effacée et tout le match sera redoublé avec les voix choisies dans les paramètres."
         />
       )}
 

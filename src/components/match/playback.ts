@@ -63,6 +63,7 @@ const NO_CUE: CueState = { index: -1, visible: false };
  */
 export class Playback {
   private video: HTMLVideoElement | null = null;
+  private reviewVoice: ((dubbed: boolean) => void) | null = null;
   private subs: Subtitle[] = [];
   private cue: CueState = NO_CUE;
   private cueListeners = new Set<() => void>();
@@ -132,6 +133,19 @@ export class Playback {
   setSubtitleDelay(sec: number) {
     this.subDelay = Number.isFinite(sec) ? sec : 0;
     this.tick(true);
+  }
+
+  /** Écoute ponctuelle dans le lecteur de ce match, sans modifier la préférence globale. */
+  onReviewVoice(choose: (dubbed: boolean) => void): () => void {
+    this.reviewVoice = choose;
+    return () => {
+      if (this.reviewVoice === choose) this.reviewVoice = null;
+    };
+  }
+
+  replayLine(start: number, dubbed: boolean) {
+    this.reviewVoice?.(dubbed);
+    this.seek(Math.max(0, start - 1.5), true);
   }
 
   seek(t: number, play = false) {

@@ -3,6 +3,7 @@
 import AccountPanel from '@/components/settings/AccountPanel';
 import DevicesPanel from '@/components/settings/DevicesPanel';
 import AutoTranslateSettings from '@/components/settings/AutoTranslateSettings';
+import DubVoiceSettings from '@/components/settings/DubVoiceSettings';
 import MiniMaxSettings from '@/components/settings/MiniMaxSettings';
 import SubtitleSettings from '@/components/settings/SubtitleSettings';
 import UsersAdmin from '@/components/settings/UsersAdmin';
@@ -74,11 +75,12 @@ function Settings({ d }: { d: SettingsData }) {
       {a && (
         <section aria-labelledby="s-traduction" className="space-y-5">
           <SectionTitle id="s-traduction" kicker="Administration">
-            Traduction des commentaires
+            Traduction et voix
           </SectionTitle>
           <AutoTranslateSettings initial={a.auto_translate} />
           {a.translate && <TranslationEngineSettings initial={a.translate} />}
           <TranscribeEngineSettings initial={a.transcribe_engine} override={a.transcribe_engine_override} />
+          {a.dub_voice_mode && <DubVoiceSettings initial={a.dub_voice_mode} pronunciations={a.dub_pronunciations} />}
           <ExtraNamesSettings initial={a.extra_names} />
           {a.translate_tuning && <TranslateSpeedSettings initial={a.translate_tuning} runs={a.translate_runs ?? []} dubRuns={a.dub_runs ?? []} />}
           <FetchParallelSettings initial={a.fetch_parallel} />

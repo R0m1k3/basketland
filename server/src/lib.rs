@@ -161,6 +161,10 @@ pub fn app(state: state::AppState) -> Router {
             get(routes_settings::get).post(routes_settings::post),
         )
         .route(
+            "/api/admin/voice-preview",
+            post(routes_settings::voice_preview),
+        )
+        .route(
             "/api/matches/{id}/replay",
             post(routes_replay::replay).fallback(method_fallback),
         )
@@ -172,6 +176,16 @@ pub fn app(state: state::AppState) -> Router {
         .route(
             "/api/matches/{id}/subtitles",
             get(routes_media::subtitles).fallback(method_fallback),
+        )
+        .route(
+            "/api/matches/{id}/subtitles/review",
+            get(routes_media::review::list)
+                .post(routes_media::review::correct)
+                .fallback(method_fallback),
+        )
+        .route(
+            "/api/matches/{id}/subtitles/review/preview",
+            post(routes_media::review::preview).fallback(method_fallback),
         )
         .route(
             "/api/matches/{id}/subtitles.vtt",

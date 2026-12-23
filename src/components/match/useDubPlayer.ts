@@ -3,11 +3,17 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { DubPlayer, IDLE_DUB_STATE, type AudioContextLike, type DubState } from './dubPlayer';
 
-function createAudioContext(): AudioContextLike {
+export function createAudioContext(): AudioContextLike {
   const w = window as typeof window & { webkitAudioContext?: typeof AudioContext };
   const Ctor = w.AudioContext ?? w.webkitAudioContext;
   if (!Ctor) throw new Error('Web Audio indisponible');
-  return new Ctor() as unknown as AudioContextLike;
+  try {
+    return new Ctor({ latencyHint: 'playback' }) as unknown as AudioContextLike;
+  } catch (error) {
+    // Certains anciens navigateurs ne prennent aucun argument.
+    if (!(error instanceof TypeError)) throw error;
+    return new Ctor() as unknown as AudioContextLike;
+  }
 }
 
 const noSubscribe = () => () => undefined;
@@ -15,6 +21,8 @@ const idleSnapshot = () => IDLE_DUB_STATE;
 
 export interface DubControls {
   state: DubState;
+  getVolume: () => number;
+  setVolume: (volume: number) => void;
   /**
    * À appeler DANS un gestionnaire de geste (clic sur lecture, choix « VF
    * doublée ») : les navigateurs n'autorisent le son Web Audio qu'ainsi.
@@ -29,7 +37,7 @@ export interface DubControls {
  * n'accompagne que la lecture de la VF doublée), pour
  * savoir s'il faut proposer le choix dans le menu.
  */
-export function useDubPlayer(videoRef: RefObject<HTMLVideoElement | null>, matchId: number | null, enabled: boolean): DubControls {
+export function useDubPlayer(videoRef: RefObject<HTMLVideoElement | null>, matchId: number | null, enabled: boolean, revision = 0): DubControls {
   const [player, setPlayer] = useState<DubPlayer | null>(null);
   const playerRef = useRef<DubPlayer | null>(null);
 
@@ -55,7 +63,16 @@ export function useDubPlayer(videoRef: RefObject<HTMLVideoElement | null>, match
     player?.setEnabled(enabled);
   }, [player, enabled]);
 
+  useEffect(() => {
+    if (revision) void player?.refresh();
+  }, [player, revision]);
+
   const state = useSyncExternalStore(player ? player.subscribe : noSubscribe, player ? player.getSnapshot : idleSnapshot, idleSnapshot);
   const unlock = useCallback((force?: boolean) => playerRef.current?.unlock(force), []);
-  return { state, unlock };
+  const getVolume = useCallback(() => playerRef.current?.getVolume() ?? videoRef.current?.volume ?? 1, [videoRef]);
+  const setVolume = useCallback((volume: number) => {
+    if (playerRef.current) playerRef.current.setVolume(volume);
+    else if (videoRef.current) videoRef.current.volume = volume;
+  }, [videoRef]);
+  return { state, unlock, getVolume, setVolume };
 }

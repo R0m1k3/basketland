@@ -135,6 +135,13 @@ jobs:
           ffmpeg -version
           ffprobe -version
           python3 --version
+          # Les tests de signal ne nécessitent ni modèle ni GPU.
+          if ! python3 -c 'import numpy' 2>/dev/null; then
+            sudo apt-get install -y --no-install-recommends python3-numpy
+            /usr/bin/python3 scripts/tests/test_voice_batch.py
+          else
+            python3 scripts/tests/test_voice_batch.py
+          fi
           python3 scripts/tests/test_speaker_turns.py
           cargo test --manifest-path server/Cargo.toml --locked --features ocr --lib media::dub::
           cargo test --manifest-path server/Cargo.toml --locked --features ocr --test dub

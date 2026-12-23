@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import VideoPlayer, { type Marker } from '@/components/VideoPlayer';
 import CommentaryStatus, { type CommandResult, type CommentaryState } from '@/components/match/CommentaryStatus';
+import SubtitleReview from '@/components/match/SubtitleReview';
 import { Playback, PlaybackContext, SEEK_EVENT, type Subtitle } from '@/components/match/playback';
 import { sameDub, toDubBanner, type DubBannerState, type DubManifestLite } from '@/components/match/dubBanner';
 import { periodName } from '@/components/match/format';
@@ -191,6 +192,7 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
   // au chargement, quand l'état de la traduction change, et toutes les 12 s tant qu'il est
   // en file (5 s en cours).
   const [dub, setDub] = useState<DubBannerState | null>(null);
+  const [dubRevision, setDubRevision] = useState(0);
   const dubSeq = useRef(0);
   const loadDub = useCallback(() => {
     const my = ++dubSeq.current;
@@ -329,6 +331,7 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
             homeAbbr={homeAbbr}
             durationHint={video.duration}
             matchId={matchId}
+            dubRevision={dubRevision}
           />
         </div>
         <CommentaryStatus
@@ -345,6 +348,24 @@ export default function MatchClient({ matchId, video, awayAbbr, homeAbbr, plays,
           onRedo={isAdmin ? redoPassage : undefined}
           position={playback.currentTime}
         />
+        {isAdmin && commentary?.status === 'ready' && (
+          <SubtitleReview
+            key={matchId}
+            matchId={matchId}
+            positions={pos}
+            awayAbbr={awayAbbr}
+            homeAbbr={homeAbbr}
+            playback={playback}
+            dubbing={dubStatus === 'running' || dubStatus === 'waiting'}
+            hasDub={!!dub?.chunks}
+            dubReady={dubStatus === 'ready'}
+            onSaved={() => {
+              void loadSubtitles();
+              void loadDub();
+              setDubRevision((n) => n + 1);
+            }}
+          />
+        )}
         {commentary?.status === 'ready' && subtitles.length > 0 && (
           <p className="text-right text-xs text-paper-faint">
             <a href={`/api/matches/${matchId}/subtitles.vtt`} className="underline decoration-ink-500 underline-offset-2 hover:text-paper">

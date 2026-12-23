@@ -6,7 +6,7 @@
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -259,6 +259,7 @@ type Reply = Result<Map<String, Value>, String>;
 
 struct WorkerInner {
     sup: Supervised,
+    closing: AtomicBool,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
     ready: Mutex<Option<oneshot::Sender<Reply>>>,
@@ -313,6 +314,7 @@ impl JsonWorker {
         let reaper = Arc::new(Reaper(sup.clone()));
         let inner = Arc::new(WorkerInner {
             sup,
+            closing: AtomicBool::new(false),
             stdin: tokio::sync::Mutex::new(stdin),
             pending: Mutex::new(HashMap::new()),
             ready: Mutex::new(Some(ready_tx)),
@@ -450,6 +452,10 @@ impl JsonWorker {
         self.inner.sup.has_exited()
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.inner.closing.load(Ordering::SeqCst)
+    }
+
     /// Raison de l'arrêt du processus, s'il s'est arrêté.
     pub fn exit_error(&self) -> Option<String> {
         self.inner
@@ -505,12 +511,24 @@ impl JsonWorker {
         msg.extend(fields);
         let line = format!("{}\n", Value::Object(msg));
         let mut stdin = self.inner.stdin.lock().await;
+        // Une autre requête a pu fermer la session pendant l'attente de stdin.
+        if self.is_closed() {
+            self.forget(id);
+            return (id, rx);
+        }
         if let Some(s) = stdin.as_mut() {
             // Processus déjà mort : la réponse viendra de la fin du processus.
             let _ = s.write_all(line.as_bytes()).await;
             let _ = s.flush().await;
         }
         (id, rx)
+    }
+
+    /// Le délai de l'appelant doit couvrir aussi l'écriture. Un moteur
+    /// bloqué peut cesser de vider le tube avant la fin d'un long message.
+    pub(super) async fn reply(&self, fields: Map<String, Value>, closed: &str) -> Reply {
+        let (_, rx) = self.request(fields).await;
+        rx.await.unwrap_or_else(|_| Err(closed.to_owned()))
     }
 
     /// Oublie une requête en attente (interruption).
@@ -522,10 +540,33 @@ impl JsonWorker {
             .remove(&id);
     }
 
-    /// Ferme stdin puis arrête le processus (`stopChild`, délai `grace`).
+    /// Interdire immédiatement toute nouvelle requête, même depuis une
+    /// copie de la session. Seul l'arrêt du processus est asynchrone.
+    pub(super) fn spawn_close(&self, grace: Duration) {
+        if self.inner.closing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.inner
+            .pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        let worker = self.clone();
+        tokio::spawn(async move {
+            // Une écriture qui attend de la place ne doit jamais empêcher
+            // l'envoi du signal. L'arrêt du lecteur débloquera aussi le tube.
+            if let Ok(mut stdin) = worker.inner.stdin.try_lock() {
+                stdin.take();
+            }
+            worker.inner.sup.stop(grace).await;
+            worker.inner.stdin.lock().await.take();
+        });
+    }
+
+    /// Attendre aussi l'arrêt déjà engagé par une expiration ou une annulation.
     pub async fn close(&self, grace: Duration) {
-        self.inner.stdin.lock().await.take();
-        self.inner.sup.stop(grace).await;
+        self.spawn_close(grace);
+        self.inner.sup.wait().await;
     }
 }
 
@@ -543,6 +584,49 @@ mod tests {
         let e = std::io::Error::from(std::io::ErrorKind::NotFound);
         assert_eq!(spawn_error_text("/x/python", &e), "spawn /x/python ENOENT");
         assert_eq!(signal_name(libc::SIGKILL), "SIGKILL");
+    }
+
+    #[tokio::test]
+    async fn fermeture_pendant_une_ecriture_bloquee() {
+        let spec = WorkerSpec {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo '{\"event\":\"ready\"}'; exec sleep 30".into(),
+            ],
+            env: Vec::new(),
+            on_stderr: Box::new(|_| {}),
+            on_stderr_end: Box::new(|| {}),
+            ready_error: |_| String::new(),
+            exit_message: |_, _| String::new(),
+        };
+        let (worker, ready) = JsonWorker::spawn(spec).unwrap();
+        let limit = Duration::from_secs(5);
+        tokio::time::timeout(limit, ready)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let copy = worker.clone();
+        let mut fields = Map::new();
+        fields.insert("text".into(), Value::from("a".repeat(2 * 1024 * 1024)));
+        let pending = tokio::spawn(async move { copy.reply(fields, "fermée").await });
+        tokio::time::timeout(limit, async {
+            while worker.inner.stdin.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("le processus ne lit pas la requête");
+        let grace = Duration::from_millis(100);
+        worker.spawn_close(grace);
+        assert!(worker.is_closed());
+        assert!(worker.inner.pending.lock().unwrap().is_empty());
+        tokio::time::timeout(limit, worker.close(grace))
+            .await
+            .unwrap();
+        assert!(worker.has_exited());
+        assert_eq!(pending.await.unwrap().unwrap_err(), "fermée");
     }
 
     #[tokio::test]

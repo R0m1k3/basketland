@@ -27,6 +27,8 @@ pub mod keys {
     pub const MINIMAX_TRANSLATE_MODEL: &str = "minimax_translate_model";
     /// Moteur de transcription embarqué : 'parakeet' (défaut), 'whisper' ou 'whisper-large'.
     pub const TRANSCRIBE_ENGINE: &str = "transcribe_engine";
+    pub const DUB_VOICE_MODE: &str = "dub_voice_mode";
+    pub const DUB_PRONUNCIATIONS: &str = "dub_pronunciations";
     pub const TRANSLATE_ENGINE: &str = "translate_engine";
     pub const TRANSLATE_LOCAL_MODEL: &str = "translate_local_model";
     /// Connexions simultanées vers ok.ru pour l'audio d'un tronçon (1 à 32).
@@ -219,6 +221,14 @@ pub fn transcribe_engine(s: &Settings) -> &'static str {
         Some("whisper") => "whisper",
         Some("whisper-large") => "whisper-large",
         _ => "parakeet",
+    }
+}
+
+/// Choix pour une nouvelle piste. Les pistes entamées gardent leurs voix.
+pub fn dub_voice_mode(s: &Settings) -> &'static str {
+    match s.get(keys::DUB_VOICE_MODE) {
+        Some("duo") => "duo",
+        _ => "original",
     }
 }
 
@@ -501,6 +511,8 @@ pub fn settings_view(s: &Settings) -> Value {
         "minimax": minimax_settings_view(s),
         "autoTranslate": auto_translate_enabled(s),
         "transcribeEngine": transcribe_engine(s),
+        "dubVoiceMode": dub_voice_mode(s),
+        "dubPronunciations": s.get(keys::DUB_PRONUNCIATIONS).unwrap_or_default(),
         "transcribeEngineOverride": crate::media::commentary_ai::transcribe_engine_override(s),
         "translate": translate_settings_view(s),
         "fetchParallel": fetch_parallel(s).unwrap_or_else(crate::media::hls_fetch::fetch_parallel_default),
