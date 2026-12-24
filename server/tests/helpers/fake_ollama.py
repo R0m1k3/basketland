@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 host, port = (os.environ.get("OLLAMA_HOST") or "127.0.0.1:11434").split(":")
@@ -49,6 +50,14 @@ class H(BaseHTTPRequestHandler):
             model = json.loads(body)["model"]
             if model == "inconnu":
                 return self.reply(200, [json.dumps({"error": "pull model manifest: file does not exist"}) + "\n"])
+            if model == "verification-lente":
+                def slow_verify():
+                    yield json.dumps({"status": "pulling abc", "completed": 12, "total": 12}) + "\n"
+                    yield json.dumps({"status": "verifying sha256 digest"}) + "\n"
+                    time.sleep(1.0)
+                    yield json.dumps({"status": "writing manifest"}) + "\n"
+                    yield json.dumps({"status": "success"}) + "\n"
+                return self.reply(200, slow_verify())
             state["pulled"] = True
             return self.reply(200, [
                 json.dumps({"status": "pulling manifest"}) + "\n",

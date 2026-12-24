@@ -287,6 +287,22 @@ pub fn pull_idle_timeout() -> Duration {
     Duration::from_millis(n)
 }
 
+// Après le dernier octet, Ollama peut rester silencieux pendant la
+// synchronisation du fichier, sa relecture complète et l'écriture du manifeste.
+// Le prochain transfert retrouve immédiatement le délai réseau habituel.
+fn pull_phase(last: &Value, idle: Duration) -> (&'static str, Duration) {
+    let finish = idle.max(Duration::from_secs(600));
+    let total = last.get("total").and_then(Value::as_f64);
+    let done = last.get("completed").and_then(Value::as_f64);
+    let complete = total.is_some_and(|n| n > 0.0) && done == total;
+    match last.get("status").and_then(Value::as_str) {
+        Some("verifying sha256 digest") => ("vérification SHA-256", finish),
+        Some("writing manifest") => ("écriture du manifeste", finish),
+        Some(s) if s.starts_with("pulling") && complete => ("finalisation du fichier", finish),
+        _ => ("téléchargement", idle),
+    }
+}
+
 /// Dernière place du modèle de traduction sur la carte (`/api/ps`), pour le
 /// bilan d'un travail : « 100 % sur la carte », ou la part restée en mémoire
 /// vive quand le modèle déborde.
@@ -904,16 +920,16 @@ impl OllamaSession {
             .body(json!({ "model": name, "stream": true }).to_string())
             .send();
         let idle = pull_idle_timeout();
-        let stalled = || {
+        let stalled = |phase: &str, limit: Duration| {
             format!(
-                "Ollama : téléchargement de {name} bloqué (aucune donnée depuis {} s)",
-                idle.as_secs()
+                "Ollama : {phase} de {name} sans progression depuis {} s",
+                limit.as_secs()
             )
         };
         let res = tokio::select! {
             r = req => r.map_err(|_| "fetch failed".to_string())?,
             _ = wait_aborted(signal) => return Err("This operation was aborted".into()),
-            _ = tokio::time::sleep(idle) => return Err(stalled()),
+            _ = tokio::time::sleep(idle) => return Err(stalled("téléchargement", idle)),
         };
         if !res.status().is_success() {
             return Err(format!(
@@ -926,13 +942,11 @@ impl OllamaSession {
         let mut last = Value::Object(Map::new());
         let mut logged_tenth = -1.0;
         loop {
-            // Un téléchargement figé (connexion morte sans fermeture) bloquait
-            // le travail jusqu'au délai général : sans octet pendant `idle`,
-            // il échoue en panne du service et repart au prochain essai.
+            let (phase, limit) = pull_phase(&last, idle);
             let chunk = tokio::select! {
                 c = stream.chunk() => c.map_err(|_| "terminated".to_string())?,
                 _ = wait_aborted(signal) => return Err("This operation was aborted".into()),
-                _ = tokio::time::sleep(idle) => return Err(stalled()),
+                _ = tokio::time::sleep(limit) => return Err(stalled(phase, limit)),
             };
             let Some(chunk) = chunk else { break };
             buf.extend_from_slice(&chunk);
@@ -946,6 +960,9 @@ impl OllamaSession {
                 let Some(v) = crate::jsval::js_parse(line) else {
                     continue;
                 };
+                if v.get("status").and_then(Value::as_str) == Some("verifying sha256 digest") {
+                    println!("[commentaires] vérification SHA-256 de {name} en cours…");
+                }
                 last = v;
                 let num = |k: &str| last.get(k).and_then(Value::as_f64);
                 if let (Some(total), Some(done)) = (num("total"), num("completed")) {
@@ -1056,6 +1073,25 @@ impl Drop for OllamaSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delai_du_telechargement_selon_la_phase() {
+        let idle = Duration::from_secs(60);
+        let finish = Duration::from_secs(600);
+        let mut layer = json!({"status":"pulling abc", "completed":9, "total":10});
+        assert_eq!(pull_phase(&Value::Null, idle).1, idle);
+        assert_eq!(pull_phase(&layer, idle).1, idle);
+        layer["completed"] = json!(10);
+        assert_eq!(pull_phase(&layer, idle).1, finish);
+        for status in ["verifying sha256 digest", "writing manifest"] {
+            let event = json!({"status":status});
+            assert_eq!(pull_phase(&event, idle).1, finish);
+            let longer = Duration::from_secs(900);
+            assert_eq!(pull_phase(&event, longer).1, longer);
+        }
+        let next = json!({"status":"pulling def", "completed":0, "total":0});
+        assert_eq!(pull_phase(&next, idle).1, idle);
+    }
 
     #[test]
     fn fenetre_de_contexte_unique() {
