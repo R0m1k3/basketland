@@ -64,7 +64,7 @@ class PlayerScreenHlsTest {
                     p == "/api/pages/matchs/5" -> json("""{"has_video":true,"match":{"id":5,"away":{"abbr":"NY"},"home":{"abbr":"IND"},"video":{"available":true,"ok_id":"X","duration":7000,"kind":"hls","src":"/api/video/X/master.m3u8"}}}""")
                     p == "/api/video/X/master.m3u8" -> json(MASTER)
                     p.startsWith("/api/video/X/playlist.m3u8") -> json(PLAYLIST)
-                    p.startsWith("/seg.ts") -> MockResponse().setBody(Buffer().write(javaClass.getResource("/hls/seg.ts")!!.readBytes()))
+                    p.startsWith("/seg.ts") -> MockResponse().setBody(Buffer().write(javaClass.getResource("/hls/seg.mpegts")!!.readBytes()))
                     p == "/api/matches/5/subtitles" -> json("""{"commentary":{"status":"ready"}}""")
                     p == "/api/matches/5/dub" -> json("""{"status":"ready"}""")
                     else -> MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
