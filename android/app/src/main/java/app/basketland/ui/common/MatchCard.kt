@@ -140,8 +140,8 @@ fun MatchCard(m: MatchDto, absolute: (String) -> String, modifier: Modifier = Mo
                         ScoreCell(m.home, m.away)
                     }
                 } else {
-                    Box(Modifier.height(LINE * 2).padding(start = 8.dp, end = 14.dp), contentAlignment = Alignment.Center) {
-                        Text(m.timeParis, style = MaterialTheme.typography.headlineMedium.tabular(), color = Palette.text, maxLines = 1)
+                    Box(Modifier.height(LINE * 2).padding(start = 2.dp, end = 12.dp), contentAlignment = Alignment.Center) {
+                        Text(m.timeParis, style = MaterialTheme.typography.headlineSmall.tabular(), color = Palette.text, maxLines = 1)
                     }
                 }
             }
