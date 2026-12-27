@@ -21,6 +21,7 @@ import app.basketland.data.Api
 import app.basketland.data.InMemoryPrefs
 import app.basketland.data.PlayerPrefs
 import app.basketland.data.ResumeStore
+import app.basketland.player.SoundMode
 import app.basketland.ui.player.PlayerScreen
 import app.basketland.ui.theme.BasketlandTheme
 import okhttp3.OkHttpClient
@@ -132,6 +133,22 @@ class PlayerScreenTest {
         press(Key.DirectionLeft); press(Key.DirectionLeft); press(Key.DirectionCenter)
         assertEquals(1080, prefs.quality)
         rule.waitUntil(5_000) { step(); paths.contains("/api/video/X/file.mp4?q=full") }
+    }
+
+    @Test
+    fun sonAuChoixEtVoixHdSeulementEnVfDoublee() {
+        press(Key.Menu)
+        for (t in listOf("Son", "Actuel", "Neutre")) assertTrue(t, shown(t))
+        assertTrue("sans voix française, pas de voix HD", !shown("Voix HD"))
+        press(Key.DirectionRight); press(Key.DirectionRight); press(Key.DirectionCenter)
+        assertEquals(Version.VF_DUB, prefs.version)
+        assertTrue(shown("Voix HD"))
+        assertEquals(SoundMode.CURRENT, prefs.sound)
+        // Version, Son de la salle, Qualité, Son.
+        repeat(3) { press(Key.DirectionDown) }
+        focused("Voix HD")
+        press(Key.DirectionCenter)
+        assertEquals(SoundMode.HD_VOICE, prefs.sound)
     }
 
     @Test
