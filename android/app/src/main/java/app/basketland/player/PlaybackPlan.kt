@@ -11,9 +11,10 @@ const val MIME_MP4 = "video/mp4"
 
 /**
  * Plan de lecture d'un match. MP4 : `?q=<qualité>` seulement si elle diffère de la qualité par
- * défaut du serveur (comme le site). VF sous-titrée : WebVTT du serveur. VF doublée : manifeste.
+ * défaut du serveur (comme le site). VF sous-titrée : WebVTT du serveur, décalé de [subDelay]
+ * dixièmes de seconde. VF doublée : manifeste.
  */
-fun planFor(match: MatchDto, version: Version, quality: String?, defaultQuality: String?, absolute: (String) -> String): PlaybackPlan {
+fun planFor(match: MatchDto, version: Version, quality: String?, defaultQuality: String?, subDelay: Int = 0, absolute: (String) -> String): PlaybackPlan {
     val v = match.video
     val mp4 = v.kind == "mp4"
     val src = v.src ?: "/api/video/${v.okId}/" + if (mp4) "file.mp4" else "master.m3u8"
@@ -22,7 +23,7 @@ fun planFor(match: MatchDto, version: Version, quality: String?, defaultQuality:
     return PlaybackPlan(
         url = url,
         mime = if (mp4) MIME_MP4 else MIME_HLS,
-        subtitlesUrl = if (version == Version.VF_SUBS) absolute("/api/matches/${match.id}/subtitles.vtt") else null,
+        subtitlesUrl = if (version == Version.VF_SUBS) absolute("/api/matches/${match.id}/subtitles.vtt" + if (subDelay != 0) "?delay=${subDelay / 10.0}" else "") else null,
         dubManifestUrl = if (version == Version.VF_DUB) absolute("/api/matches/${match.id}/dub") else null,
     )
 }

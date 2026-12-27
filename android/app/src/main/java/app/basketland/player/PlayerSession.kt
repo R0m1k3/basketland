@@ -66,6 +66,10 @@ class PlayerSession(
         if (!stopped) playback.seekTo((playback.positionSec + deltaSec).coerceAtLeast(0))
     }
 
+    fun seekTo(sec: Long) {
+        if (!stopped) playback.seekTo(sec.coerceAtLeast(0))
+    }
+
     /** Relance le flux (autre qualité) à la position actuelle. */
     fun restartWith(plan: PlaybackPlan) {
         if (!stopped) playback.start(plan, playback.positionSec)

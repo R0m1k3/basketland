@@ -682,6 +682,17 @@ async fn export_webvtt() {
              3\n00:00:12.500 --> 00:00:14.000\n<v Commentateur 2>Et il marque !\n"
         )
     );
+    // Décalage choisi dans le lecteur TV ; borné, et ignoré s'il est illisible.
+    for (delay, third) in [
+        ("0.5", "00:00:13.000 --> 00:00:14.500"),
+        ("-1.5", "00:00:11.000 --> 00:00:12.500"),
+        ("99", "00:00:22.500 --> 00:00:24.000"),
+        ("abc", "00:00:12.500 --> 00:00:14.000"),
+    ] {
+        let p = format!("/api/matches/{}/subtitles.vtt?delay={delay}", t.full);
+        let body = String::from_utf8(get(&t, &p, "paul").await.bytes).unwrap();
+        assert!(body.contains(third), "{delay} : {body}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

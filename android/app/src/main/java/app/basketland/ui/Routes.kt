@@ -14,6 +14,7 @@ object Routes {
     const val PLAYER = "player/{id}/{version}/{start}"
     const val STANDINGS = "standings"
     const val EUROLEAGUE = "euroleague"
+    const val UPDATE = "update"
 
     fun day(date: String?): String = if (date == null) "day" else "day?d=$date"
     fun match(id: Int): String = "match/$id"

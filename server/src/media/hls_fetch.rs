@@ -172,7 +172,7 @@ fn request(url: &str, h: &SourceHeaders) -> reqwest::RequestBuilder {
 }
 
 /// Un téléchargement complet, coupé s'il cale (`STALL`) ; `max` : taille
-/// maximale ; `range` : octets `début..=fin` seulement (réponse 206 exigée).
+/// maximale ; `range` : octets `début..=fin` seulement (`Content-Range` exigé).
 async fn fetch_once(
     url: &str,
     h: &SourceHeaders,
@@ -192,18 +192,19 @@ async fn fetch_once(
     }
     let max = match range {
         Some((a, b)) => {
-            if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-                return Err(format!(
-                    "plage d'octets refusée (HTTP {})",
-                    resp.status().as_u16()
-                ));
-            }
-            // Le serveur doit rendre exactement la plage demandée.
+            // Le serveur doit rendre exactement la plage demandée. Le code ne
+            // suffit pas : ok.ru rend la bonne plage sous un code 200.
             let cr = resp
                 .headers()
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or_default();
+            if cr.is_empty() {
+                return Err(format!(
+                    "plage d'octets refusée (HTTP {})",
+                    resp.status().as_u16()
+                ));
+            }
             if !cr.starts_with(&format!("bytes {a}-{b}/")) {
                 return Err(format!("plage rendue inattendue ({cr})"));
             }

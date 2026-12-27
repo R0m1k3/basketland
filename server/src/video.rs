@@ -691,6 +691,16 @@ impl Up {
     fn status(&self) -> u16 {
         self.resp.status().as_u16()
     }
+    /// Code d'une réponse à une requête Range. Le CDN HLS d'ok.ru rend les
+    /// bons octets et le bon `Content-Range`, mais sous le code 200 : c'est un
+    /// 206. Pris pour un « Range ignoré », il coupait chaque segment repris et
+    /// interdisait les plages parallèles (lecture hachée partout).
+    fn range_status(&self) -> u16 {
+        match self.status() {
+            200 if content_range_start(self.header("content-range").as_deref()).is_some() => 206,
+            s => s,
+        }
+    }
     fn ok(&self) -> bool {
         (200..300).contains(&self.status())
     }
@@ -1234,8 +1244,11 @@ impl Video {
         if !hls::is_valid_playlist(&stream.master_text) {
             return Err(VErr::proxy(502, "playlist maître invalide"));
         }
-        let text = hls::rewrite_master_playlist(&stream.master_text, &stream.master_url, ok_id)
+        let mut text = hls::rewrite_master_playlist(&stream.master_text, &stream.master_url, ok_id)
             .map_err(VErr::plain)?;
+        if let Some(v) = likely_variant(&stream.variants) {
+            text = hls::variant_first(&text, &v.key);
+        }
         // Page ouverte, avant le clic : le premier segment part déjà.
         i.warm_start(ok_id, &stream);
         Ok(text)
@@ -1444,7 +1457,7 @@ impl Video {
                     continue;
                 }
             };
-            let status = resp.status();
+            let status = resp.range_status();
             if status == 403 || status == 410 {
                 force = true;
                 last = format!("HTTP {status}");
@@ -2632,7 +2645,7 @@ impl Inner {
         budget: &mut u32,
     ) -> VResult<Option<(Up, u64)>> {
         let resp = self.open_upstream(t, received, None, budget).await?;
-        let status = resp.status();
+        let status = resp.range_status();
         if status == 416 {
             // Taille inconnue et tout est déjà là : le corps précédent était complet.
             if dl.content_length.is_none() {
@@ -2668,20 +2681,18 @@ impl Inner {
             self.env_number("SEGMENT_SPLIT_PARTS", 4.0, 1.0, 8.0)
                 .floor() as u64,
             (self.env_number("SEGMENT_SPLIT_MIN_KB", 256.0, 1.0, 1e6) * 1024.0) as u64,
-            self.env_number("SEGMENT_SPLIT_MAX_CONN", 8.0, 1.0, 32.0)
+            self.env_number("SEGMENT_SPLIT_MAX_CONN", 18.0, 1.0, 32.0)
                 .floor() as usize,
         )
     }
 
-    /// Segment urgent de `cl` octets : la fin (`at..cl`) part tout de suite
+    /// Segment de `cl` octets : la fin (`at..cl`) part tout de suite
     /// en plages parallèles (`parts - 1` connexions), la connexion déjà
     /// ouverte lira le début. Rien si le segment est petit, si les
     /// connexions de ce replay sont toutes prises, ou si l'amont a refusé
-    /// les plages il y a peu.
+    /// les plages il y a peu. Vaut aussi pour le préchargement : à ≈ 1,7 Mb/s
+    /// par connexion, 3 segments entiers à la fois suivaient à peine un 720p.
     fn plan_split(self: &Arc<Self>, t: &SegTarget, cl: Option<u64>) -> Option<SplitRest> {
-        if !t.urgent {
-            return None;
-        }
         let (parts, min, max_conn) = self.split_settings();
         let cl = cl?;
         if parts < 2 || cl < min.max(parts) {
@@ -2705,7 +2716,12 @@ impl Inner {
                 .entry(t.ok_id.clone())
                 .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(max_conn)))
                 .clone();
-            sem.try_acquire_many_owned((parts - 1) as u32).ok()?
+            let need = (parts - 1) as usize;
+            // Préchargement : de quoi découper un segment attendu reste libre.
+            if !t.urgent && sem.available_permits() < 2 * need {
+                return None;
+            }
+            sem.try_acquire_many_owned(need as u32).ok()?
         };
         let at = cl.div_ceil(parts);
         let (me, t2) = (self.clone(), t.clone());
@@ -2741,7 +2757,7 @@ impl Inner {
                 .open_upstream(t, from, Some(b), &mut budget)
                 .await
                 .map_err(|e| e.msg)?;
-            let status = resp.status();
+            let status = resp.range_status();
             let cr = resp.header("content-range");
             if status != 206 || content_range_start(cr.as_deref()) != Some(from as f64) {
                 return Err(format!("plage ignorée par l'amont (HTTP {status})"));
@@ -2802,7 +2818,7 @@ impl Inner {
 
     /// Ouvre le segment chez ok.ru, rend le téléchargement dès les en-têtes
     /// valides, puis le mène à son terme (en plages parallèles s'il est
-    /// urgent et assez gros).
+    /// assez gros).
     async fn open_segment(
         self: &Arc<Self>,
         t: SegTarget,
@@ -2885,7 +2901,7 @@ impl Inner {
             let mut headers = okru::ok_headers();
             headers.push(("Range", range.to_string()));
             let resp = self.follow_manual(&url, headers, DEFAULT_OPTS).await?;
-            let status = resp.status();
+            let status = resp.range_status();
             if resp.ok() || status == 206 {
                 let (len, cr) = (resp.header("content-length"), resp.header("content-range"));
                 let mut r = with_status(status, Body::from_stream(resp.resp.bytes_stream()));
@@ -2997,7 +3013,6 @@ impl Inner {
         let gen = st.prefetch.gen;
         let ck = seg_key(&c.ok_id, &c.key, name);
         st.prefetch.active += 1;
-        // Préchargement de fond : une connexion par segment (ok.ru ménagé).
         let f = self.segment_download(st, &c.ok_id, &c.key, name, false);
         let me = self.clone();
         let (group, name) = (c.group.clone(), name.to_string());

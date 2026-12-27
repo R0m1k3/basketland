@@ -1,58 +1,95 @@
 package app.basketland.ui.euroleague
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Card
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import app.basketland.data.EuroGame
+import app.basketland.data.EuroStanding
 import app.basketland.data.EuroTeam
 import app.basketland.data.EuroleaguePage
+import app.basketland.ui.common.AlignFocus
+import app.basketland.ui.common.CardRow
 import app.basketland.ui.common.CenterMessage
+import app.basketland.ui.common.EDGE
+import app.basketland.ui.common.FocusCard
 import app.basketland.ui.common.LoadState
 import app.basketland.ui.common.PageLoader
 import app.basketland.ui.common.TeamLogo
 import app.basketland.ui.common.frenchDay
+import app.basketland.ui.theme.Palette
+import app.basketland.ui.theme.tabular
+
+private val EURO_CARD = 300.dp
 
 @Composable
-private fun EuroLine(t: EuroTeam) {
+private fun EuroLine(t: EuroTeam, other: EuroTeam) {
+    val lost = t.score != null && other.score != null && t.score < other.score
+    val color = if (lost) Palette.muted else Palette.text
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TeamLogo(t.crest, 32) { it }
-        Spacer(Modifier.width(10.dp))
-        Text(t.name, modifier = Modifier.weight(1f), maxLines = 1)
-        t.score?.let { Text(it.toString(), fontWeight = FontWeight.Bold) }
+        TeamLogo(t.crest, 30.dp) { it }
+        Text(t.name.uppercase(), style = MaterialTheme.typography.titleMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+        t.score?.let { Text(it.toString(), style = MaterialTheme.typography.headlineSmall.tabular(), color = color) }
     }
 }
 
 @Composable
 private fun EuroCard(g: EuroGame, modifier: Modifier) {
-    Card(onClick = {}, modifier = modifier.width(300.dp)) {
+    FocusCard({}, modifier.width(EURO_CARD)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            EuroLine(g.away)
-            EuroLine(g.home)
-            Text("${frenchDay(g.dayParis)} · ${g.timeParis} · ${g.roundLabel}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            EuroLine(g.away, g.home)
+            EuroLine(g.home, g.away)
+            Text(
+                listOf(frenchDay(g.dayParis), g.timeParis, g.roundLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.labelMedium, color = Palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
+    }
+}
+
+@Composable
+private fun StandingLine(s: EuroStanding, modifier: Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    val num = MaterialTheme.typography.labelLarge.tabular()
+    Row(
+        modifier.width(560.dp).onFocusChanged { focused = it.isFocused }
+            .background(if (focused) Palette.ink700 else Color.Transparent, RoundedCornerShape(8.dp))
+            .focusable().height(40.dp).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(s.position.toString(), style = num, color = Palette.muted, modifier = Modifier.width(32.dp))
+        TeamLogo(s.crest, 26.dp) { it }
+        Text(s.name.uppercase(), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 10.dp))
+        Text("${s.wins} V", style = num, color = Palette.dim, textAlign = TextAlign.End, modifier = Modifier.width(56.dp))
+        Text("${s.losses} D", style = num, color = Palette.dim, textAlign = TextAlign.End, modifier = Modifier.width(56.dp))
+        Text((if (s.diff > 0) "+" else "") + s.diff, style = num, color = Palette.dim, textAlign = TextAlign.End, modifier = Modifier.width(64.dp))
     }
 }
 
@@ -66,26 +103,23 @@ fun EuroleagueScreen(vm: PageLoader<EuroleaguePage>) {
         }
         val focus = remember { FocusRequester() }
         val rows = listOf("À venir" to page.upcoming, "Résultats" to page.results).filter { it.second.isNotEmpty() }
-        LazyColumn(Modifier.fillMaxSize().padding(start = 32.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(20.dp), contentPadding = PaddingValues(vertical = 24.dp)) {
-            rows.forEachIndexed { ri, (title, games) ->
-                item {
-                    Text(title, style = MaterialTheme.typography.headlineSmall)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp)) {
-                        items(games) { g -> EuroCard(g, if (ri == 0 && g === games.first()) Modifier.focusRequester(focus) else Modifier) }
+        AlignFocus(66.dp) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 28.dp)) {
+                rows.forEachIndexed { ri, (title, games) ->
+                    item(key = title) {
+                        Column(Modifier.padding(bottom = 14.dp)) {
+                            Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = EDGE))
+                            CardRow(EURO_CARD) {
+                                items(games) { g -> EuroCard(g, if (ri == 0 && g === games.first()) Modifier.focusRequester(focus) else Modifier) }
+                            }
+                        }
                     }
                 }
-            }
-            if (page.standings.isNotEmpty()) {
-                item { Text("Classement", style = MaterialTheme.typography.headlineSmall) }
-                items(page.standings) { s ->
-                    ListItem(
-                        selected = false,
-                        onClick = {},
-                        modifier = if (rows.isEmpty() && s === page.standings.first()) Modifier.focusRequester(focus) else Modifier,
-                        leadingContent = { Text(s.position.toString()) },
-                        headlineContent = { Text(s.name) },
-                        trailingContent = { Text("${s.wins}-${s.losses}   ${if (s.diff > 0) "+" else ""}${s.diff}") },
-                    )
+                if (page.standings.isNotEmpty()) {
+                    item(key = "classement") { Text("Classement", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = EDGE, bottom = 8.dp)) }
+                    items(page.standings) { s ->
+                        StandingLine(s, Modifier.padding(start = EDGE).let { if (rows.isEmpty() && s === page.standings.first()) it.focusRequester(focus) else it })
+                    }
                 }
             }
         }

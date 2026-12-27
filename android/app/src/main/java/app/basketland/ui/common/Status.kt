@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import app.basketland.data.ApiResult
@@ -41,7 +40,7 @@ fun <T> LoadState(result: ApiResult<T>?, onRetry: () -> Unit, content: @Composab
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Text(result.message, style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(24.dp))
-                Button(onClick = onRetry, modifier = Modifier.focusRequester(focus)) { Text("Réessayer") }
+                PillButton("Réessayer", onClick = onRetry, modifier = Modifier.focusRequester(focus))
             }
             LaunchedEffect(result) { runCatching { focus.requestFocus() } }
         }

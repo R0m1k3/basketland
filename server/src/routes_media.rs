@@ -204,13 +204,22 @@ pub fn to_web_vtt(subs: &[VttCue], title: &str) -> String {
     out.join("\n")
 }
 
-/// `GET /api/matches/[id]/subtitles.vtt` : export WebVTT des sous-titres publiés.
+/// Décalage des répliques demandé par le lecteur TV (`?delay=0.5`, en secondes, ±10 s).
+fn subtitle_delay(q: &Query) -> f64 {
+    q.get("delay")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .map_or(0.0, |v| v.clamp(-10.0, 10.0))
+}
+
+/// `GET /api/matches/[id]/subtitles.vtt[?delay=s]` : export WebVTT des sous-titres publiés.
 pub async fn subtitles_vtt(
     State(st): State<AppState>,
     Path(raw): Path<String>,
     uri: OriginalUri,
     headers: HeaderMap,
 ) -> Response {
+    let delay = subtitle_delay(&Query::parse(uri.query()));
     let fut = async {
         let m = match match_of(&st, &raw).await {
             Ok(m) => m,
@@ -225,8 +234,8 @@ pub async fn subtitles_vtt(
             .into_iter()
             .map(|c| VttCue {
                 seq: c.seq,
-                video_ts: c.start_ts,
-                end_ts: Some(c.end_ts),
+                video_ts: c.start_ts + delay,
+                end_ts: Some(c.end_ts + delay),
                 text_fr: wrap_two_lines(&c.text_fr, 42),
                 // `<v Commentateur 1>` : les lecteurs WebVTT peuvent les distinguer.
                 speaker: c

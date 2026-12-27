@@ -124,7 +124,48 @@ data class SyncInput(
     val audioReady: Boolean,
     /** Fichiers effectivement enchaînés par le lecteur audio. */
     val playlist: List<DubChunk> = emptyList(),
+    /** Un recalage vient d'avoir lieu : attendre que la voix joue pour juger ([DubLead]). */
+    val settling: Boolean = false,
 )
+
+/**
+ * Avance donnée à la voix lors d'un recalage. Sur une Fire TV, le son repart quelques dixièmes de
+ * seconde après le saut, pendant que la vidéo continue : sans avance, la voix reste en retard de
+ * plus de [DubSync.DRIFT_MAX], on la recale encore, et elle est coupée sans fin. Le retard constaté
+ * après chaque recalage corrige l'avance du suivant.
+ */
+class DubLead {
+    var seconds = 0.0
+        private set
+    private var soughtAt: Long? = null
+    private var playingSince: Long? = null
+
+    fun sought(nowMs: Long) {
+        soughtAt = nowMs
+        playingSince = null
+    }
+
+    /** Vrai tant que la voix se remet en route. [late] : retard de la voix sur la vidéo (s). */
+    fun settling(nowMs: Long, playing: Boolean, late: Double): Boolean {
+        val at = soughtAt ?: return false
+        if (playing && playingSince == null) playingSince = nowMs
+        val since = playingSince
+        if (since == null || nowMs - since < STABLE_MS) {
+            if (nowMs - at < GIVE_UP_MS) return true
+            soughtAt = null
+            return false
+        }
+        soughtAt = null
+        seconds = (seconds + late).coerceIn(0.0, MAX)
+        return false
+    }
+
+    companion object {
+        const val MAX = 1.5
+        private const val STABLE_MS = 400L
+        private const val GIVE_UP_MS = 5_000L
+    }
+}
 
 object DubSync {
     const val DRIFT_MAX = 0.15
@@ -227,7 +268,7 @@ object DubSync {
             }
             return SyncDecision.Load(playlistFrom(i.chunks, c), offset, i.videoPlaying)
         }
-        if (i.audioReady && abs(i.audioSec - i.videoSec) > DRIFT_MAX) {
+        if (i.audioReady && !i.settling && abs(i.audioSec - i.videoSec) > DRIFT_MAX) {
             return SyncDecision.Seek(offset, i.videoPlaying)
         }
         return SyncDecision.Steady(i.videoPlaying)

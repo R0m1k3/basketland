@@ -253,6 +253,30 @@ pub fn rewrite_master_playlist(
     Ok(out.join("\n") + "\n")
 }
 
+/// Place la variante `key` en tête d'une playlist maîtresse réécrite. ExoPlayer
+/// (appli TV) et Safari commencent par la première : ok.ru met le 480p devant.
+pub fn variant_first(master: &str, key: &str) -> String {
+    let tail = format!("/playlist.m3u8?v={}", encode_uri_component(key));
+    let lines: Vec<&str> = master.lines().collect();
+    let Some(uri) = lines.iter().position(|l| l.ends_with(&tail)) else {
+        return master.to_string();
+    };
+    let Some(first) = lines
+        .iter()
+        .position(|l| l.starts_with("#EXT-X-STREAM-INF"))
+    else {
+        return master.to_string();
+    };
+    if uri == 0 || first >= uri - 1 || !lines[uri - 1].starts_with("#EXT-X-STREAM-INF") {
+        return master.to_string();
+    }
+    let mut out: Vec<&str> = lines[..first].to_vec();
+    out.extend(&lines[uri - 1..=uri]);
+    out.extend(&lines[first..uri - 1]);
+    out.extend(&lines[uri + 1..]);
+    out.join("\n") + "\n"
+}
+
 /// `String.prototype.trimStart`.
 fn js_trim_start(s: &str) -> &str {
     s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
@@ -418,6 +442,17 @@ MEDIUM00002.ts
                 .unwrap()
                 .starts_with("#EXTM3U\n")
         );
+    }
+
+    #[test]
+    fn variante_choisie_en_tete() {
+        let m = "#EXTM3U\n#EXT-X-STREAM-INF:QUALITY=sd\n/api/video/1/playlist.m3u8?v=sd\n#EXT-X-STREAM-INF:QUALITY=hd\n/api/video/1/playlist.m3u8?v=hd\n#EXT-X-STREAM-INF:QUALITY=low\n/api/video/1/playlist.m3u8?v=low\n";
+        assert_eq!(
+            variant_first(m, "hd"),
+            "#EXTM3U\n#EXT-X-STREAM-INF:QUALITY=hd\n/api/video/1/playlist.m3u8?v=hd\n#EXT-X-STREAM-INF:QUALITY=sd\n/api/video/1/playlist.m3u8?v=sd\n#EXT-X-STREAM-INF:QUALITY=low\n/api/video/1/playlist.m3u8?v=low\n"
+        );
+        assert_eq!(variant_first(m, "sd"), m);
+        assert_eq!(variant_first(m, "full"), m);
     }
 
     #[test]

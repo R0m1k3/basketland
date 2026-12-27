@@ -2,10 +2,12 @@ package app.basketland.ui.match
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,23 +20,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.Text
 import app.basketland.data.Linescore
-import app.basketland.data.Team
+import app.basketland.data.PlayerPrefs
 import app.basketland.ui.Version
+import app.basketland.ui.common.EDGE
 import app.basketland.ui.common.LoadState
-import app.basketland.ui.common.TeamLogo
-import app.basketland.ui.common.frenchDay
-import app.basketland.ui.common.statusLine
+import app.basketland.ui.common.MatchStrip
+import app.basketland.ui.common.PillButton
+import app.basketland.ui.common.Scoreboard
+import app.basketland.ui.theme.Icons
+import app.basketland.ui.theme.Palette
+import app.basketland.ui.theme.tabular
 
 /** mm:ss ou h:mm:ss. */
 fun clock(sec: Long): String {
@@ -45,91 +48,67 @@ fun clock(sec: Long): String {
 }
 
 @Composable
-private fun TeamBlock(t: Team, absolute: (String) -> String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(260.dp)) {
-        TeamLogo(t.logo, 96, absolute)
-        Text(t.name, style = MaterialTheme.typography.titleLarge)
-    }
-}
-
-@Composable
 private fun LinescoreTable(l: Linescore, away: String, home: String) {
-    val cell = Modifier.width(56.dp)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row {
-            Spacer(Modifier.width(72.dp))
-            l.periods.forEach { Text(it.label, modifier = cell, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            Text("Total", modifier = cell, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Row {
-            Text(away, modifier = Modifier.width(72.dp), fontWeight = FontWeight.Bold)
-            l.periods.forEach { Text(it.away?.toString() ?: "-", modifier = cell) }
-            Text(l.away?.toString() ?: "-", modifier = cell, fontWeight = FontWeight.Bold)
-        }
-        Row {
-            Text(home, modifier = Modifier.width(72.dp), fontWeight = FontWeight.Bold)
-            l.periods.forEach { Text(it.home?.toString() ?: "-", modifier = cell) }
-            Text(l.home?.toString() ?: "-", modifier = cell, fontWeight = FontWeight.Bold)
-        }
+    val cell = Modifier.width(48.dp)
+    @Composable
+    fun line(name: String, cells: List<String>, total: String, head: Boolean = false) = Row(verticalAlignment = Alignment.CenterVertically) {
+        val style = (if (head) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium).tabular()
+        val color = if (head) Palette.muted else Palette.dim
+        Text(name, style = style, color = Palette.text, modifier = Modifier.width(56.dp))
+        cells.forEach { Text(it, style = style, color = color, textAlign = TextAlign.Center, modifier = cell) }
+        Text(total, style = style, color = if (head) Palette.muted else Palette.text, textAlign = TextAlign.Center, modifier = Modifier.width(60.dp))
+    }
+    Column {
+        line("", l.periods.map { it.label }, "Total", head = true)
+        line(away, l.periods.map { it.away?.toString() ?: "-" }, l.away?.toString() ?: "-")
+        line(home, l.periods.map { it.home?.toString() ?: "-" }, l.home?.toString() ?: "-")
     }
 }
 
 /**
- * Fiche match : équipes et score, quarts, choix de la version (les versions pas encore prêtes
- * sont affichées avec leur état, sans focus), puis « Reprendre à … » et « Depuis le début ».
+ * Fiche match : affiche aux couleurs des équipes, quarts-temps, choix de la version (celles qui ne
+ * sont pas prêtes gardent leur état affiché, sans focus), puis lecture. La version se change aussi
+ * pendant la lecture.
  */
 @Composable
-fun MatchScreen(vm: MatchViewModel, absolute: (String) -> String, resumeSec: Long?, onPlay: (Version, Long) -> Unit) {
+fun MatchScreen(vm: MatchViewModel, absolute: (String) -> String, resumeSec: Long?, prefs: PlayerPrefs, onPlay: (Version, Long) -> Unit) {
     val state by vm.state.collectAsState()
     LoadState(state, onRetry = vm::reload) { view ->
         val m = view.page.match
-        val playable = view.versions.filter { it.playable }
-        var chosen by remember(view) { mutableStateOf(playable.firstOrNull()?.version) }
+        var chosen by remember(view) { mutableStateOf(defaultVersion(view.versions, prefs.version)) }
         val firstAction = remember { FocusRequester() }
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp),
+            Modifier.fillMaxSize().padding(start = EDGE, end = EDGE, top = 28.dp, bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Text(frenchDay(m.dayParis) + " · " + statusLine(m), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TeamBlock(m.away, absolute)
-                Text(
-                    if (m.away.score != null && m.home.score != null) "${m.away.score} – ${m.home.score}" else "–",
-                    fontSize = 56.sp, fontWeight = FontWeight.Bold,
-                )
-                TeamBlock(m.home, absolute)
+            Column(Modifier.clip(RoundedCornerShape(12.dp))) {
+                Scoreboard(m, absolute, 176.dp, logo = 84.dp)
+                MatchStrip(m, replay = view.versions.isNotEmpty())
             }
             view.page.linescore?.takeIf { it.periods.isNotEmpty() }?.let { LinescoreTable(it, m.away.abbr, m.home.abbr) }
             if (view.versions.isEmpty()) {
-                Text("Pas encore de replay", style = MaterialTheme.typography.titleLarge)
+                Text("Pas encore de replay pour ce match", style = MaterialTheme.typography.titleLarge, color = Palette.dim)
                 return@Column
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 view.versions.forEach { o ->
-                    if (o.playable) {
-                        val selected = o.version == chosen
-                        OutlinedButton(
-                            onClick = { chosen = o.version },
-                            colors = if (selected) ButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else ButtonDefaults.colors(),
-                        ) { Text((if (selected) "✓ " else "") + o.label) }
-                    } else {
-                        Text(
-                            o.label,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
-                        )
-                    }
+                    PillButton(
+                        o.label,
+                        onClick = { chosen = o.version; prefs.version = o.version },
+                        enabled = o.playable,
+                        selected = o.version == chosen,
+                    )
                 }
             }
             val v = chosen
             if (v != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     if (resumeSec != null) {
-                        Button(onClick = { onPlay(v, resumeSec) }, modifier = Modifier.focusRequester(firstAction)) { Text("▶ Reprendre à ${clock(resumeSec)}") }
-                        OutlinedButton(onClick = { onPlay(v, 0) }) { Text("Depuis le début") }
+                        PillButton("Reprendre à ${clock(resumeSec)}", Icons.Play, { onPlay(v, resumeSec) }, Modifier.focusRequester(firstAction))
+                        PillButton("Depuis le début", Icons.Back10, { onPlay(v, 0) })
                     } else {
-                        Button(onClick = { onPlay(v, 0) }, modifier = Modifier.focusRequester(firstAction)) { Text("▶ Lecture") }
+                        PillButton("Lecture", Icons.Play, { onPlay(v, 0) }, Modifier.focusRequester(firstAction))
                     }
                 }
             }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Seul dossier prêté au programme d'installation : l'APK de la mise à jour. -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

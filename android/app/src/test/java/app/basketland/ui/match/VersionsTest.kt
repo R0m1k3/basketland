@@ -30,3 +30,21 @@ class VersionsTest {
         assertEquals(VersionOption(Version.VF_DUB, false, "Doublage en cours"), versions(true, "none", "waiting", null)[1])
     }
 }
+
+class DefaultVersionTest {
+    private fun opts(vararg ready: Version) = Version.entries.map { VersionOption(it, it in ready, it.name) }
+
+    @Test
+    fun doubleeDOfficePuisSousTitreePuisVo() {
+        assertEquals(Version.VF_DUB, defaultVersion(opts(Version.VO, Version.VF_SUBS, Version.VF_DUB), null))
+        assertEquals(Version.VF_SUBS, defaultVersion(opts(Version.VO, Version.VF_SUBS), null))
+        assertEquals(Version.VO, defaultVersion(opts(Version.VO), null))
+        assertEquals(null, defaultVersion(opts(), null))
+    }
+
+    @Test
+    fun dernierChoixGardeSIlEstPret() {
+        assertEquals(Version.VO, defaultVersion(opts(Version.VO, Version.VF_DUB), Version.VO))
+        assertEquals(Version.VF_SUBS, defaultVersion(opts(Version.VO, Version.VF_SUBS), Version.VF_DUB))
+    }
+}

@@ -463,7 +463,7 @@ Toutes facultatives (celles de la traduction sont dans [Traduction des commentai
 | `BL_TV_GUIDE_URL` | XMLTV Fr | Guide XMLTV des chaînes beIN SPORTS ; vide : désactivé. |
 | `BV_RATE_MS` | `2000` | Intervalle minimal (ms) entre deux requêtes vers basketball-video.com. |
 | `HLS_WARM_START` | activé | `0` : pas de préchargement du premier segment à l'ouverture d'un replay. |
-| `SEGMENT_SPLIT_PARTS` / `SEGMENT_SPLIT_MIN_KB` / `SEGMENT_SPLIT_MAX_CONN` | `4` / `256` / `8` | Segment attendu par le lecteur téléchargé en plages parallèles : nombre de morceaux, taille minimale du segment (Ko), connexions simultanées au plus. |
+| `SEGMENT_SPLIT_PARTS` / `SEGMENT_SPLIT_MIN_KB` / `SEGMENT_SPLIT_MAX_CONN` | `4` / `256` / `18` | Segments (attendus ou préchargés) téléchargés en plages parallèles : nombre de morceaux, taille minimale du segment (Ko), connexions simultanées au plus. Le préchargement laisse toujours de quoi découper un segment attendu par le lecteur. |
 | `WHISPER_LOAD_TIMEOUT_MS` | `1800000` (30 min) | Délai max de chargement d'un modèle de transcription (premier téléchargement compris). |
 | `VOICE_VARIANT` | `int8` | Précision des poids téléchargés pour les voix du doublage (Reverb-TTS : `fp32`, `fp16`, `int8`, `int4`) ; modèle ≈ 1,1 Go dans `<MODELS_DIR>/voice`, téléchargé au premier usage ; le worker est `scripts/voice_worker.py` (`/opt/voice`). Poids sous licence CC-BY-NC : usage personnel. |
 | `OLLAMA_PORT` | `11434` | Port de l'Ollama embarqué. |
@@ -541,8 +541,12 @@ doublage) reste sur le site. Les scores sont toujours affichés. Conception :
   Store) ; autoriser les sources inconnues pour Downloader dans Paramètres ›
   Système › Sécurité (ou Applications › Accès spéciaux).
 - **Autre voie** : `adb connect <ip-de-la-tv>` puis `adb install basketland.apk`.
-- **Mises à jour** : l'appli regarde une fois par jour la dernière Release
-  `android-v*` et propose de l'installer.
+- **Mises à jour** : à chaque ouverture, l'appli cherche la dernière Release
+  `android-v*` sur GitHub et propose de l'installer (« Plus tard » : silence d'un
+  jour, l'entrée « Mise à jour » du menu reste orange). L'empreinte SHA-256 donnée
+  par GitHub est contrôlée avant l'installation. La première fois, la Fire TV
+  demande d'autoriser BasketLand : Ma Fire TV, Options pour les développeurs,
+  Installer des applis inconnues.
 
 **Connexion de la TV par code** : sur la TV, l'écran de connexion affiche un code
 (`ABCD-EFGH`). Sur un téléphone ou un ordinateur déjà connecté, ouvrir
@@ -553,9 +557,13 @@ ouvertes (navigateurs, TV) et permet de les déconnecter.
 
 **À la télécommande** : la croix déplace le focus (cadre orange), OK valide.
 Le menu de gauche mène à Accueil, Calendrier, Classement, Euroleague, Déconnexion.
-Dans le lecteur : OK = lecture/pause, ←/→ = 10 s (appui long : 30 s puis 60 s),
-↑/↓ = barre de contrôle, Menu (☰) = qualité (replays MP4), Retour = masquer la
-barre, puis revenir à la fiche (la position est gardée pour « Reprendre »).
+Dans le lecteur : OK = pause et commandes, ←/→ = 10 s (appuis réunis en un seul
+saut ; appui long : 30 s puis 60 s), ↑/↓ = commandes, Menu (☰) = réglages, Retour =
+fermer les réglages, puis les commandes, puis revenir à la fiche (la position est
+gardée pour « Reprendre »). Réglages : version (VO, VF sous-titrée, VF doublée), son
+de la salle sous la voix française, qualité (Auto : 720p au plus ; 1080p au choix),
+taille, position et décalage des sous-titres, vitesse. Ils sont gardés d'un match à
+l'autre, sauf la vitesse.
 
 **Publier une version** (CI `.github/workflows/android.yml`) : pousser un tag
 `android-vX.Y.Z` ; la CI construit l'APK signé et crée la Release. La clé de
