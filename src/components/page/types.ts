@@ -121,7 +121,7 @@ export interface StandingsPage {
 
 /** Moteur de transcription embarqué (Paramètres). */
 export type TranscribeEngine = 'parakeet' | 'whisper' | 'whisper-large';
-export type DubVoiceMode = 'original' | 'duo';
+export type DubVoiceMode = 'original' | 'duo' | 'minimax';
 /** « Moteur de traduction » (Paramètres). */
 export type TranslateSettingsView = {
   /** Moteur réellement utilisé. */

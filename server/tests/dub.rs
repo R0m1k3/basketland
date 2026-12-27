@@ -568,6 +568,163 @@ async fn le_duo_ignore_une_reference_valide_et_conserve_son_mode_a_la_reprise() 
         .is_none_or(|mut d| d.next().is_none()));
 }
 
+/// Faux MiniMax : requêtes de synthèse reçues, et nombre de prises avant
+/// l'épuisement du quota (`None` : jamais).
+#[derive(Clone, Default)]
+struct FakeMiniMax {
+    asked: Arc<Mutex<Vec<Value>>>,
+    left: Arc<Mutex<Option<usize>>>,
+}
+
+impl FakeMiniMax {
+    async fn start(&self) -> String {
+        use axum::{extract::State, routing, Json, Router};
+        use serde_json::json;
+        async fn speak(State(f): State<FakeMiniMax>, Json(body): Json<Value>) -> Json<Value> {
+            if let Some(n) = f.left.lock().unwrap().as_mut() {
+                if *n == 0 {
+                    return Json(
+                        json!({"base_resp": {"status_code": 2056, "status_msg": "usage limit exceeded"}}),
+                    );
+                }
+                *n -= 1;
+            }
+            f.asked.lock().unwrap().push(body);
+            let pcm: String = (0..12_000)
+                .map(|i| {
+                    let v = ((i as f64 * 0.05).sin() * 6000.0) as i16;
+                    let [a, b] = v.to_le_bytes();
+                    format!("{a:02x}{b:02x}")
+                })
+                .collect();
+            // En-tête WAV : mono, 16 bits, 24 kHz.
+            let head = "524946460000000057415645666d74201000000001000100c05d000080bb0000020010006461746100000100";
+            Json(
+                json!({"data": {"audio": format!("{head}{pcm}")}, "base_resp": {"status_code": 0}}),
+            )
+        }
+        async fn quota() -> Json<Value> {
+            Json(json!({"model_remains": [{
+                "model_name": "general", "current_interval_used_percent": "100%", "remains_time": 3_600_000,
+                "current_weekly_used_percent": "10%", "weekly_remains_time": 86_400_000
+            }]}))
+        }
+        let app = Router::new()
+            .route("/v1/t2a_v2", routing::post(speak))
+            .route(
+                "/backend/account/token_plan/remains_percent",
+                routing::get(quota),
+            )
+            .with_state(self.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        url
+    }
+}
+
+async fn setup_minimax(fake: &FakeMiniMax, key: bool) -> T {
+    use basketland_server::settings;
+    let t = setup().await;
+    set_env("MINIMAX_API_URL", &fake.start().await);
+    t.db.with(|c| {
+        settings::setting_set(c, settings::keys::DUB_VOICE_MODE, Some("minimax"))?;
+        settings::setting_set(
+            c,
+            settings::keys::MINIMAX_API_KEY,
+            key.then_some("sk-0123456789abcdefghij"),
+        )
+    })
+    .unwrap();
+    t
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voix_minimax_de_bout_en_bout_sans_moteur_local() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let fake = FakeMiniMax::default();
+    let t = setup_minimax(&fake, true).await;
+    let (r, _) = run(&t).await;
+    unset_env("MINIMAX_API_URL");
+    let r = r.unwrap();
+    assert!(r.ok, "{r:?}");
+    let m = t.dub.manifest(A);
+    assert_eq!(m.status, "ready");
+    assert_eq!(m.voices[0].1, "Commentateur 1 : voix MiniMax (homme)");
+    // Ni processus Python, ni extrait des commentateurs, ni prise oubliée.
+    assert!(!std::path::Path::new(&t.log).exists());
+    let dir = basketland_server::media::dub::dub_dir(A);
+    assert!(!dir.join("refs").exists() && !dir.join("prises").exists());
+    let asked = fake.asked.lock().unwrap();
+    assert!(!asked.is_empty());
+    for a in asked.iter() {
+        assert_eq!(a["language_boost"], "French");
+        assert_eq!(a["voice_setting"]["emotion"], "happy");
+    }
+    assert!(asked
+        .iter()
+        .any(|a| a["voice_setting"]["voice_id"] == "English_PassionateWarrior"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_minimax_epuise_met_en_pause_puis_reprend_sans_repayer() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let fake = FakeMiniMax::default();
+    let t = setup_minimax(&fake, true).await;
+    *fake.left.lock().unwrap() = Some(1);
+    assert!(t.dub.request(A).started);
+    let waiting = |t: &T| {
+        let m = t.dub.manifest(A);
+        (m.status == "waiting").then_some(m.reason.unwrap_or_default())
+    };
+    let mut reason = None;
+    for _ in 0..200 {
+        reason = waiting(&t);
+        if reason.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let reason = reason.expect("doublage en pause");
+    assert!(
+        reason.starts_with("quota MiniMax épuisé : reprise automatique"),
+        "{reason}"
+    );
+    assert!(t.dub.record(A).is_none(), "une pause n'est pas un échec");
+    // Quota revenu : une demande explicite reprend sans attendre l'heure.
+    *fake.left.lock().unwrap() = None;
+    assert!(t.dub.request(A).started);
+    t.dub.idle().await;
+    unset_env("MINIMAX_API_URL");
+    assert_eq!(t.dub.manifest(A).status, "ready");
+    let asked = fake.asked.lock().unwrap();
+    let mut texts: Vec<String> = asked.iter().map(Value::to_string).collect();
+    let n = texts.len();
+    texts.sort();
+    texts.dedup();
+    assert_eq!(texts.len(), n, "une réplique a été payée deux fois");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voix_minimax_sans_cle_explique_quoi_faire() {
+    if !ffmpeg_ok() || std::env::var("VOICE_REAL").is_ok() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let fake = FakeMiniMax::default();
+    let t = setup_minimax(&fake, false).await;
+    let (r, _) = run(&t).await;
+    unset_env("MINIMAX_API_URL");
+    assert!(r.unwrap_err().contains("clé MiniMax absente"));
+    assert!(fake.asked.lock().unwrap().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tronçon_retraduit_perd_son_doublage() {
     if !ffmpeg_ok() {

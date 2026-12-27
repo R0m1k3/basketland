@@ -18,7 +18,17 @@ const voices: { mode: DubVoiceMode; label: string; description: string }[] = [
     label: 'Duo français',
     description: 'Attribue une voix féminine ou masculine à chaque commentateur identifié. Conseillé pour une diction régulière ou quand la foule couvre les voix. Aucun extrait vocal à prélever.',
   },
+  {
+    mode: 'minimax',
+    label: 'Voix MiniMax',
+    description: 'Voix plus vives, fabriquées en ligne : le texte français des répliques est envoyé à MiniMax. Quand le quota de votre forfait est épuisé, le doublage attend puis reprend seul.',
+  },
 ];
+
+const demos = {
+  duo: { src: '/duo-francais.mp3', title: 'Écouter le duo français · 6 s' },
+  minimax: { src: '/voix-minimax.mp3', title: 'Écouter les voix MiniMax · 7 s' },
+};
 
 function PronunciationPreview({ list }: { list: string }) {
   const [index, setIndex] = useState(0);
@@ -124,16 +134,19 @@ function Pronunciations({ initial }: { initial: string }) {
   );
 }
 
-export default function DubVoiceSettings({ initial, pronunciations }: { initial: DubVoiceMode; pronunciations: string }) {
+export default function DubVoiceSettings({ initial, pronunciations, minimaxKeySet }: { initial: DubVoiceMode; pronunciations: string; minimaxKeySet: boolean }) {
   const [mode, setMode] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string }>();
   const [audioError, setAudioError] = useState(false);
 
+  const demo = mode === 'minimax' ? demos.minimax : demos.duo;
+
   async function select(next: DubVoiceMode) {
     if (busy || next === mode) return;
     const previous = mode;
     setMode(next);
+    setAudioError(false);
     setBusy(true);
     setMessage(undefined);
     const result = await postJson<{ dubVoiceMode: DubVoiceMode }>('/api/admin/settings', { dubVoiceMode: next });
@@ -154,7 +167,7 @@ export default function DubVoiceSettings({ initial, pronunciations }: { initial:
     }}>
       <fieldset disabled={busy} aria-busy={busy} className="min-w-0">
         <legend className="font-display text-lg font-bold uppercase tracking-wide text-paper">Voix du doublage</legend>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div className="mt-4 grid gap-3 lg:grid-cols-3">
           {voices.map(({ mode: value, label, description }) => (
             <label key={value} className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition focus-within:ring-2 focus-within:ring-flame/60 ${
               mode === value ? 'border-flame/70 bg-flame/10' : 'border-ink-600 bg-ink-850 hover:border-ink-500'
@@ -175,6 +188,9 @@ export default function DubVoiceSettings({ initial, pronunciations }: { initial:
           ))}
         </div>
       </fieldset>
+      {mode === 'minimax' && !minimaxKeySet && (
+        <p className="form-error" role="alert">Aucune clé MiniMax enregistrée. Ajoutez-la plus bas sur cette page, sinon le doublage ne démarrera pas.</p>
+      )}
       {message && (
         <p className={message.ok ? 'form-ok' : 'form-error'} role={message.ok ? 'status' : 'alert'}>
           {message.text}
@@ -182,13 +198,14 @@ export default function DubVoiceSettings({ initial, pronunciations }: { initial:
       )}
       <figure className="flex flex-wrap items-center gap-x-6 gap-y-3">
         <figcaption className="min-w-0 flex-1 basis-52">
-          <p id="dub-demo" className="text-sm font-semibold text-paper">Écouter le duo français · 6 s</p>
+          <p id="dub-demo" className="text-sm font-semibold text-paper">{demo.title}</p>
           <p className="mt-1 text-xs leading-relaxed text-paper-mute">« Il reste douze secondes. Le ballon ressort… À trois points ! Et ça rentre ! » « Il était tout seul dans le corner. »</p>
         </figcaption>
         <VoiceAudio
+          key={demo.src}
           controls
           preload="none"
-          src="/duo-francais.mp3"
+          src={demo.src}
           aria-labelledby="dub-demo"
           className="h-10 w-full sm:max-w-xs [color-scheme:dark]"
           onError={() => setAudioError(true)}

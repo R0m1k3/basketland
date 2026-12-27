@@ -19,6 +19,7 @@
 use super::abort::{wait_aborted, AbortSignal};
 use super::local_ai::{cuda_device, data_dir, models_dir, whisper_library_path};
 use super::proc::{spawn_error_text, JsonWorker, WorkerSpec};
+use super::voice_minimax::{Casting, MiniMaxVoice};
 use crate::jsval::js_string;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -114,26 +115,56 @@ pub enum VoiceError {
     UnknownVoice,
     /// Autre échec (message du worker, processus mort, délai).
     Failed(String),
+    /// Voix en ligne : quota du forfait épuisé, de retour dans tant de secondes.
+    Quota(u64),
+    /// Voix en ligne : compte refusé (clé, solde, forfait) ; inutile de réessayer.
+    Refused(String),
+    /// Voix en ligne : service injoignable après plusieurs essais.
+    Outage(String),
 }
 
 impl VoiceError {
     pub fn message(&self) -> String {
         match self {
             VoiceError::UnknownVoice => "voix inconnue".into(),
-            VoiceError::Failed(m) => m.clone(),
+            VoiceError::Quota(_) => "quota MiniMax épuisé".into(),
+            VoiceError::Failed(m) | VoiceError::Refused(m) | VoiceError::Outage(m) => m.clone(),
         }
     }
 }
 
-/// Session du moteur de voix (un processus).
+#[derive(Clone)]
+enum Engine {
+    Worker(JsonWorker),
+    MiniMax(MiniMaxVoice),
+}
+
+/// Session du moteur de voix (un processus, ou les voix en ligne de MiniMax).
 #[derive(Clone)]
 pub struct VoiceSession {
-    worker: JsonWorker,
+    engine: Engine,
     pub sample_rate: u32,
     pub(crate) batch_size: usize,
 }
 
 impl VoiceSession {
+    /// Voix en ligne : ni processus ni carte graphique.
+    pub fn minimax(voice: MiniMaxVoice) -> VoiceSession {
+        VoiceSession {
+            engine: Engine::MiniMax(voice),
+            sample_rate: super::dub::DUB_SAMPLE_RATE,
+            batch_size: super::voice_minimax::PARALLEL,
+        }
+    }
+
+    /// Attribue sa voix MiniMax au commentateur `speaker` ; `None` : moteur local.
+    pub(crate) fn cast(&self, key: &str, speaker: u32) -> Option<&'static Casting> {
+        match &self.engine {
+            Engine::MiniMax(m) => Some(m.cast(key, speaker)),
+            Engine::Worker(_) => None,
+        }
+    }
+
     /// Lance le worker et attend que le modèle soit prêt. `signal` : arrêt
     /// pendant le chargement (ou le téléchargement) du modèle.
     pub async fn open(signal: Option<&AbortSignal>) -> Result<VoiceSession, String> {
@@ -217,7 +248,7 @@ impl VoiceSession {
             )
         })?;
         let mut s = VoiceSession {
-            worker,
+            engine: Engine::Worker(worker.clone()),
             sample_rate: 24_000,
             batch_size: 0,
         };
@@ -231,8 +262,7 @@ impl VoiceSession {
         let r = match loaded {
             Ok(Ok(Ok(msg))) => Ok(msg),
             Ok(Ok(Err(e))) => Err(e),
-            Ok(Err(_)) => Err(s
-                .worker
+            Ok(Err(_)) => Err(worker
                 .exit_error()
                 .unwrap_or_else(|| "le moteur de voix s'est arrêté".into())),
             Err(_) => Err("moteur de voix pas prêt après le délai de chargement".into()),
@@ -265,7 +295,12 @@ impl VoiceSession {
         fields: Value,
         signal: Option<&AbortSignal>,
     ) -> Result<Map<String, Value>, VoiceError> {
-        if self.worker.is_closed() {
+        let Engine::Worker(worker) = &self.engine else {
+            return Err(VoiceError::Failed(
+                "opération absente des voix MiniMax".into(),
+            ));
+        };
+        if worker.is_closed() {
             return Err(VoiceError::Failed("session des voix fermée".into()));
         }
         if signal.is_some_and(AbortSignal::is_aborted) {
@@ -275,13 +310,13 @@ impl VoiceSession {
             return Err(VoiceError::Failed("requête invalide".into()));
         };
         let reply = tokio::select! {
-            r = self.worker.reply(fields, "session des voix fermée") => r,
+            r = worker.reply(fields, "session des voix fermée") => r,
             _ = wait_aborted(signal) => {
-                self.worker.spawn_close(Duration::from_secs(5));
+                worker.spawn_close(Duration::from_secs(5));
                 return Err(VoiceError::Failed("synthèse interrompue".into()));
             }
             _ = tokio::time::sleep(request_timeout()) => {
-                self.worker.spawn_close(Duration::from_secs(5));
+                worker.spawn_close(Duration::from_secs(5));
                 return Err(VoiceError::Failed("le moteur de voix ne répond plus : session arrêtée".into()));
             }
         };
@@ -349,6 +384,10 @@ impl VoiceSession {
         emphasis: i64,
         signal: Option<&AbortSignal>,
     ) -> Result<(f64, bool), VoiceError> {
+        if let Engine::MiniMax(m) = &self.engine {
+            let d = m.synth(key, text, out.as_ref(), signal).await?;
+            return Ok((d, false));
+        }
         let m = self
             .call(
                 json!({ "op": "synth", "key": key, "text": text, "language": "fr", "out": out,
@@ -381,6 +420,16 @@ impl VoiceSession {
         lines: &[Value],
         signal: Option<&AbortSignal>,
     ) -> Result<(Vec<f64>, u64), VoiceError> {
+        if let Engine::MiniMax(m) = &self.engine {
+            let field = |l: &'_ Value, k: &str| l[k].as_str().unwrap_or_default().to_string();
+            let takes = lines.iter().map(|l| {
+                let (key, text, out) = (field(l, "key"), field(l, "text"), field(l, "out"));
+                async move { m.synth(&key, &text, out.as_ref(), signal).await }
+            });
+            // Attendre toutes les prises : celles qui passent restent acquises.
+            let takes = futures_util::future::join_all(takes).await;
+            return Ok((takes.into_iter().collect::<Result<_, _>>()?, 0));
+        }
         let msg = self
             .call(json!({ "op": "synth_batch", "lines": lines }), signal)
             .await?;
@@ -409,11 +458,16 @@ impl VoiceSession {
     /// Ferme la session : stdin fermé, processus arrêté (5 s de grâce) ; la
     /// carte graphique est rendue.
     pub async fn close(&self) {
-        self.worker.close(Duration::from_secs(5)).await;
+        if let Engine::Worker(w) = &self.engine {
+            w.close(Duration::from_secs(5)).await;
+        }
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.worker.pid()
+        match &self.engine {
+            Engine::Worker(w) => w.pid(),
+            Engine::MiniMax(_) => None,
+        }
     }
 }
 

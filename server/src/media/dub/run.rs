@@ -22,6 +22,7 @@ use crate::media::commentary::{
 };
 use crate::media::commentary_cues::parse_verbose_json;
 use crate::media::voice_ai::{VoiceError, VoiceSession};
+use crate::media::voice_minimax::MiniMaxVoice;
 use crate::media::voices::{with_voices, DubSpeakerMap, VoiceRegistry, DUB_MAX_VOICES};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,7 +35,8 @@ use std::time::Instant;
 /// Voix d'un commentateur du doublage.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VoiceDef {
-    /// `clone` : clonée sur un extrait du commentateur ; `preset` : voix de la bibliothèque.
+    /// `clone` : clonée sur un extrait du commentateur ; `preset` : voix de la
+    /// bibliothèque ; `minimax` : voix du catalogue MiniMax.
     pub kind: String,
     /// `clone` : fichier de l'extrait (relatif au dossier du doublage) et ses bornes dedans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,7 +50,7 @@ pub struct VoiceDef {
     /// `clone` : bornes de l'extrait dans la vidéo (pour le refaire si le fichier disparaît).
     #[serde(default)]
     pub at: [f64; 2],
-    /// `preset` : genre estimé et nom de la voix.
+    /// `preset`, `minimax` : genre et nom de la voix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gender: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +74,9 @@ pub struct DubSpeakers {
     /// identifié plus tard. Les pistes antérieures utilisent le mode original.
     #[serde(default)]
     pub duo: bool,
+    /// Voix MiniMax, gardées de la même façon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minimax: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pronunciations: String,
 }
@@ -123,7 +128,12 @@ impl DubSpeakers {
                     "voix clonée".to_string()
                 } else {
                     format!(
-                        "voix standard{}",
+                        "voix {}{}",
+                        if v.kind == "minimax" {
+                            "MiniMax"
+                        } else {
+                            "standard"
+                        },
                         v.gender
                             .as_deref()
                             .map(|g| if g == "female" {
@@ -197,6 +207,17 @@ fn is_voice_outage(e: &str) -> bool {
         || l.contains("cuda")
 }
 
+/// Échec qui arrête le travail ; `None` : il ne concerne que la réplique.
+fn voice_stop(e: &VoiceError) -> Option<Stop> {
+    match e {
+        VoiceError::Quota(wait) => Some(Stop::Yield(DubYield::Quota(*wait))),
+        VoiceError::Refused(m) => Some(Stop::Other(m.clone())),
+        VoiceError::Outage(m) => Some(Stop::Voice(short(m))),
+        e if is_voice_outage(&e.message()) => Some(Stop::Voice(short(&e.message()))),
+        _ => None,
+    }
+}
+
 /// Mots et tours de parole (début, fin, voix) d'un match.
 type RefData = (Vec<RefWord>, Vec<(f64, f64, Option<u32>)>);
 
@@ -256,6 +277,20 @@ impl Work<'_> {
         if let Some(s) = &self.session {
             return Ok(s.clone());
         }
+        if self.state.minimax {
+            let settings = self.dub.db().with(crate::settings::Settings::load)?;
+            let key = crate::settings::minimax_api_key(&settings).ok_or_else(|| {
+                Stop::Other("clé MiniMax absente : ajoutez-la dans les Paramètres".into())
+            })?;
+            let s = VoiceSession::minimax(MiniMaxVoice::new(
+                key,
+                crate::settings::minimax_api_url(),
+                self.takes_dir(),
+            ));
+            self.session = Some(s.clone());
+            self.ready.clear();
+            return Ok(s);
+        }
         self.step("démarrage du moteur de voix");
         let s = match (self.deps.open_voice)(self.signal.clone()).await {
             Ok(s) => s,
@@ -271,6 +306,11 @@ impl Work<'_> {
         self.session = Some(s.clone());
         self.ready.clear();
         Ok(s)
+    }
+
+    /// Prises MiniMax payées dont le tronçon n'est pas encore publié.
+    fn takes_dir(&self) -> PathBuf {
+        self.dir.join("prises")
     }
 
     async fn close_session(&mut self) {
@@ -427,6 +467,23 @@ impl Work<'_> {
             "préparation de la voix du commentateur {}",
             sp + 1
         ));
+        if let Some(voice) = session.cast(&key, sp) {
+            self.state.voices.insert(
+                sp,
+                VoiceDef {
+                    kind: "minimax".into(),
+                    file: None,
+                    start: 0.0,
+                    end: 0.0,
+                    text: String::new(),
+                    at: [0.0, 0.0],
+                    gender: Some(voice.gender.into()),
+                    name: Some(voice.id.into()),
+                },
+            );
+            self.ready.insert(sp);
+            return Ok(());
+        }
         if self.state.duo {
             let gender = if sp.is_multiple_of(2) {
                 "male"
@@ -680,6 +737,11 @@ impl Work<'_> {
                         }
                         Err(e) => {
                             check_aborted(&self.signal)?;
+                            if self.state.minimax {
+                                if let Some(stop) = voice_stop(&e) {
+                                    return Err(stop);
+                                }
+                            }
                             self.stats.batch_fallbacks += 1;
                             batching = false;
                             self.dub.log_error(&format!(
@@ -718,12 +780,11 @@ impl Work<'_> {
                     }
                     Err(e) => {
                         check_aborted(&self.signal)?;
-                        let m = e.message();
-                        if is_voice_outage(&m) {
-                            return Err(Stop::Voice(short(&m)));
+                        if let Some(stop) = voice_stop(&e) {
+                            return Err(stop);
                         }
                         failed += g.idx.len();
-                        last_err = short(&m);
+                        last_err = short(&e.message());
                         self.dub.log_error(&format!(
                             "[doublage] match {id} : réplique {} ignorée ({}) : {last_err}",
                             first.seq,
@@ -839,6 +900,7 @@ impl Work<'_> {
             .db()
             .with(|c| ddb::publish_dub_chunk(c, id, &input, &voices_json, &speakers_json))?;
         self.dubbed += 1;
+        let _ = std::fs::remove_dir_all(self.takes_dir());
         self.dub.log(&format!(
             "[doublage] match {id} : tronçon {rank}/{} ({}) : {} réplique(s) sur {to_say}, voix {}{}{}",
             self.total,
@@ -1269,7 +1331,9 @@ impl Dub {
         let mut state = DubSpeakers::parse(&opened.speakers);
         if state.voices.is_empty() {
             let settings = self.db().with(crate::settings::Settings::load)?;
-            state.duo = crate::settings::dub_voice_mode(&settings) == "duo";
+            let mode = crate::settings::dub_voice_mode(&settings);
+            state.duo = mode == "duo";
+            state.minimax = mode == "minimax";
             state.pronunciations = settings
                 .get(crate::settings::keys::DUB_PRONUNCIATIONS)
                 .unwrap_or_default()
@@ -1277,7 +1341,7 @@ impl Dub {
         }
         // Des versions antérieures ont pu mémoriser une voix standard à côté
         // d'un clone. Ne jamais la recharger en mode « Commentateurs du match ».
-        if !state.duo {
+        if !state.duo && !state.minimax {
             state.voices.retain(|_, v| v.kind == "clone");
         }
         let mut w = Work {
@@ -1332,6 +1396,7 @@ impl Dub {
             job.match_id,
             &label,
             &w.stats,
+            w.state.minimax,
             track.chunks_total.unwrap_or(0.0),
             complete_now,
         );
@@ -1407,7 +1472,15 @@ impl Dub {
     }
 
     /// Bilan du doublage du match, cumulé avec les travaux précédents.
-    fn record_stats(&self, match_id: i64, label: &str, run: &DubStats, total: f64, finished: bool) {
+    fn record_stats(
+        &self,
+        match_id: i64,
+        label: &str,
+        run: &DubStats,
+        minimax: bool,
+        total: f64,
+        finished: bool,
+    ) {
         let key = dub_stats_key(match_id);
         let mut all = self
             .db()
@@ -1423,7 +1496,11 @@ impl Dub {
         if all.lines == 0 && all.chunks == 0 {
             return;
         }
-        let device = std::env::var("VOICE_DEVICE").unwrap_or_else(|_| "cuda".into());
+        let device = if minimax {
+            "MiniMax".into()
+        } else {
+            std::env::var("VOICE_DEVICE").unwrap_or_else(|_| "cuda".into())
+        };
         let v = all.to_json(label, total, finished, &device);
         if let Err(e) = self.db().with(|c| crate::db::kv_set(c, &key, &v)) {
             self.log_error(&format!("[doublage] bilan non gardé : {e}"));

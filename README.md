@@ -221,6 +221,14 @@ des prochaines pistes et peut [écouter le duo français](public/duo-francais.mp
   avec le modèle. Aucun extrait de clonage n’est prélevé. Le premier locuteur
   reçoit la voix masculine, le deuxième la voix féminine, puis elles alternent.
   Si la transcription ne distingue qu’un locuteur, on entend une seule voix.
+- **Voix MiniMax** utilise des voix du catalogue MiniMax, plus vives
+  ([extrait](public/voix-minimax.mp3)), avec la clé enregistrée sur la même page.
+  Le texte français des répliques est envoyé à MiniMax, jamais le son du match.
+  La synthèse compte dans le quota du forfait (environ 3 % de la tranche de 5 h
+  pour 90 s de commentaire dense) : une fois le quota épuisé, le doublage se met en
+  pause, la fiche du match indique l’heure de reprise et la suite se fait seule.
+  Un redémarrage du serveur vide la file : relancer alors la demande, les
+  passages déjà doublés sont gardés.
 
 Sous **Prononciation des noms**, on peut écouter un nom avant d’enregistrer
 sa lecture. **Écouter les suggestions NBA** permet de comparer, avec les deux

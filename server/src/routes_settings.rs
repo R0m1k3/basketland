@@ -61,8 +61,11 @@ fn plan_updates(body: &Map<String, Value>) -> Result<Vec<(&'static str, Option<S
         return Err("autoTranslate invalide (attendu : true ou false)".into());
     }
     if let Some(value) = body.get("dubVoiceMode") {
-        let Some(mode @ ("original" | "duo")) = value.as_str() else {
-            return Err("Choisissez les voix des commentateurs ou le duo français.".into());
+        let Some(mode @ ("original" | "duo" | "minimax")) = value.as_str() else {
+            return Err(
+                "Choisissez les voix des commentateurs, le duo français ou les voix MiniMax."
+                    .into(),
+            );
         };
         updates.push((keys::DUB_VOICE_MODE, Some(mode.to_string())));
     }
@@ -368,7 +371,7 @@ mod tests {
 
     #[test]
     fn choix_des_voix() {
-        for mode in ["original", "duo"] {
+        for mode in ["original", "duo", "minimax"] {
             assert_eq!(
                 plan(json!({"dubVoiceMode": mode})),
                 Ok(vec![("dub_voice_mode", Some(mode.into()))])
