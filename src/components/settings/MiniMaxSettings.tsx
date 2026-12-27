@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import type { MinimaxSettingsView } from '@/lib/dto';
-import { MINIMAX_TEXT_MODELS } from '@/lib/minimaxCatalog';
+import { MINIMAX_DEFAULT_REPAIR_MODEL, MINIMAX_REPAIR_MODELS, MINIMAX_TEXT_MODELS } from '@/lib/minimaxCatalog';
 import { postJson } from '@/components/auth/client';
 import { IconKey } from '@/components/ui/Icons';
 
@@ -15,7 +15,7 @@ type Msg = { ok: boolean; text: string } | null;
  */
 export default function MiniMaxSettings({
   initial,
-  initialRepair = 'MiniMax-M3',
+  initialRepair = MINIMAX_DEFAULT_REPAIR_MODEL,
 }: {
   initial: MinimaxSettingsView;
   /** Modèle de secours des lignes mal traduites ; null : aucun. */
@@ -161,10 +161,10 @@ export default function MiniMaxSettings({
                 Reprise des lignes douteuses
               </label>
               <select id="minimax-repair-model" className="field" value={repair} onChange={(e) => setRepair(e.target.value)}>
-                {MINIMAX_TEXT_MODELS.map((m) => (
+                {MINIMAX_REPAIR_MODELS.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
-                    {m.id === 'MiniMax-M3' ? ' (conseillé)' : ''}
+                    {m.id === MINIMAX_DEFAULT_REPAIR_MODEL ? ' (conseillé)' : ''}
                   </option>
                 ))}
                 <option value="aucun">Aucun : le modèle de traduction reprend ses lignes</option>

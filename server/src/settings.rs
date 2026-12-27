@@ -55,7 +55,7 @@ pub const MINIMAX_TEXT_MODELS: [(&str, &str); 4] = [
         "DeepSeek Flash — rapide, compris dans le forfait MiniMax",
     ),
     ("MiniMax-M4", "MiniMax M4 — le plus récent, plus lent"),
-    ("MiniMax-M3", "MiniMax M3 — plus soigné, plus lent"),
+    ("MiniMax-M3", "MiniMax M3 — bientôt retiré par MiniMax"),
 ];
 pub const MINIMAX_DEFAULT_TEXT_MODEL: &str = "MiniMax-M3.1-Flash";
 
@@ -286,12 +286,15 @@ pub fn extra_names(s: &Settings) -> Vec<String> {
 }
 
 /// Modèle de secours MiniMax par défaut : plus soigné que Flash.
-pub const DEFAULT_REPAIR_MODEL: &str = "MiniMax-M3";
+pub const DEFAULT_REPAIR_MODEL: &str = "MiniMax-M4";
+/// Ancien défaut, dont MiniMax annonce le retrait. Le formulaire l'enregistrait
+/// sans choix explicite : un réglage qui le désigne suit le défaut.
+const RETIRED_REPAIR_MODEL: &str = "MiniMax-M3";
 /// Valeur du réglage qui coupe le modèle de secours.
 pub const NO_REPAIR_MODEL: &str = "aucun";
 
 /// Modèle de secours MiniMax des lignes mal traduites (`translateRepairModel`) :
-/// réglage, sinon `TRANSLATE_REPAIR_MODEL`, sinon MiniMax-M3 ; `None` (« aucun ») :
+/// réglage, sinon `TRANSLATE_REPAIR_MODEL`, sinon MiniMax-M4 ; `None` (« aucun ») :
 /// le modèle principal reprend lui-même ses lignes.
 pub fn translate_repair_model(s: &Settings) -> Option<String> {
     let v = s
@@ -299,6 +302,7 @@ pub fn translate_repair_model(s: &Settings) -> Option<String> {
         .map(|v| crate::js::trim(v).to_string())
         .filter(|v| !v.is_empty())
         .or_else(|| env_trim("TRANSLATE_REPAIR_MODEL"))
+        .filter(|v| v != RETIRED_REPAIR_MODEL)
         .unwrap_or_else(|| DEFAULT_REPAIR_MODEL.into());
     (v != NO_REPAIR_MODEL).then_some(v)
 }
