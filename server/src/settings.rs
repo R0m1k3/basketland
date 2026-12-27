@@ -233,6 +233,7 @@ pub fn transcribe_engine(s: &Settings) -> &'static str {
 pub fn dub_voice_mode(s: &Settings) -> &'static str {
     match s.get(keys::DUB_VOICE_MODE) {
         Some("duo") => "duo",
+        Some("minimax") => "minimax",
         _ => "original",
     }
 }

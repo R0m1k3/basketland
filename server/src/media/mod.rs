@@ -15,6 +15,7 @@
 //! | [`audio_energy`] | `audioEnergy.ts` |
 //! | [`dub`] | doublage français (VF doublée, voix Reverb-TTS clonées) |
 //! | [`voice_ai`] | moteur de voix du doublage |
+//! | [`voice_minimax`] | voix MiniMax du doublage (en ligne, au choix) |
 //! | [`local_ai`] | `localAi.ts` (Whisper et Ollama embarqués) |
 //! | [`commentary_ai`] | `commentaryAi.ts` (transcription, traduction) |
 //! | [`commentary`] | `commentary.ts` (file de traduction, étape 6b) |
@@ -54,6 +55,7 @@ pub mod tesseract;
 pub mod video_scan;
 pub mod viewers;
 pub mod voice_ai;
+pub mod voice_minimax;
 pub mod voices;
 
 pub use abort::AbortSignal;

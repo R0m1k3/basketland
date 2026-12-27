@@ -9,6 +9,7 @@ peut [écouter le duo](../public/duo-francais.mp3) et régler les prochaines pis
 | --- | --- |
 | Retrouver les voix du match, avec l’autorisation des personnes concernées | **Commentateurs du match**, réglage initial. BasketLand essaie jusqu’à quatre extraits distincts du locuteur, puis réutilise si nécessaire une voix clonée du même match. Les voix prédéfinies sont réservées au **Duo français**. |
 | Éviter la reprise des timbres ou réduire l’influence de la foule | **Duo français**. Les deux voix de démonstration alternent selon les locuteurs reconnus. Une seule voix est utilisée si un seul locuteur est détecté. |
+| Obtenir un commentaire plus énergique | **Voix MiniMax** ([extrait](../public/voix-minimax.mp3)). Voix du catalogue, synthèse en ligne, limitée par le quota du forfait. La première voix est anglaise à l’origine : un léger accent est possible. |
 | Corriger un nom mal prononcé | Dans **Prononciation des noms**, saisir par exemple `Wemby = Ouèm-bi`, une entrée par ligne. Le nom complet a priorité. L’orthographe des sous-titres ne change pas. |
 
 **Écouter les suggestions NBA** compare la lecture initiale du duo à une

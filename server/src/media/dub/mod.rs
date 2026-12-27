@@ -3,8 +3,9 @@
 //! Les sous-titres traduits ([`super::commentary`]) sont dits par des voix de
 //! synthèse (Reverb-TTS, [`super::voice_ai`]), tronçon par tronçon : chaque
 //! commentateur du match (au plus 4, [`super::voices`]) garde une voix clonée
-//! sur un extrait propre du match ([`refs`]). Seul le mode « Duo français »
-//! utilise des voix prédéfinies. Chaque réplique est dite, calée sur son
+//! sur un extrait propre du match ([`refs`]). Les modes « Duo français » et
+//! « Voix MiniMax » (en ligne, [`super::voice_minimax`]) utilisent des voix
+//! prédéfinies. Chaque réplique est dite, calée sur son
 //! sous-titre (`atempo` plafonné à ×1,3, puis décalage), montée en AAC mono
 //! 24 kHz (`<données>/dub/<match>/chunk-<idx>.m4a`, écrit en .part puis
 //! renommé) et publiée en base (`dub_chunks`). Le lecteur maintient la VO à
@@ -45,7 +46,9 @@ use crate::media::commentary::{
     iso_ms, BoxFut, Commentary, CommentaryDeps, EnqueueOptions, ExtractFn, ResolveStreamFn,
 };
 use crate::media::voice_ai::VoiceSession;
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -74,6 +77,20 @@ pub(crate) fn clock(s: f64) -> String {
         "{}:{:0>2}",
         (s / 60.0).floor() as i64,
         (s % 60.0).floor() as i64
+    )
+}
+
+/// « quota MiniMax épuisé : reprise automatique vers 18:40 » (heure de Paris).
+fn quota_text(at: DateTime<Utc>) -> String {
+    let key = crate::time::paris_date_key(at);
+    let day = if key == crate::time::paris_date_key(Utc::now()) {
+        String::new()
+    } else {
+        crate::time::label_for_date_key(&key).map_or(String::new(), |d| format!(" {d}"))
+    };
+    format!(
+        "quota MiniMax épuisé : reprise automatique{day} vers {}",
+        crate::time::paris_time(at)
     )
 }
 
@@ -139,6 +156,8 @@ pub enum DubYield {
     Gpu,
     /// Un administrateur lit un autre match.
     Viewer,
+    /// Quota MiniMax épuisé : reprise après tant de secondes.
+    Quota(u64),
 }
 
 impl DubYield {
@@ -146,6 +165,7 @@ impl DubYield {
         match self {
             DubYield::Gpu => "le GPU passe à la traduction ou à l’analyse vidéo",
             DubYield::Viewer => "un autre match est regardé",
+            DubYield::Quota(_) => "le quota MiniMax est épuisé",
         }
     }
 }
@@ -505,6 +525,8 @@ struct Running {
 #[derive(Default)]
 struct QueueState {
     queue: Vec<DubJob>,
+    /// Matchs en file qui attendent le retour du quota MiniMax : heure de reprise.
+    quota: HashMap<i64, DateTime<Utc>>,
     running: Option<Running>,
     next_id: u64,
 }
@@ -807,6 +829,11 @@ impl Dub {
         !self.has_work(job.match_id) && self.translation_pending(job.match_id)
     }
 
+    /// Heure de reprise d'un match qui attend le quota MiniMax.
+    fn quota_until(st: &QueueState, id: i64) -> Option<DateTime<Utc>> {
+        st.quota.get(&id).copied().filter(|t| *t > Utc::now())
+    }
+
     /// Un administrateur lit un autre match : le doublage cède (comme une traduction demandée).
     fn must_wait(&self, job: &DubJob) -> bool {
         !self.0.commentary.viewer_active(job.match_id)
@@ -965,11 +992,13 @@ impl Dub {
                         self.gpu_holder(j.match_id).is_none()
                             && !self.must_wait(j)
                             && !self.waits_for_subtitles(j)
+                            && Self::quota_until(&st, j.match_id).is_none()
                     }) else {
                         self.schedule_repump();
                         break;
                     };
                     let job = st.queue.remove(i);
+                    st.quota.remove(&job.match_id);
                     if !self.has_work(job.match_id) {
                         continue;
                     }
@@ -1146,6 +1175,11 @@ impl Dub {
             self.end_log(log_id, true, &res.reason);
             {
                 let mut st = self.st();
+                if let DubYield::Quota(wait) = why {
+                    // Au plus une semaine (quota hebdomadaire).
+                    let wait = chrono::Duration::seconds(wait.min(8 * 86_400) as i64);
+                    st.quota.insert(match_id, Utc::now() + wait);
+                }
                 if !st.queue.iter().any(|j| j.match_id == match_id) {
                     st.queue.push(job.clone());
                 }
@@ -1349,6 +1383,8 @@ impl Dub {
                 };
             }
         }
+        // Demande explicite : retenter tout de suite (forfait changé entre-temps).
+        self.st().quota.remove(&match_id);
         let r = self.enqueue(match_id, true);
         // Une pré-traduction de fond d'un autre match qui tient la carte
         // graphique lui laisse la place (elle reprendra ensuite).
@@ -1445,7 +1481,7 @@ impl Dub {
             (Some(d), true) => DubSpeakers::parse(&d.speakers).labels(),
             _ => Vec::new(),
         };
-        let (running_here, any_running, progress, waiting_job) = {
+        let (running_here, any_running, progress, waiting_job, quota) = {
             let st = self.st();
             let here = st
                 .running
@@ -1456,6 +1492,7 @@ impl Dub {
                 st.running.is_some(),
                 here.and_then(|r| r.progress.clone()),
                 position_in(&st.queue, match_id).map(|p| (p, st.queue[p - 1].clone())),
+                Self::quota_until(&st, match_id),
             )
         };
         if running_here {
@@ -1470,7 +1507,9 @@ impl Dub {
             return m;
         }
         if let Some((position, job)) = waiting_job {
-            let reason = if self.waits_for_subtitles(&job) {
+            let reason = if let Some(at) = quota {
+                quota_text(at)
+            } else if self.waits_for_subtitles(&job) {
                 "en attente des prochains sous-titres français".to_string()
             } else if let Some(h) = self.gpu_holder(match_id) {
                 format!("en attente du GPU : {h} passe d’abord, le doublage reprend ensuite")

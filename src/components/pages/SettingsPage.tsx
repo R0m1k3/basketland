@@ -80,7 +80,7 @@ function Settings({ d }: { d: SettingsData }) {
           <AutoTranslateSettings initial={a.auto_translate} />
           {a.translate && <TranslationEngineSettings initial={a.translate} />}
           <TranscribeEngineSettings initial={a.transcribe_engine} override={a.transcribe_engine_override} />
-          {a.dub_voice_mode && <DubVoiceSettings initial={a.dub_voice_mode} pronunciations={a.dub_pronunciations} />}
+          {a.dub_voice_mode && <DubVoiceSettings initial={a.dub_voice_mode} pronunciations={a.dub_pronunciations} minimaxKeySet={a.minimax_key_set} />}
           <ExtraNamesSettings initial={a.extra_names} />
           {a.translate_tuning && <TranslateSpeedSettings initial={a.translate_tuning} runs={a.translate_runs ?? []} dubRuns={a.dub_runs ?? []} />}
           <FetchParallelSettings initial={a.fetch_parallel} />
