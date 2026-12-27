@@ -50,20 +50,20 @@ private fun sans(size: Int, weight: FontWeight = FontWeight.Normal) =
 fun TextStyle.tabular() = copy(fontFeatureSettings = "tnum")
 
 private val Type = Typography(
-    displayLarge = display(88, 88),
-    displayMedium = display(56, 58),
+    displayLarge = display(100, 100),
+    displayMedium = display(72, 74),
     displaySmall = display(40),
     headlineLarge = display(34),
     headlineMedium = display(28),
     headlineSmall = display(24),
     titleLarge = display(22),
     titleMedium = display(20),
-    titleSmall = sans(15, FontWeight.SemiBold),
+    titleSmall = sans(17, FontWeight.SemiBold),
     bodyLarge = sans(16),
     bodyMedium = sans(14),
     bodySmall = sans(13),
     labelLarge = sans(15, FontWeight.Medium),
-    labelMedium = sans(13, FontWeight.Medium),
+    labelMedium = sans(14, FontWeight.Medium),
     labelSmall = sans(12, FontWeight.Medium),
 )
 

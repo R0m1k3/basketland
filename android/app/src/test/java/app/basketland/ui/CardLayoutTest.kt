@@ -19,6 +19,7 @@ import androidx.tv.material3.LocalContentColor
 import app.basketland.data.MatchDto
 import app.basketland.data.Team
 import app.basketland.ui.common.endPadding
+import app.basketland.ui.home.HomeRow
 import app.basketland.ui.home.MatchRow
 import app.basketland.ui.theme.BasketlandTheme
 import app.basketland.ui.theme.Palette
@@ -51,7 +52,7 @@ class CardLayoutTest {
     fun aucuneCarteCoupeeAGauche() {
         val games = (1..9).map { MatchDto(it, away = Team("OKC", "Oklahoma City Thunder"), home = Team("LAC", "LA Clippers")) }
         val first = FocusRequester()
-        rule.setContent { BasketlandTheme { Box(Modifier.size(880.dp, 400.dp)) { MatchRow("Replays", games, { it }, first) {} } } }
+        rule.setContent { BasketlandTheme { Box(Modifier.size(880.dp, 400.dp)) { MatchRow(HomeRow("Replays", games), { it }, "Replays/1", first) {} } } }
         rule.runOnIdle { first.requestFocus() }
         rule.waitForIdle()
         repeat(games.size) { step ->

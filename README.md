@@ -541,8 +541,12 @@ doublage) reste sur le site. Les scores sont toujours affichés. Conception :
   Store) ; autoriser les sources inconnues pour Downloader dans Paramètres ›
   Système › Sécurité (ou Applications › Accès spéciaux).
 - **Autre voie** : `adb connect <ip-de-la-tv>` puis `adb install basketland.apk`.
-- **Mises à jour** : l'appli regarde une fois par jour la dernière Release
-  `android-v*` et propose de l'installer.
+- **Mises à jour** : à chaque ouverture, l'appli cherche la dernière Release
+  `android-v*` sur GitHub et propose de l'installer (« Plus tard » : silence d'un
+  jour, l'entrée « Mise à jour » du menu reste orange). L'empreinte SHA-256 donnée
+  par GitHub est contrôlée avant l'installation. La première fois, la Fire TV
+  demande d'autoriser BasketLand : Ma Fire TV, Options pour les développeurs,
+  Installer des applis inconnues.
 
 **Connexion de la TV par code** : sur la TV, l'écran de connexion affiche un code
 (`ABCD-EFGH`). Sur un téléphone ou un ordinateur déjà connecté, ouvrir

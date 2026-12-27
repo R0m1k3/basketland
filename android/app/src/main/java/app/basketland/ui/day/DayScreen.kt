@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import app.basketland.ui.common.AlignFocus
-import app.basketland.ui.common.CARD_WIDTH
 import app.basketland.ui.common.CenterMessage
 import app.basketland.ui.common.EDGE
 import app.basketland.ui.common.LoadState
@@ -58,7 +57,7 @@ fun DayScreen(vm: DayViewModel, absolute: (String) -> String, onOpen: (Int) -> U
             } else {
                 AlignFocus(24.dp) {
                     LazyVerticalGrid(
-                        columns = GridCells.FixedSize(CARD_WIDTH),
+                        columns = GridCells.Fixed(3),
                         horizontalArrangement = Arrangement.spacedBy(EDGE),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                         contentPadding = PaddingValues(start = EDGE, end = EDGE, top = 12.dp, bottom = 28.dp),

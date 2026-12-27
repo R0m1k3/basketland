@@ -16,7 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,35 +32,47 @@ import app.basketland.data.Team
 import app.basketland.ui.theme.Icons
 import app.basketland.ui.theme.Palette
 import app.basketland.ui.theme.tabular
+import app.basketland.ui.theme.isNba
 import app.basketland.ui.theme.teamStyle
 import coil.compose.AsyncImage
 
-/** Logo d'équipe (chemin du serveur ou URL), carré. */
+/** Logo rangé dans l'appli : version pour fond sombre (le « Jazz » violet du site s'y perdait). */
+fun localLogo(abbr: String): String = "file:///android_asset/logos/${abbr.lowercase()}.webp"
+
+/** Logo d'une équipe : celui de l'appli pour la NBA, sinon celui que donne le serveur. */
+@Composable
+fun TeamLogo(t: Team, size: Dp, absolute: (String) -> String) =
+    if (isNba(t.abbr)) TeamLogo(localLogo(t.abbr), size) { it } else TeamLogo(t.logo, size, absolute)
+
+/** Logo (chemin du serveur ou URL), carré. */
 @Composable
 fun TeamLogo(url: String?, size: Dp = 40.dp, absolute: (String) -> String) {
     if (url.isNullOrEmpty()) Spacer(Modifier.size(size))
     else AsyncImage(model = absolute(url), contentDescription = null, modifier = Modifier.size(size))
 }
 
-/** Perdant : estompé, comme sur le site. */
-fun scoreColor(t: Team, other: Team): Color =
-    if (t.score != null && other.score != null && t.score < other.score) Palette.muted else Palette.text
+private val LINE = 52.dp
+private val SCORE = 68.dp
 
 @Composable
 private fun TeamLine(t: Team, other: Team, absolute: (String) -> String) {
-    val color = scoreColor(t, other)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TeamLogo(t.logo, 32.dp, absolute)
+    Row(Modifier.height(LINE).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        TeamLogo(t, 38.dp, absolute)
         Spacer(Modifier.width(10.dp))
         Text(
             teamStyle(t).nick.uppercase(),
-            style = MaterialTheme.typography.titleMedium,
-            color = color,
+            style = MaterialTheme.typography.titleLarge,
+            color = scoreColor(t, other),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
         )
-        t.score?.let { Text(it.toString(), style = MaterialTheme.typography.headlineSmall.tabular(), color = color) }
+    }
+}
+
+@Composable
+private fun ScoreCell(t: Team, other: Team) {
+    Box(Modifier.width(SCORE).height(LINE).background(slabColor(t, other)), contentAlignment = Alignment.Center) {
+        Text(t.score.toString(), style = MaterialTheme.typography.headlineMedium.tabular(), color = scoreColor(t, other), maxLines = 1)
     }
 }
 
@@ -70,7 +81,7 @@ private fun TeamLine(t: Team, other: Team, absolute: (String) -> String) {
 fun Tag(text: String, color: Color = Palette.dim, container: Color = Palette.ink600) {
     Text(
         text,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelMedium,
         color = color,
         maxLines = 1,
         modifier = Modifier.background(container, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
@@ -101,30 +112,54 @@ fun FocusCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Comp
     ) { content() }
 }
 
-/** Carte de match : liseré aux couleurs des équipes, noms, scores, état, replay et VF. */
+/** Ligne du bas d'une carte : la date ([dated]) ou l'état du match. */
+private fun footer(m: MatchDto, dated: Boolean): String = when {
+    dated && m.status == "final" -> shortDay(m.dayParis)
+    m.status == "scheduled" -> "À venir"
+    m.hasReplay && m.status == "final" -> "Replay"
+    else -> statusLine(m)
+}
+
+/**
+ * Carte de match : logos et noms à gauche, scores sur la couleur de chaque équipe à droite (l'heure
+ * avant le match). [dated] : la date en bas, dans une rangée qui mélange les jours.
+ */
 @Composable
-fun MatchCard(m: MatchDto, absolute: (String) -> String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val away = teamStyle(m.away)
-    val home = teamStyle(m.home)
+fun MatchCard(m: MatchDto, absolute: (String) -> String, modifier: Modifier = Modifier, dated: Boolean = false, onClick: () -> Unit) {
+    val played = m.away.score != null && m.home.score != null
     FocusCard(onClick, modifier.width(CARD_WIDTH).testTag("carte-match")) {
         Column {
-            Box(Modifier.fillMaxWidth().height(3.dp).background(Brush.horizontalGradient(listOf(away.accent, home.accent))))
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TeamLine(m.away, m.home, absolute)
-                TeamLine(m.home, m.away, absolute)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp).height(20.dp)) {
-                    Text(
-                        statusLine(m),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (m.status == "live") Palette.live else Palette.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    badges(m).forEach { b ->
-                        if (b == REPLAY) Icon(Icons.Play, "Replay disponible", Modifier.size(20.dp), tint = Palette.flame) else Tag(b)
+            Row {
+                Column(Modifier.weight(1f)) {
+                    TeamLine(m.away, m.home, absolute)
+                    TeamLine(m.home, m.away, absolute)
+                }
+                if (played) {
+                    Column {
+                        ScoreCell(m.away, m.home)
+                        ScoreCell(m.home, m.away)
+                    }
+                } else {
+                    Box(Modifier.height(LINE * 2).padding(start = 8.dp, end = 14.dp), contentAlignment = Alignment.Center) {
+                        Text(m.timeParis, style = MaterialTheme.typography.headlineMedium.tabular(), color = Palette.text, maxLines = 1)
                     }
                 }
+            }
+            Row(
+                Modifier.fillMaxWidth().height(40.dp).background(Palette.ink900).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (m.hasReplay) Icon(Icons.Play, "Replay disponible", Modifier.size(22.dp), tint = Palette.flame)
+                Text(
+                    footer(m, dated),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (m.status == "live") Palette.live else if (m.hasReplay) Palette.text else Palette.dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                badges(m).filter { it != REPLAY }.forEach { Tag(it) }
             }
         }
     }

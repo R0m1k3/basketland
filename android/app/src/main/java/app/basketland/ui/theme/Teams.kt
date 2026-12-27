@@ -40,5 +40,8 @@ private val TEAMS: Map<String, TeamStyle> = mapOf(
     "UTAH" to TeamStyle("Utah", "Jazz", Color(0xFF3E2680), Color(0xFF9B7BFF)),
 )
 
+/** Une des 30 franchises (son logo est dans l'appli). */
+fun isNba(abbr: String): Boolean = abbr.uppercase() in TEAMS
+
 /** Équipe hors NBA (adversaire de présaison, Euroleague) : son nom, sans couleur propre. */
 fun teamStyle(t: Team): TeamStyle = TEAMS[t.abbr.uppercase()] ?: TeamStyle("", t.name.ifEmpty { t.abbr }, Palette.ink700, Palette.muted)

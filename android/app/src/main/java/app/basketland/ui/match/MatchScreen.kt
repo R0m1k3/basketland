@@ -32,12 +32,9 @@ import app.basketland.data.PlayerPrefs
 import app.basketland.ui.Version
 import app.basketland.ui.common.EDGE
 import app.basketland.ui.common.LoadState
+import app.basketland.ui.common.MatchStrip
 import app.basketland.ui.common.PillButton
-import app.basketland.ui.common.frenchDay
-import app.basketland.ui.common.statusLine
-import app.basketland.ui.home.BigScore
-import app.basketland.ui.home.TeamBlock
-import app.basketland.ui.home.teamsBrush
+import app.basketland.ui.common.Scoreboard
 import app.basketland.ui.theme.Icons
 import app.basketland.ui.theme.Palette
 import app.basketland.ui.theme.tabular
@@ -85,20 +82,9 @@ fun MatchScreen(vm: MatchViewModel, absolute: (String) -> String, resumeSec: Lon
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)).background(teamsBrush(m.away, m.home))) {
-                Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TeamBlock(m.away, m.home, absolute, Modifier.weight(1f))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(frenchDay(m.dayParis), style = MaterialTheme.typography.labelLarge, color = Palette.dim)
-                        BigScore(m)
-                        Text(
-                            statusLine(m),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (m.status == "live") Palette.live else Palette.dim,
-                        )
-                    }
-                    TeamBlock(m.home, m.away, absolute, Modifier.weight(1f))
-                }
+            Column(Modifier.clip(RoundedCornerShape(12.dp))) {
+                Scoreboard(m, absolute, 176.dp, logo = 84.dp)
+                MatchStrip(m, replay = view.versions.isNotEmpty())
             }
             view.page.linescore?.takeIf { it.periods.isNotEmpty() }?.let { LinescoreTable(it, m.away.abbr, m.home.abbr) }
             if (view.versions.isEmpty()) {

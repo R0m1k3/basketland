@@ -22,7 +22,9 @@ import kotlin.math.abs
 
 /** Marge à gauche du contenu. Égale à l'écart entre cartes : la carte précédente sort en entier. */
 val EDGE = 24.dp
-val CARD_WIDTH = 256.dp
+
+/** Trois cartes entières par rangée (960 dp, moins le menu et les marges), la quatrième hors écran. */
+val CARD_WIDTH = (784f / 3).dp
 
 /**
  * L'élément sélectionné se cale à [lead] pixels du début. Le réglage TV d'origine le mettait à 30 %

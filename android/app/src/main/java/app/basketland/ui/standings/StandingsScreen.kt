@@ -40,6 +40,7 @@ import app.basketland.ui.common.EDGE
 import app.basketland.ui.common.LoadState
 import app.basketland.ui.common.PageLoader
 import app.basketland.ui.common.TeamLogo
+import app.basketland.ui.common.localLogo
 import app.basketland.ui.theme.Palette
 import app.basketland.ui.theme.tabular
 import app.basketland.ui.theme.teamStyle
@@ -77,7 +78,7 @@ private fun RowLine(r: StandingRow, absolute: (String) -> String, modifier: Modi
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(r.seed.toString(), style = MaterialTheme.typography.labelLarge.tabular(), color = Palette.muted, modifier = Modifier.width(24.dp))
-        TeamLogo("/logos/nba/96/${r.abbr.lowercase()}.webp", 26.dp, absolute)
+        TeamLogo(localLogo(r.abbr), 28.dp) { it }
         Text(nick.uppercase(), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 8.dp))
         Cells(cells(r), if (focused) Palette.text else Palette.dim)
     }
