@@ -546,8 +546,11 @@ mod tests {
     #[test]
     fn modele_de_secours() {
         assert_eq!(
-            plan(json!({"translateRepairModel": "  MiniMax-M3 "})),
-            Ok(vec![("translate_repair_model", Some("MiniMax-M3".into()))])
+            plan(json!({"translateRepairModel": "  DeepSeek-Flash "})),
+            Ok(vec![(
+                "translate_repair_model",
+                Some("DeepSeek-Flash".into())
+            )])
         );
         for empty in [
             json!({"translateRepairModel": null}),
@@ -559,16 +562,14 @@ mod tests {
             let s = crate::settings::Settings::from_pairs(v.map(|v| ("translate_repair_model", v)));
             crate::settings::settings_view(&s)["translateRepairModel"].clone()
         };
-        assert_eq!(view(None), "MiniMax-M3");
+        assert_eq!(view(None), "MiniMax-M4");
+        // M3 est en fin de vie et le formulaire l'enregistrait sans choix
+        // explicite : ce réglage suit le défaut.
+        assert_eq!(view(Some("MiniMax-M3")), "MiniMax-M4");
         assert_eq!(view(Some("aucun")), Value::Null);
         assert!(plan(json!({"translateRepairModel": 3})).is_err());
         assert!(plan(json!({"translateRepairModel": "a\nb"})).is_err());
-        let s =
-            crate::settings::Settings::from_pairs(Some(("translate_repair_model", "MiniMax-M3")));
-        assert_eq!(
-            crate::settings::settings_view(&s)["translateRepairModel"],
-            "MiniMax-M3"
-        );
+        assert_eq!(view(Some("DeepSeek-Flash")), "DeepSeek-Flash");
     }
 
     #[test]
