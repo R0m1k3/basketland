@@ -127,14 +127,17 @@ class ExoPlayback(
     /** Hauteur de l'image affichée. */
     val height: Int? get() = if (released) null else player.videoSize.height.takeIf { it > 0 }
 
-    /** Qualité HLS : une hauteur fixe, ou null pour Auto (720p au plus). */
+    /** Qualité HLS : une hauteur fixe, ou null pour Auto (de 480p à 720p). */
     fun setHeight(h: Int?) {
         if (released) return
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setMinVideoSize(0, h ?: 0)
+            .setMinVideoSize(0, h ?: VideoPlayerFactory.AUTO_MIN_HEIGHT)
             .setMaxVideoSize(Int.MAX_VALUE, h ?: VideoPlayerFactory.AUTO_MAX_HEIGHT)
             .build()
     }
+
+    /** L'image attend des données (départ, saut, réseau trop lent). */
+    val waiting: Boolean get() = !released && player.playbackState == Player.STATE_BUFFERING
 
     fun setSpeed(speed: Float) {
         if (!released) player.setPlaybackSpeed(speed)

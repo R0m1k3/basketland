@@ -48,8 +48,13 @@ pub mod keys {
 // ---------------------------------------------------------------- catalogue MiniMax
 
 /// Modèles texte MiniMax proposés pour la traduction des commentaires.
-pub const MINIMAX_TEXT_MODELS: [(&str, &str); 2] = [
+pub const MINIMAX_TEXT_MODELS: [(&str, &str); 4] = [
     ("MiniMax-M3.1-Flash", "MiniMax M3.1 Flash — rapide"),
+    (
+        "DeepSeek-Flash",
+        "DeepSeek Flash — rapide, compris dans le forfait MiniMax",
+    ),
+    ("MiniMax-M4", "MiniMax M4 — le plus récent, plus lent"),
     ("MiniMax-M3", "MiniMax M3 — plus soigné, plus lent"),
 ];
 pub const MINIMAX_DEFAULT_TEXT_MODEL: &str = "MiniMax-M3.1-Flash";
@@ -536,6 +541,7 @@ mod tests {
         assert!(model_error("gpt-5.4-mini").is_none());
         assert!(model_error("gpt 5").is_some());
         assert!(minimax_translate_model_error("MiniMax-M3").is_none());
+        assert!(minimax_translate_model_error("DeepSeek-Flash").is_none());
         assert!(minimax_translate_model_error("x").is_some());
     }
 

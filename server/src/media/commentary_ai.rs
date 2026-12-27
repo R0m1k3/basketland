@@ -1674,7 +1674,12 @@ pub fn chat_body_for(
         b.insert("messages".into(), messages);
         b.insert("stream".into(), Value::Bool(false));
         b.insert("temperature".into(), t);
-        b.insert("reasoning_effort".into(), Value::from("low"));
+        if cfg.translate_model.starts_with("DeepSeek") {
+            // Réfléchit par défaut (« high »), et se coupe, au contraire des modèles MiniMax.
+            b.insert("thinking".into(), json!({ "type": "disabled" }));
+        } else {
+            b.insert("reasoning_effort".into(), Value::from("low"));
+        }
     } else {
         b.insert("messages".into(), messages);
         b.insert("temperature".into(), t);
