@@ -32,7 +32,9 @@ fun CenterMessage(text: String) {
 @Composable
 fun <T> LoadState(result: ApiResult<T>?, onRetry: () -> Unit, content: @Composable (T) -> Unit) {
     when (result) {
-        null -> CenterMessage("Chargement…")
+        null -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Spinner()
+        }
         is ApiResult.Ok -> content(result.value)
         ApiResult.Unauthorized -> CenterMessage("Session expirée")
         is ApiResult.Failed -> {

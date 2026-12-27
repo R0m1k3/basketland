@@ -2003,6 +2003,19 @@ async fn reponse_compacte_schema_et_repli() {
     let mut online = cfg.clone();
     online.translate_provider = ai::TranslateProvider::Minimax;
     assert!(ai::batch_system_prompt(&online).contains(r#"{"t":[{"i""#));
+    // Réflexion : coupée pour DeepSeek Flash, réduite pour MiniMax (qui refuse de la couper).
+    let body = |m: &str| -> Value {
+        let mut c = online.clone();
+        c.translate_mode = ai::ServiceMode::Remote;
+        c.translate_model = m.into();
+        serde_json::from_str(&ai::chat_body_for("s", "u", &c, 0.2, true, &[1])).unwrap()
+    };
+    let deepseek = body("DeepSeek-Flash");
+    assert_eq!(deepseek["thinking"]["type"], "disabled");
+    assert!(deepseek.get("reasoning_effort").is_none());
+    let m4 = body("MiniMax-M4");
+    assert_eq!(m4["reasoning_effort"], "low");
+    assert!(m4.get("thinking").is_none());
 
     // Schéma refusé : même requête sans lui, et plus jamais envoyé ensuite.
     cfg.translate_model = "vieux:12b".into();

@@ -25,6 +25,12 @@ object VideoPlayerFactory {
     /** Plafond en Auto. Le 1080p reste accessible, choisi à la main. */
     const val AUTO_MAX_HEIGHT = 720
 
+    /**
+     * Plancher en Auto. Chez ok.ru, le son suit l'image : 264 kb/s en 720p, 133 en 480p, mais 68 en
+     * 360p, 51 en 240p et 35 en 144p, où il devient métallique. Ces qualités restent au choix.
+     */
+    const val AUTO_MIN_HEIGHT = 480
+
     fun build(ctx: Context, http: DataSource.Factory, renderers: RenderersFactory = DefaultRenderersFactory(ctx)): ExoPlayer {
         // 90 s d'avance (bornées à 64 Mo : la mémoire d'une clé Fire TV), 20 s gardées en arrière.
         val load = DefaultLoadControl.Builder()
@@ -39,7 +45,7 @@ object VideoPlayerFactory {
         // étaient jetés puis rechargés sans fin, et la qualité ne remontait pas.
         val abr = AdaptiveTrackSelection.Factory(30_000, 10_000, 10 * 60_000, 0.9f)
         val tracks = DefaultTrackSelector(ctx, abr)
-        tracks.setParameters(tracks.buildUponParameters().setMaxVideoSize(Int.MAX_VALUE, AUTO_MAX_HEIGHT).setPreferredTextLanguage("fr"))
+        tracks.setParameters(tracks.buildUponParameters().setMinVideoSize(0, AUTO_MIN_HEIGHT).setMaxVideoSize(Int.MAX_VALUE, AUTO_MAX_HEIGHT).setPreferredTextLanguage("fr"))
         val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(8_000_000L).build()
         return ExoPlayer.Builder(ctx, renderers)
             .setLoadControl(load)

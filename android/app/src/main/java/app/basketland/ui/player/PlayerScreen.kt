@@ -55,6 +55,7 @@ import app.basketland.ui.PlayerArgs
 import app.basketland.ui.Version
 import app.basketland.ui.common.LoadState
 import app.basketland.ui.common.PillButton
+import app.basketland.ui.common.Spinner
 import app.basketland.ui.match.versions
 import app.basketland.ui.theme.Icons
 import app.basketland.ui.theme.teamStyle
@@ -168,6 +169,7 @@ private fun PlayerContent(args: PlayerArgs, p: Prepared, api: Api, resume: Resum
     var playing by remember { mutableStateOf(true) }
     var height by remember { mutableStateOf<Int?>(null) }
     var heights by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var waiting by remember { mutableStateOf(true) }
     val root = remember { FocusRequester() }
 
     fun show(next: Panel) {
@@ -184,6 +186,7 @@ private fun PlayerContent(args: PlayerArgs, p: Prepared, api: Api, resume: Resum
         while (true) {
             val t = SystemClock.elapsedRealtime()
             seeks.due(t)?.let(session::seekTo)
+            waiting = playback.waiting
             // Vide pendant un rechargement : la liste déjà connue reste affichée.
             playback.heights().takeIf { it.isNotEmpty() && it != heights }?.let { h ->
                 heights = h
@@ -283,6 +286,7 @@ private fun PlayerContent(args: PlayerArgs, p: Prepared, api: Api, resume: Resum
             modifier = Modifier.fillMaxSize().focusRequester(root).focusable(),
             factory = { c -> TvPlayerView(c).apply { player = playback.player; view = this } },
         )
+        if (error == null && waiting) Spinner(Modifier.align(Alignment.Center))
         if (error == null && panel != Panel.NONE && panel != Panel.SETTINGS) {
             PlayerBar(
                 title = "${teamStyle(p.match.away).nick} – ${teamStyle(p.match.home).nick}".uppercase(),

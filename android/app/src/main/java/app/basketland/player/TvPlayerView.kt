@@ -20,7 +20,8 @@ class TvPlayerView(ctx: Context) : PlayerView(ctx) {
         setBackgroundColor(Color.BLACK)
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         useController = false
-        setShowBuffering(SHOW_BUFFERING_ALWAYS)
+        // Rond du système vu figé sur la Fire TV : l'appli dessine le sien (`Spinner`).
+        setShowBuffering(SHOW_BUFFERING_NEVER)
         keepScreenOn = true
         // La télécommande parle aux commandes, jamais à la vue vidéo.
         isFocusable = false
