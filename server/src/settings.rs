@@ -52,12 +52,12 @@ pub const MINIMAX_TEXT_MODELS: [(&str, &str); 4] = [
     ("MiniMax-M3.1-Flash", "MiniMax M3.1 Flash — rapide"),
     (
         "DeepSeek-Flash",
-        "DeepSeek Flash — rapide, compris dans le forfait MiniMax",
+        "DeepSeek Flash — le plus rapide (conseillé)",
     ),
     ("MiniMax-M4", "MiniMax M4 — le plus récent, plus lent"),
     ("MiniMax-M3", "MiniMax M3 — bientôt retiré par MiniMax"),
 ];
-pub const MINIMAX_DEFAULT_TEXT_MODEL: &str = "MiniMax-M3.1-Flash";
+pub const MINIMAX_DEFAULT_TEXT_MODEL: &str = "DeepSeek-Flash";
 
 /// Adresse de l'API MiniMax (`MINIMAX_API_URL`, sans « / » final).
 pub const MINIMAX_DEFAULT_URL: &str = "https://api.minimax.io";
