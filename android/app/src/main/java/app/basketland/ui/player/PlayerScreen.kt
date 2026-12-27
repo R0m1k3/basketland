@@ -47,6 +47,7 @@ import app.basketland.data.SubSize
 import app.basketland.player.ExoPlayback
 import app.basketland.player.PlayerSession
 import app.basketland.player.SeekBuffer
+import app.basketland.player.SoundMode
 import app.basketland.player.TvPlayerView
 import app.basketland.player.componentActivity
 import app.basketland.player.onAppBackground
@@ -133,6 +134,7 @@ private fun PlayerContent(args: PlayerArgs, p: Prepared, api: Api, resume: Resum
     var subSize by remember { mutableStateOf(prefs.subSize) }
     var subTop by remember { mutableStateOf(prefs.subTop) }
     var room by remember { mutableStateOf(prefs.room) }
+    var sound by remember { mutableStateOf(prefs.sound) }
     var speed by remember { mutableStateOf(1f) }
 
     val mp4 = p.qualities?.qualities.orEmpty()
@@ -145,6 +147,7 @@ private fun PlayerContent(args: PlayerArgs, p: Prepared, api: Api, resume: Resum
     LaunchedEffect(Unit) {
         playback.setHeight(wanted)
         playback.room = room
+        playback.sound = sound
         session.start(plan(), args.startSec)
     }
     DisposableEffect(Unit) { onDispose { session.stop() } }
@@ -263,6 +266,12 @@ private fun PlayerContent(args: PlayerArgs, p: Prepared, api: Api, resume: Resum
             add(Setting("Qualité", height?.let { "Image actuelle : ${it}p" }, listOf(Choice("Auto", auto) { pick(null) }) +
                 heights.filter { it >= 360 }.map { h -> Choice("${h}p", !auto && h == wanted) { pick(h) } }))
         }
+        // Sans voix française, « Voix HD » revient à « Neutre ».
+        val dubbed = version == Version.VF_DUB
+        val heard = if (!dubbed && sound == SoundMode.HD_VOICE) SoundMode.NEUTRAL else sound
+        add(Setting("Son", "Si les voix sonnent mal", SoundMode.entries.filter { dubbed || it != SoundMode.HD_VOICE }.map { m ->
+            Choice(m.label, m == heard) { sound = m; prefs.sound = m; playback.sound = m }
+        }))
         if (version == Version.VF_SUBS) {
             add(Setting("Taille des sous-titres", choices = SubSize.entries.map { s -> Choice(s.label, s == subSize) { subSize = s; prefs.subSize = s } }))
             add(Setting("Position des sous-titres", choices = listOf(

@@ -3,7 +3,6 @@ package app.basketland.player
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -32,10 +31,7 @@ class ExoPlayback(
     private val http = OkHttpDataSource.Factory(client)
     val player: ExoPlayer = VideoPlayerFactory.build(ctx, http).apply {
         // Focus audio : une autre appli ou Alexa qui parle met la lecture en pause ou la baisse.
-        setAudioAttributes(
-            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
-            true,
-        )
+        setAudioAttributes(SoundMode.CURRENT.match, true)
     }
     // Session média : touches média de la télécommande et commandes vocales (« Alexa, pause »).
     private val session: MediaSession = MediaSession.Builder(ctx, player).build()
@@ -51,6 +47,21 @@ class ExoPlayback(
             field = v
             dub?.setRoom(v)
         }
+
+    /** Présentation du son à la TV. En cours de VF doublée, la voix repart avec un nouveau lecteur. */
+    var sound: SoundMode = SoundMode.CURRENT
+        set(v) {
+            if (released || v == field) return
+            field = v
+            player.setAudioAttributes(v.match, true)
+            if (dub != null) {
+                dub?.release()
+                dub = dubFor(dubUrl ?: return)
+            }
+        }
+
+    private fun dubFor(url: String) =
+        DubController(player, DubController.buildAudioPlayer(ctx, http, sound), url, client, sound).also { it.setRoom(room) }
 
     init {
         player.addListener(object : Player.Listener {
@@ -78,7 +89,7 @@ class ExoPlayback(
         if (!same) load(plan, startSec)
         if (plan.dubManifestUrl != null && dub == null) {
             dubUrl = plan.dubManifestUrl
-            dub = DubController(player, DubController.buildAudioPlayer(ctx, http), plan.dubManifestUrl, client).also { it.setRoom(room) }
+            dub = dubFor(plan.dubManifestUrl)
         }
     }
 

@@ -1,6 +1,7 @@
 package app.basketland.data
 
 import android.content.SharedPreferences
+import app.basketland.player.SoundMode
 import app.basketland.ui.Version
 
 /** Taille des sous-titres (facteur de la taille d'origine), mêmes crans que le site. */
@@ -35,6 +36,11 @@ class PlayerPrefs(private val prefs: SharedPreferences) {
     var room: Float
         get() = prefs.getFloat("room", DEFAULT_ROOM)
         set(v) = prefs.edit().putFloat("room", v).apply()
+
+    /** Présentation du son à la TV. */
+    var sound: SoundMode
+        get() = prefs.getString("sound", null)?.let { v -> SoundMode.entries.firstOrNull { it.name == v } } ?: SoundMode.CURRENT
+        set(v) = prefs.edit().putString("sound", v.name).apply()
 
     companion object {
         const val DEFAULT_SUB_DELAY = 5
