@@ -37491,7 +37491,7 @@
      "keyMasked": null,
      "envKey": false,
      "translate": false,
-     "translateModel": "MiniMax-M3.1-Flash"
+     "translateModel": "DeepSeek-Flash"
     },
     "autoTranslate": true,
     "commentaryConfig": {
@@ -37542,7 +37542,7 @@
      "keyMasked": null,
      "envKey": false,
      "translate": false,
-     "translateModel": "MiniMax-M3.1-Flash"
+     "translateModel": "DeepSeek-Flash"
     },
     "autoTranslate": false,
     "commentaryConfig": {
@@ -37600,7 +37600,7 @@
      "keyMasked": "mm-…cdef",
      "envKey": false,
      "translate": true,
-     "translateModel": "MiniMax-M3.1-Flash"
+     "translateModel": "DeepSeek-Flash"
     },
     "autoTranslate": true,
     "commentaryConfig": {
@@ -37609,7 +37609,7 @@
      "transcribeUrl": "",
      "transcribeModel": "nemo-parakeet-tdt-0.6b-v3",
      "translateUrl": "https://api.minimax.io/v1",
-     "translateModel": "MiniMax-M3.1-Flash",
+     "translateModel": "DeepSeek-Flash",
      "translateEngine": "chat",
      "translateProvider": "minimax",
      "translateApiKey": "mm-key-0123456789abcdef",
@@ -37625,7 +37625,7 @@
     "minimaxTranslateConfig": {
      "url": "https://api.minimax.io/v1",
      "key": "mm-key-0123456789abcdef",
-     "model": "MiniMax-M3.1-Flash"
+     "model": "DeepSeek-Flash"
     }
    }
   }
@@ -37661,7 +37661,7 @@
      "keyMasked": "xxx…xxxx",
      "envKey": false,
      "translate": false,
-     "translateModel": "MiniMax-M3.1-Flash"
+     "translateModel": "DeepSeek-Flash"
     },
     "autoTranslate": true,
     "commentaryConfig": {
@@ -37779,7 +37779,7 @@
      "keyMasked": null,
      "envKey": false,
      "translate": false,
-     "translateModel": "MiniMax-M3.1-Flash"
+     "translateModel": "DeepSeek-Flash"
     },
     "autoTranslate": true,
     "commentaryConfig": {
@@ -37831,7 +37831,7 @@
      "keyMasked": null,
      "envKey": false,
      "translate": false,
-     "translateModel": "MiniMax-M3.1-Flash"
+     "translateModel": "DeepSeek-Flash"
     },
     "autoTranslate": true,
     "commentaryConfig": {
@@ -37882,7 +37882,7 @@
      "keyMasked": null,
      "envKey": false,
      "translate": false,
-     "translateModel": "MiniMax-M3.1-Flash"
+     "translateModel": "DeepSeek-Flash"
     },
     "autoTranslate": true,
     "commentaryConfig": {
@@ -37937,7 +37937,7 @@
      "keyMasked": null,
      "envKey": false,
      "translate": true,
-     "translateModel": "MiniMax-M3.1-Flash"
+     "translateModel": "DeepSeek-Flash"
     },
     "autoTranslate": true,
     "commentaryConfig": {

@@ -1011,7 +1011,7 @@ async fn api_minimax() {
     let mut cfg = ai::commentary_config(&s);
     assert_eq!(
         (cfg.translate_provider, cfg.translate_model.as_str()),
-        (TranslateProvider::Minimax, "MiniMax-M3.1-Flash")
+        (TranslateProvider::Minimax, "DeepSeek-Flash")
     );
     let (base, log) = serve(Arc::new(|_, _| {
         (
