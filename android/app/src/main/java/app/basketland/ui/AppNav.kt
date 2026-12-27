@@ -1,7 +1,10 @@
 package app.basketland.ui
 
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -10,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -18,9 +22,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.NavigationDrawer
 import androidx.tv.material3.NavigationDrawerItem
+import androidx.tv.material3.NavigationDrawerItemDefaults
 import androidx.tv.material3.Text
 import app.basketland.data.Api
 import app.basketland.data.AuthEvents
@@ -28,6 +34,8 @@ import app.basketland.data.PersistentCookieJar
 import app.basketland.ui.common.CenterMessage
 import app.basketland.ui.login.LoginScreen
 import app.basketland.ui.login.LoginViewModel
+import app.basketland.ui.theme.Icons
+import app.basketland.ui.theme.Palette
 
 /** Dépendances de l'appli, créées une fois par [app.basketland.MainActivity]. */
 class AppGraph(val api: Api, val jar: PersistentCookieJar, val screens: Screens)
@@ -42,19 +50,18 @@ class Screens(
     val euroleague: @Composable (NavHostController) -> Unit = { CenterMessage("Euroleague") },
 )
 
-private data class DrawerEntry(val label: String, val route: String, val glyph: String)
+private data class DrawerEntry(val label: String, val route: String, val icon: ImageVector)
 
 private val ENTRIES = listOf(
-    DrawerEntry("Accueil", Routes.HOME, "⌂"),
-    DrawerEntry("Calendrier", "day", "▦"),
-    DrawerEntry("Classement", Routes.STANDINGS, "≡"),
-    DrawerEntry("Euroleague", Routes.EUROLEAGUE, "★"),
+    DrawerEntry("Accueil", Routes.HOME, Icons.Home),
+    DrawerEntry("Calendrier", "day", Icons.Calendar),
+    DrawerEntry("Classement", Routes.STANDINGS, Icons.Standings),
+    DrawerEntry("Euroleague", Routes.EUROLEAGUE, Icons.Globe),
 )
 
 /** Vide la pile et ouvre [route]. */
 fun NavHostController.goRoot(route: String) = navigate(route) { popUpTo(0) { inclusive = true } }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun AppNav(graph: AppGraph) {
     val nav = rememberNavController()
@@ -99,21 +106,41 @@ fun AppNav(graph: AppGraph) {
         host()
         return
     }
+    val colors = NavigationDrawerItemDefaults.colors(
+        contentColor = Palette.dim,
+        inactiveContentColor = Palette.muted,
+        focusedContainerColor = Palette.flame,
+        focusedContentColor = Palette.bg,
+        selectedContainerColor = Palette.ink700,
+        selectedContentColor = Palette.text,
+        focusedSelectedContainerColor = Palette.flame,
+        focusedSelectedContentColor = Palette.bg,
+        pressedContainerColor = Palette.flame,
+        pressedContentColor = Palette.bg,
+        pressedSelectedContainerColor = Palette.flame,
+        pressedSelectedContentColor = Palette.bg,
+    )
     NavigationDrawer(
         drawerContent = {
-            Column(Modifier.fillMaxHeight().padding(12.dp)) {
+            Column(
+                Modifier.fillMaxHeight().background(Palette.ink900).padding(horizontal = 12.dp, vertical = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 ENTRIES.forEach { e ->
                     NavigationDrawerItem(
                         selected = route.substringBefore('?').substringBefore('/') == e.route,
                         onClick = { nav.goRoot(e.route) },
-                        leadingContent = { Text(e.glyph) },
-                    ) { Text(e.label) }
+                        leadingContent = { Icon(e.icon, e.label) },
+                        colors = colors,
+                    ) { Text(e.label, style = MaterialTheme.typography.labelLarge) }
                 }
+                Spacer(Modifier.weight(1f))
                 NavigationDrawerItem(
                     selected = false,
                     onClick = { graph.jar.clear(); nav.goRoot(Routes.LOGIN) },
-                    leadingContent = { Text("⏻") },
-                ) { Text("Déconnexion") }
+                    leadingContent = { Icon(Icons.Logout, "Déconnexion") },
+                    colors = colors,
+                ) { Text("Déconnexion", style = MaterialTheme.typography.labelLarge) }
             }
         },
     ) { host() }

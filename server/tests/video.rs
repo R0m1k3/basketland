@@ -1142,7 +1142,7 @@ async fn master_reecrit_et_mp4_seul() {
     let m = h.v.master(&h.db, OK_ID).await.unwrap();
     assert_eq!(
         m,
-        format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,QUALITY=sd,RESOLUTION=852x480\n/api/video/{OK_ID}/playlist.m3u8?v=sd\n#EXT-X-STREAM-INF:BANDWIDTH=4600000,QUALITY=hd,RESOLUTION=1280x720\n/api/video/{OK_ID}/playlist.m3u8?v=hd\n")
+        format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4600000,QUALITY=hd,RESOLUTION=1280x720\n/api/video/{OK_ID}/playlist.m3u8?v=hd\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,QUALITY=sd,RESOLUTION=852x480\n/api/video/{OK_ID}/playlist.m3u8?v=sd\n")
     );
     let h = harness(&[]).await;
     let exp = h.f.exp();
@@ -2086,4 +2086,74 @@ async fn banc_premier_segment_2_mbps() {
         assert!(b == *data);
         eprintln!("{parts} connexion(s) : {:.1} s", t.as_secs_f64());
     }
+}
+
+/// Le vrai ok.ru (mesuré le 2026-12-27) : les bons octets et le bon
+/// `Content-Range`, mais sous le code 200 au lieu de 206.
+fn ranges_en_200(r: R) -> R {
+    match r {
+        R::Paced(206, h, b, rate) => R::Paced(200, h, b, rate),
+        r => r,
+    }
+}
+
+#[tokio::test]
+async fn plages_rendues_en_200_avec_content_range_sont_utilisees() {
+    let data = Arc::new(big_segment(384 * 1024));
+    let h = harness(&[]).await;
+    let d = data.clone();
+    *h.f.segment_responder.lock().unwrap() = Some(Box::new(move |n, _, range| {
+        (n == "MEDIUM00003.ts").then(|| ranges_en_200(paced(&d, range, true, 768 * 1024)))
+    }));
+    assert!(h.seg_body("sd", "MEDIUM00003.ts").await == *data);
+    assert_eq!(h.f.seg_ranges("MEDIUM00003.ts").len(), 4);
+    assert!(
+        !h.v.logs()
+            .iter()
+            .any(|l| l.contains("plages parallèles impossibles")),
+        "{:?}",
+        h.v.logs()
+    );
+}
+
+#[tokio::test]
+async fn reprise_rendue_en_200_avec_content_range_continue_le_segment() {
+    let h = harness(&STALL).await;
+    let full = patterned(42);
+    let f2 = full.clone();
+    *h.f.segment_responder.lock().unwrap() = Some(Box::new(move |name, n, _| {
+        if name != seg(2) {
+            return None;
+        }
+        Some(if n == 1 {
+            R::Stall(ts_headers(Some(SEG_SIZE)), f2[..400].to_vec())
+        } else {
+            R::Full(
+                200,
+                vec![
+                    ("content-type", TS.into()),
+                    ("content-length", "600".into()),
+                    ("content-range", format!("bytes 400-999/{SEG_SIZE}")),
+                ],
+                f2[400..].to_vec(),
+            )
+        })
+    }));
+    assert_eq!(h.seg_body("sd", &seg(2)).await, full);
+}
+
+#[tokio::test]
+async fn prechargement_en_plages_paralleles_une_part_reservee_au_lecteur() {
+    let data = Arc::new(big_segment(384 * 1024));
+    let h = harness(&[]).await;
+    h.media("sd").await;
+    let d = data.clone();
+    *h.f.segment_responder.lock().unwrap() = Some(Box::new(move |_, _, range| {
+        Some(ranges_en_200(paced(&d, range, true, 768 * 1024)))
+    }));
+    assert!(h.seg_body("sd", "MEDIUM00003.ts").await == *data);
+    h.v.prefetch_idle().await;
+    // Le segment suivant, préchargé, arrive lui aussi en 4 morceaux.
+    assert_eq!(h.f.seg_ranges("MEDIUM00004.ts").len(), 4);
+    assert!(h.seg_body("sd", "MEDIUM00004.ts").await == *data);
 }

@@ -40,6 +40,8 @@ class DubController(
     private var fetching = false
     private var refreshPending = false
     private val retry = DubRetry()
+    private val lead = DubLead()
+    private var room = DubSync.DUCK_LEVEL
     private var userVolume = video.volume
     private var lastVideoVolume = userVolume
 
@@ -114,6 +116,12 @@ class DubController(
     }
 
     val isEnabled: Boolean get() = enabled
+
+    /** Niveau du son d'origine sous la voix française (0 à 1). */
+    fun setRoom(level: Float) {
+        room = level.coerceIn(0f, 1f)
+        if (!released) applyGain()
+    }
 
     /** Vrai si une tranche couvre la position (la VF est audible ici). */
     val isActive: Boolean get() = audibleTime() != null
@@ -197,6 +205,7 @@ class DubController(
                     audioSec = audioSec,
                     audioReady = st == Player.STATE_READY,
                     playlist = loaded,
+                    settling = audioSec?.let { lead.settling(SystemClock.elapsedRealtime(), audio.isPlaying, videoSec() - it) } ?: false,
                 ),
             )
         }
@@ -218,8 +227,10 @@ class DubController(
                 audio.prepare()
             }
             is SyncDecision.Seek -> {
-                audio.seekTo((d.offsetSec * 1000).toLong().coerceAtLeast(0))
+                val ahead = if (d.play) lead.seconds else 0.0
+                audio.seekTo(((d.offsetSec + ahead) * 1000).toLong().coerceAtLeast(0))
                 audio.playWhenReady = d.play
+                if (d.play) lead.sought(SystemClock.elapsedRealtime())
             }
             is SyncDecision.Steady -> {
                 if (audio.playWhenReady != d.play) audio.playWhenReady = d.play
@@ -238,7 +249,7 @@ class DubController(
 
     /** VO en retrait sous la VF et dans les pauses courtes. Retour immédiat sans VF. */
     private fun applyGain() {
-        val g = audibleTime()?.let { DubSync.duckGainAt(it, merged) } ?: 1f
+        val g = audibleTime()?.let { DubSync.duckGainAt(it, merged, room) } ?: 1f
         mix(g)
     }
 

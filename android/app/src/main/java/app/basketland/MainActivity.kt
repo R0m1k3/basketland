@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.tv.material3.MaterialTheme
 import app.basketland.data.Api
 import app.basketland.data.PersistentCookieJar
+import app.basketland.data.PlayerPrefs
 import app.basketland.data.ResumeStore
 import app.basketland.data.buildClient
 import app.basketland.ui.AppGraph
@@ -42,7 +43,8 @@ class MainActivity : ComponentActivity() {
             val jar = PersistentCookieJar(ctx.applicationContext.getSharedPreferences("session", Context.MODE_PRIVATE))
             val api = Api(buildClient(base, jar, "BasketLand-FireTV/${BuildConfig.VERSION_NAME}"), base)
             val resume = ResumeStore(ctx.applicationContext.getSharedPreferences("resume", Context.MODE_PRIVATE))
-            AppGraph(api, jar, appScreens(api, resume)).also { cached = it }
+            val player = PlayerPrefs(ctx.applicationContext.getSharedPreferences("player", Context.MODE_PRIVATE))
+            AppGraph(api, jar, appScreens(api, resume, player)).also { cached = it }
         }
     }
 }

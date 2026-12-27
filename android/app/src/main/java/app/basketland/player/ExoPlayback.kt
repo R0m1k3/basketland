@@ -12,9 +12,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import app.basketland.DubController
+import app.basketland.DubSync
 import okhttp3.OkHttpClient
 
 /**
@@ -30,24 +30,29 @@ class ExoPlayback(
     private val onEnded: () -> Unit,
 ) : Playback {
     private val http = OkHttpDataSource.Factory(client)
-    val player: ExoPlayer = ExoPlayer.Builder(ctx)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(http))
-        .setSeekBackIncrementMs(10_000)
-        .setSeekForwardIncrementMs(10_000)
+    val player: ExoPlayer = VideoPlayerFactory.build(ctx, http).apply {
         // Focus audio : une autre appli ou Alexa qui parle met la lecture en pause ou la baisse.
-        .setAudioAttributes(
+        setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
             true,
         )
-        .build()
+    }
     // Session média : touches média de la télécommande et commandes vocales (« Alexa, pause »).
     private val session: MediaSession = MediaSession.Builder(ctx, player).build()
     private var dub: DubController? = null
     private var dubUrl: String? = null
     private var released = false
+    private var loadedUrl: String? = null
+    private var loadedSubs: String? = null
+
+    /** Niveau du son d'origine sous la voix française. */
+    var room: Float = DubSync.DUCK_LEVEL
+        set(v) {
+            field = v
+            dub?.setRoom(v)
+        }
 
     init {
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setPreferredTextLanguage("fr").build()
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) = onError("Lecture impossible (${error.errorCodeName})")
             override fun onPlaybackStateChanged(state: Int) {
@@ -68,6 +73,18 @@ class ExoPlayback(
             dub = null
             dubUrl = null
         }
+        // Même flux (VO <-> VF doublée) : l'image continue, seule la voix change.
+        val same = plan.url == loadedUrl && plan.subtitlesUrl == loadedSubs && player.playbackState != Player.STATE_IDLE
+        if (!same) load(plan, startSec)
+        if (plan.dubManifestUrl != null && dub == null) {
+            dubUrl = plan.dubManifestUrl
+            dub = DubController(player, DubController.buildAudioPlayer(ctx, http), plan.dubManifestUrl, client).also { it.setRoom(room) }
+        }
+    }
+
+    private fun load(plan: PlaybackPlan, startSec: Long) {
+        loadedUrl = plan.url
+        loadedSubs = plan.subtitlesUrl
         val item = MediaItem.Builder().setUri(plan.url).setMimeType(
             if (plan.mime == MIME_MP4) MimeTypes.VIDEO_MP4 else MimeTypes.APPLICATION_M3U8,
         )
@@ -86,10 +103,45 @@ class ExoPlayback(
         player.setMediaItem(item.build(), startSec * 1000)
         player.playWhenReady = true
         player.prepare()
-        if (plan.dubManifestUrl != null && dub == null) {
-            dubUrl = plan.dubManifestUrl
-            dub = DubController(player, DubController.buildAudioPlayer(ctx, http), plan.dubManifestUrl, client)
-        }
+    }
+
+    /** Après une erreur : reprend au même endroit. */
+    fun retry() {
+        if (released) return
+        player.prepare()
+        player.play()
+    }
+
+    /** Durée (s), null tant qu'elle est inconnue. */
+    val durationSec: Long? get() = if (released) null else player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.div(1000)
+    val bufferedSec: Long get() = if (released) 0 else player.bufferedPosition / 1000
+
+    /** Hauteurs d'image du flux HLS, de la plus grande à la plus petite (vide pour un MP4). */
+    fun heights(): List<Int> {
+        if (released) return emptyList()
+        return player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+            .flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).height } }
+            .filter { it > 0 }.distinct().sortedDescending()
+    }
+
+    /** Hauteur de l'image affichée. */
+    val height: Int? get() = if (released) null else player.videoSize.height.takeIf { it > 0 }
+
+    /** Qualité HLS : une hauteur fixe, ou null pour Auto (720p au plus). */
+    fun setHeight(h: Int?) {
+        if (released) return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setMinVideoSize(0, h ?: 0)
+            .setMaxVideoSize(Int.MAX_VALUE, h ?: VideoPlayerFactory.AUTO_MAX_HEIGHT)
+            .build()
+    }
+
+    fun setSpeed(speed: Float) {
+        if (!released) player.setPlaybackSpeed(speed)
+    }
+
+    fun setPlaying(on: Boolean) {
+        if (!released) player.playWhenReady = on
     }
 
     override fun seekTo(sec: Long) {
@@ -98,7 +150,8 @@ class ExoPlayback(
 
     fun togglePlay() {
         if (released) return
-        if (player.isPlaying) player.pause() else player.play()
+        // playWhenReady et non isPlaying : la pause doit marcher aussi pendant une mise en tampon.
+        player.playWhenReady = !player.playWhenReady
     }
 
     override fun release() {

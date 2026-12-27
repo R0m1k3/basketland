@@ -5,6 +5,8 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+const val REPLAY = "Replay"
+
 /**
  * Pastilles d'une carte de match : « Replay » si la vidéo est là, puis l'état de la VF
  * (« VF » prête, « VF 40 % » en cours). Rien tant qu'il n'y a pas de replay.
@@ -12,7 +14,7 @@ import java.util.Locale
  */
 fun badges(m: MatchDto): List<String> {
     if (!m.hasReplay) return emptyList()
-    val out = mutableListOf("Replay")
+    val out = mutableListOf(REPLAY)
     val vf = m.vf
     when {
         m.hasVf || vf?.state == "ready" -> out += "VF"

@@ -23,3 +23,9 @@ fun versions(hasVideo: Boolean, subtitles: String, dub: String, dubPct: Int?): L
     }
     return out
 }
+
+/** Version proposée d'office : la dernière choisie si elle est prête, sinon la VF doublée, puis sous-titrée (comme le site). */
+fun defaultVersion(options: List<VersionOption>, last: Version?): Version? {
+    val ready = options.filter { it.playable }.map { it.version }
+    return listOfNotNull(last, Version.VF_DUB, Version.VF_SUBS, Version.VO).firstOrNull { it in ready }
+}

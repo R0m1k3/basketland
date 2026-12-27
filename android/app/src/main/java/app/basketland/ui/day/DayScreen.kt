@@ -19,13 +19,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import app.basketland.ui.common.AlignFocus
+import app.basketland.ui.common.CARD_WIDTH
 import app.basketland.ui.common.CenterMessage
+import app.basketland.ui.common.EDGE
 import app.basketland.ui.common.LoadState
 import app.basketland.ui.common.MatchCard
+import app.basketland.ui.common.PillButton
 import app.basketland.ui.common.frenchDay
+import app.basketland.ui.theme.Icons
+import app.basketland.ui.theme.Palette
 
 @Composable
 fun DayScreen(vm: DayViewModel, absolute: (String) -> String, onOpen: (Int) -> Unit) {
@@ -34,25 +39,34 @@ fun DayScreen(vm: DayViewModel, absolute: (String) -> String, onOpen: (Int) -> U
         val day = page.day
         val firstCard = remember { FocusRequester() }
         val nav = remember { FocusRequester() }
-        Column(Modifier.fillMaxSize().padding(start = 32.dp, top = 24.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Button(onClick = vm::previous, enabled = day?.prev != null, modifier = Modifier.focusRequester(nav)) { Text("‹ Veille") }
-                Text(frenchDay(page.selected ?: ""), style = MaterialTheme.typography.headlineMedium)
-                Button(onClick = vm::next, enabled = day?.next != null) { Text("Lendemain ›") }
+        val games = day?.games.orEmpty()
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.padding(start = EDGE, top = 28.dp, end = EDGE, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                PillButton("Veille", Icons.Previous, vm::previous, Modifier.focusRequester(nav), enabled = day?.prev != null)
+                PillButton("Lendemain", Icons.Next, vm::next, enabled = day?.next != null)
+                Text(frenchDay(page.selected ?: ""), style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
+                if (games.isNotEmpty()) {
+                    Text(if (games.size == 1) "1 match" else "${games.size} matchs", style = MaterialTheme.typography.bodyLarge, color = Palette.muted)
+                }
             }
-            val games = day?.games.orEmpty()
             if (games.isEmpty()) {
                 CenterMessage("Aucun match ce jour-là")
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(300.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(4.dp),
-                ) {
-                    items(games, key = { it.id }) { m ->
-                        val mod = if (m === games.first()) Modifier.focusRequester(firstCard) else Modifier
-                        MatchCard(m, absolute, mod) { onOpen(m.id) }
+                AlignFocus(24.dp) {
+                    LazyVerticalGrid(
+                        columns = GridCells.FixedSize(CARD_WIDTH),
+                        horizontalArrangement = Arrangement.spacedBy(EDGE),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        contentPadding = PaddingValues(start = EDGE, end = EDGE, top = 12.dp, bottom = 28.dp),
+                    ) {
+                        items(games, key = { it.id }) { m ->
+                            val mod = if (m === games.first()) Modifier.focusRequester(firstCard) else Modifier
+                            MatchCard(m, absolute, mod) { onOpen(m.id) }
+                        }
                     }
                 }
             }
