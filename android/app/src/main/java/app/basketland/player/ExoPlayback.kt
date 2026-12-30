@@ -31,8 +31,13 @@ class ExoPlayback(
     private val http = OkHttpDataSource.Factory(client)
     val player: ExoPlayer = VideoPlayerFactory.build(ctx, http).apply {
         // Focus audio : une autre appli ou Alexa qui parle met la lecture en pause ou la baisse.
-        setAudioAttributes(SoundMode.CURRENT.match, true)
+        setAudioAttributes(SoundMode.HD_VOICE.match, true)
     }
+    private val report = AudioReport(ctx, player)
+
+    /** Décodeur, fréquence et sortie du son d'origine. */
+    val audioText: String? get() = if (released) null else report.text()
+
     // Session média : touches média de la télécommande et commandes vocales (« Alexa, pause »).
     private val session: MediaSession = MediaSession.Builder(ctx, player).build()
     private var dub: DubController? = null
@@ -49,7 +54,7 @@ class ExoPlayback(
         }
 
     /** Présentation du son à la TV. En cours de VF doublée, la voix repart avec un nouveau lecteur. */
-    var sound: SoundMode = SoundMode.CURRENT
+    var sound: SoundMode = SoundMode.HD_VOICE
         set(v) {
             if (released || v == field) return
             field = v

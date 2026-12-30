@@ -269,7 +269,7 @@ private fun PlayerContent(args: PlayerArgs, p: Prepared, api: Api, resume: Resum
         // Sans voix française, « Voix HD » revient à « Neutre ».
         val dubbed = version == Version.VF_DUB
         val heard = if (!dubbed && sound == SoundMode.HD_VOICE) SoundMode.NEUTRAL else sound
-        add(Setting("Son", "Si les voix sonnent mal", SoundMode.entries.filter { dubbed || it != SoundMode.HD_VOICE }.map { m ->
+        add(Setting("Son", playback.audioText, SoundMode.entries.filter { dubbed || it != SoundMode.HD_VOICE }.map { m ->
             Choice(m.label, m == heard) { sound = m; prefs.sound = m; playback.sound = m }
         }))
         if (version == Version.VF_SUBS) {

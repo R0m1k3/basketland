@@ -9,13 +9,13 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import java.util.concurrent.Executors
 import kotlin.math.roundToLong
 import app.basketland.player.SoundMode
 import app.basketland.player.VoiceUpsampler
+import app.basketland.player.renderers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -311,7 +311,7 @@ class DubController(
     companion object {
         /** Second lecteur (audio seul) avec les mêmes en-têtes que le flux vidéo. */
         fun buildAudioPlayer(ctx: android.content.Context, http: DataSource.Factory, sound: SoundMode): ExoPlayer =
-            ExoPlayer.Builder(ctx, if (sound == SoundMode.HD_VOICE) VoiceUpsampler.renderers(ctx) else DefaultRenderersFactory(ctx))
+            ExoPlayer.Builder(ctx, if (sound == SoundMode.HD_VOICE) VoiceUpsampler.renderers(ctx) else renderers(ctx))
                 .setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
     }
 }

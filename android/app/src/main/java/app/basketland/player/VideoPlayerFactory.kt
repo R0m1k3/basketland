@@ -5,7 +5,6 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -31,7 +30,7 @@ object VideoPlayerFactory {
      */
     const val AUTO_MIN_HEIGHT = 480
 
-    fun build(ctx: Context, http: DataSource.Factory, renderers: RenderersFactory = DefaultRenderersFactory(ctx)): ExoPlayer {
+    fun build(ctx: Context, http: DataSource.Factory, renderers: RenderersFactory = renderers(ctx)): ExoPlayer {
         // 90 s d'avance (bornées à 64 Mo : la mémoire d'une clé Fire TV), 20 s gardées en arrière.
         val load = DefaultLoadControl.Builder()
             .setBufferDurationsMs(90_000, 90_000, 2_500, 5_000)
