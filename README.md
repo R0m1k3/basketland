@@ -1055,6 +1055,6 @@ BL_STATIC_DIR=out cargo run --manifest-path server/Cargo.toml   # http://localho
 
 ## Licence
 
-Aucune licence n'est déclarée, comme sur les autres dépôts publics du compte.
-Les droits restent réservés par défaut : si tu veux ouvrir le code
-(MIT, Apache-2.0…), ajoute un fichier `LICENSE` à la racine.
+[GPL 3](LICENSE). L'application Android embarque un décodeur audio FFmpeg sous cette licence
+([jellyfin-androidx-media](https://github.com/jellyfin/jellyfin-androidx-media)).
+Les poids des voix du doublage (Reverb-TTS) restent sous CC-BY-NC, et les polices sous OFL.

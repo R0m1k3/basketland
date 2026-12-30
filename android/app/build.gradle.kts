@@ -33,6 +33,8 @@ android {
         targetSdk = 35
         versionCode = blVersionCode
         versionName = blVersionName
+        // FFmpeg : seulement les processeurs des TV.
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
         buildConfigField("String", "SITE_URL", "\"https://land.vonrodbox.eu\"")
         buildConfigField("String", "RELEASES_API", "\"https://api.github.com/repos/R0m1k3/basketland/releases?per_page=30\"")
     }
@@ -90,6 +92,8 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    // Décodeur audio FFmpeg dans l'appli (GPL 3, projet Jellyfin) ; même version que Media3.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:$media3+1")
 
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.ui:ui")

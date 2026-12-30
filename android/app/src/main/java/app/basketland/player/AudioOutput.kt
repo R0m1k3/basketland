@@ -3,29 +3,51 @@ package app.basketland.player
 import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 
 /**
- * Décodeurs audio logiciels d'abord : celui d'Android rend le même son que celui d'un PC (vérifié
- * sur les flux ok.ru), alors que celui du fabricant peut y ajouter son traitement. L'image garde
- * le décodeur matériel.
+ * Décodeur audio d'Android avant celui du fabricant, pour le secours. On trie sur `vendor` et pas
+ * sur `softwareOnly` : jusqu'à Android 9 (Fire OS 7), Media3 déclare logiciels tous les décodeurs audio.
  */
 @OptIn(UnstableApi::class)
-val SOFTWARE_AUDIO = MediaCodecSelector { mime, secure, tunneling ->
-    val found = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
-    if (MimeTypes.isAudio(mime)) found.sortedByDescending { it.softwareOnly } else found
+fun androidDecoderFirst(all: MediaCodecSelector) = MediaCodecSelector { mime, secure, tunneling ->
+    val found = all.getDecoderInfos(mime, secure, tunneling)
+    if (MimeTypes.isAudio(mime)) found.sortedBy { it.vendor } else found
 }
 
-/** Sorties d'un lecteur : [SOFTWARE_AUDIO], et le décodeur suivant si le premier ne démarre pas. */
+/**
+ * Sorties d'un lecteur. Le son est décodé par l'appli (FFmpeg), comme le font les navigateurs sur
+ * PC : celui de la Fire TV sonnait « compressé » en VO comme en VF, avec des fichiers identiques.
+ * Il ne sert plus qu'en secours. L'image garde le décodeur matériel.
+ */
 @OptIn(UnstableApi::class)
-fun renderers(ctx: Context): DefaultRenderersFactory = DefaultRenderersFactory(ctx).setMediaCodecSelector(SOFTWARE_AUDIO).setEnableDecoderFallback(true)
+open class TvRenderers(ctx: Context) : DefaultRenderersFactory(ctx) {
+    init {
+        setExtensionRendererMode(EXTENSION_RENDERER_MODE_PREFER)
+        setMediaCodecSelector(androidDecoderFirst(MediaCodecSelector.DEFAULT))
+        setEnableDecoderFallback(true)
+    }
+
+    override fun buildVideoRenderers(
+        context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
+        eventHandler: Handler, eventListener: VideoRendererEventListener, allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>,
+    ) = super.buildVideoRenderers(
+        context, EXTENSION_RENDERER_MODE_OFF, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, allowedVideoJoiningTimeMs, out,
+    )
+}
+
+@OptIn(UnstableApi::class)
+fun renderers(ctx: Context): DefaultRenderersFactory = TvRenderers(ctx)
 
 /** Ce que la TV fait vraiment du son, affiché dans les réglages : à lire quand il sonne mal. */
 @OptIn(UnstableApi::class)
