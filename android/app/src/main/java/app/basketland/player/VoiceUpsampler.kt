@@ -6,7 +6,6 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import java.nio.ByteBuffer
@@ -72,9 +71,9 @@ class VoiceUpsampler : BaseAudioProcessor() {
         }
 
         /** Sortie audio d'un lecteur dont la voix passe par ce convertisseur. */
-        fun renderers(ctx: Context) = object : DefaultRenderersFactory(ctx) {
+        fun renderers(ctx: Context) = object : TvRenderers(ctx) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(VoiceUpsampler())).build()
-        }.setMediaCodecSelector(SOFTWARE_AUDIO).setEnableDecoderFallback(true)
+        }
     }
 }
