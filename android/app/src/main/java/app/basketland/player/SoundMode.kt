@@ -9,7 +9,7 @@ import androidx.media3.common.C
  */
 enum class SoundMode(val label: String) {
     /** Match annoncé « film », voix française annoncée « parole » : l'appareil peut leur appliquer un traitement. */
-    CURRENT("Actuel"),
+    CURRENT("Film"),
 
     /** Aucun type annoncé, comme avant la 0.4.0. */
     NEUTRAL("Neutre"),

@@ -39,7 +39,7 @@ class PlayerPrefs(private val prefs: SharedPreferences) {
 
     /** Présentation du son à la TV. */
     var sound: SoundMode
-        get() = prefs.getString("sound", null)?.let { v -> SoundMode.entries.firstOrNull { it.name == v } } ?: SoundMode.CURRENT
+        get() = prefs.getString("sound", null)?.let { v -> SoundMode.entries.firstOrNull { it.name == v } } ?: SoundMode.HD_VOICE
         set(v) = prefs.edit().putString("sound", v.name).apply()
 
     companion object {

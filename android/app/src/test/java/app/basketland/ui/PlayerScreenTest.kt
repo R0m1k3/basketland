@@ -138,17 +138,17 @@ class PlayerScreenTest {
     @Test
     fun sonAuChoixEtVoixHdSeulementEnVfDoublee() {
         press(Key.Menu)
-        for (t in listOf("Son", "Actuel", "Neutre")) assertTrue(t, shown(t))
+        for (t in listOf("Son", "Film", "Neutre")) assertTrue(t, shown(t))
         assertTrue("sans voix française, pas de voix HD", !shown("Voix HD"))
         press(Key.DirectionRight); press(Key.DirectionRight); press(Key.DirectionCenter)
         assertEquals(Version.VF_DUB, prefs.version)
         assertTrue(shown("Voix HD"))
-        assertEquals(SoundMode.CURRENT, prefs.sound)
+        assertEquals("comme un navigateur, sans réglage", SoundMode.HD_VOICE, prefs.sound)
         // Version, Son de la salle, Qualité, Son.
         repeat(3) { press(Key.DirectionDown) }
         focused("Voix HD")
-        press(Key.DirectionCenter)
-        assertEquals(SoundMode.HD_VOICE, prefs.sound)
+        press(Key.DirectionLeft); press(Key.DirectionCenter)
+        assertEquals(SoundMode.NEUTRAL, prefs.sound)
     }
 
     @Test

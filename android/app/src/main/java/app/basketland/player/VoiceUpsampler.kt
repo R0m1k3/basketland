@@ -75,6 +75,6 @@ class VoiceUpsampler : BaseAudioProcessor() {
         fun renderers(ctx: Context) = object : DefaultRenderersFactory(ctx) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(VoiceUpsampler())).build()
-        }
+        }.setMediaCodecSelector(SOFTWARE_AUDIO).setEnableDecoderFallback(true)
     }
 }
