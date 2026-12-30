@@ -22,8 +22,9 @@ const MODEL: &str = "speech-2.8-hd";
 /// Requêtes simultanées : une réplique prend plusieurs secondes.
 pub(crate) const PARALLEL: usize = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
-/// Attentes avant les nouveaux essais (débit dépassé, panne passagère), en secondes.
-const RETRY_SEC: [u64; 4] = [3, 8, 15, 30];
+/// Attentes avant les nouveaux essais (débit dépassé, panne passagère), en secondes :
+/// plus d'une minute en tout, le débit du forfait est compté par minute.
+const RETRY_SEC: [u64; 5] = [3, 8, 15, 30, 30];
 /// Attente quand MiniMax ne dit pas quand le quota revient.
 const QUOTA_DEFAULT_SEC: u64 = 30 * 60;
 /// Niveau moyen de la parole (dBFS) : -19,5 LUFS mesurés, comme les voix Reverb.
@@ -127,7 +128,7 @@ fn refusal(http: u16, body: &Value) -> Option<Refusal> {
         }
         (_, 1008) => Refusal::Account("solde MiniMax insuffisant".into()),
         (_, 2061) => Refusal::Account("le forfait MiniMax ne comprend pas cette voix".into()),
-        (_, 1000 | 1001 | 1002 | 1013 | 1024 | 1033 | 1039) | (429 | 500..=599, _) => {
+        (_, 1000 | 1001 | 1002 | 1013 | 1024 | 1033 | 1039 | 2062) | (429 | 500..=599, _) => {
             Refusal::Retry(text)
         }
         _ => Refusal::Line(text),
@@ -393,6 +394,10 @@ mod tests {
         assert_eq!(e(429, 0, "Usage limit exceeded"), Some(Refusal::Quota));
         assert!(matches!(
             e(200, 1002, "rate limit"),
+            Some(Refusal::Retry(_))
+        ));
+        assert!(matches!(
+            e(200, 2062, "Token Plan rate limit reached"),
             Some(Refusal::Retry(_))
         ));
         assert!(matches!(

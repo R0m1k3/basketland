@@ -37034,7 +37034,7 @@
     "translateEngine": "chat",
     "translateProvider": "minimax",
     "translateApiKey": "mm-key",
-    "batch": 14,
+    "batch": 28,
     "parallel": 2,
     "chunkSec": 120,
     "disabledReason": null
@@ -37072,7 +37072,7 @@
     "translateEngine": "chat",
     "translateProvider": "minimax",
     "translateApiKey": "mm-key",
-    "batch": 14,
+    "batch": 28,
     "parallel": 2,
     "chunkSec": 120,
     "disabledReason": null
@@ -37110,7 +37110,7 @@
     "translateEngine": "chat",
     "translateProvider": "minimax",
     "translateApiKey": "mm-key",
-    "batch": 14,
+    "batch": 28,
     "parallel": 2,
     "chunkSec": 120,
     "disabledReason": null
@@ -37148,7 +37148,7 @@
     "translateEngine": "chat",
     "translateProvider": "minimax",
     "translateApiKey": "mm-key",
-    "batch": 14,
+    "batch": 28,
     "parallel": 2,
     "chunkSec": 120,
     "disabledReason": null
@@ -37613,7 +37613,7 @@
      "translateEngine": "chat",
      "translateProvider": "minimax",
      "translateApiKey": "mm-key-0123456789abcdef",
-     "batch": 14,
+     "batch": 28,
      "parallel": 8,
      "chunkSec": 120,
      "disabledReason": "serveur de transcription non configuré (TRANSCRIBE_URL)"
@@ -37731,7 +37731,7 @@
      "translateEngine": "chat",
      "translateProvider": "minimax",
      "translateApiKey": "mm-env",
-     "batch": 14,
+     "batch": 28,
      "parallel": 8,
      "chunkSec": 120,
      "disabledReason": "serveur de transcription non configuré (TRANSCRIBE_URL)"

@@ -916,7 +916,8 @@ MiniMax choisi, Ollama n'est pas démarré du tout.
 | `OLLAMA_FLASH_ATTENTION` | `1` | Ollama embarqué : attention « flash » (moins de mémoire pour le contexte). |
 | `OLLAMA_KV_CACHE_TYPE` | `q8_0` | Ollama embarqué : cache du contexte en 8 bits, moitié moins de mémoire qu'en `f16` ; le modèle a moins de risque de déborder de la carte vers la RAM du NAS. Le journal `[ollama] … offloaded N/M layers to GPU` dit où il est chargé (N < M : une partie tourne sur le processeur, en RAM). |
 | `OLLAMA_MAX_LOADED_MODELS` | `1` | Ollama embarqué : un seul modèle en mémoire à la fois. |
-| `TRANSLATE_BATCH` | `14` | Sous-titres par lot (1 à 60). 12 à 15 recommandé : au-delà, les modèles fusionnent ou décalent plus souvent des lignes. |
+| `TRANSLATE_BATCH` | `14` (`28` avec MiniMax) | Sous-titres par lot (1 à 60). Avec un modèle local, 12 à 15 recommandé : au-delà, il fusionne ou décale plus souvent des lignes. En ligne, chaque lot repaie toute la consigne : 28 donne la même qualité (mesurée avec DeepSeek Flash) avec 39 % de jetons envoyés en moins. |
+| `MINIMAX_RPM` | `55` | Requêtes de traduction envoyées à MiniMax par minute, au plus. Le forfait mesuré en accepte 60, tous modèles de texte confondus ; au-delà il répond 429 (code 2062) jusqu'à la minute suivante, et la traduction attend au lieu d'échouer. |
 | `TRANSLATE_JSON_SCHEMA` | auto | `1` / `0` : impose ou non le schéma JSON de sortie (Ollama embarqué). Auto : oui pour Gemma 4 E2B/E4B, non sinon (Gemma 4 12B décale des lignes sous schéma imposé ; TranslateGemma passe par son gabarit brut, sans schéma). |
 | `TRANSLATE_PROMPT_FILE` | — | Fichier texte remplaçant le prompt système par défaut (prompt du dépôt : `server/src/media/translate_prompt.txt`, version courte : `translate_prompt_short.txt`). Il doit demander la sortie `{"t":[{"i":<id>,"fr":"…"}]}`. |
 | `TRANSLATE_API_KEY` | — | Jeton `Bearer` éventuel du serveur de traduction. |

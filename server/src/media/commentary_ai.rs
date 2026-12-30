@@ -385,7 +385,15 @@ pub fn commentary_config(s: &Settings) -> CommentaryConfig {
             Some(o) => o.key.clone(),
             None => env_trim("TRANSLATE_API_KEY").unwrap_or_default(),
         },
-        batch: int_env("TRANSLATE_BATCH", 14.0, 1.0, 60.0) as usize,
+        // En ligne, chaque lot repaie toute la consigne (≈ 2 700 jetons) et
+        // compte dans les requêtes par minute : lots deux fois plus grands
+        // (même qualité mesurée, 39 % de jetons envoyés en moins).
+        batch: int_env(
+            "TRANSLATE_BATCH",
+            if online.is_some() { 28.0 } else { 14.0 },
+            1.0,
+            60.0,
+        ) as usize,
         parallel: if online.is_some() {
             // API en ligne (MiniMax) : 8 lots à la fois par défaut, comme Node.
             int_env("TRANSLATE_PARALLEL", 8.0, 1.0, 16.0) as usize
@@ -403,6 +411,78 @@ pub fn commentary_config(s: &Settings) -> CommentaryConfig {
             None
         },
     }
+}
+
+/// Requêtes de traduction envoyées à MiniMax par minute, au plus
+/// (`MINIMAX_RPM`). Le forfait en accepte 60, tous modèles de texte confondus
+/// (mesuré le 2026-12-30), puis refuse tout jusqu'à la minute suivante.
+fn minimax_rpm() -> usize {
+    int_env("MINIMAX_RPM", 55.0, 1.0, 10_000.0) as usize
+}
+
+/// Attente après un refus « trop de requêtes », et nombre d'attentes : plus de
+/// deux minutes en tout, le débit revient au plus tard à la minute suivante.
+const THROTTLE_WAIT_MS: u64 = 15_000;
+const THROTTLE_TRIES: usize = 9;
+
+/// Heures de départ des requêtes de la dernière minute.
+#[derive(Default)]
+struct Pace(std::collections::VecDeque<std::time::Instant>);
+
+impl Pace {
+    /// Réserve un départ (`None`), ou dit combien de temps attendre.
+    fn take(&mut self, now: std::time::Instant, per_minute: usize) -> Option<Duration> {
+        const MINUTE: Duration = Duration::from_secs(60);
+        while self
+            .0
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= MINUTE)
+        {
+            self.0.pop_front();
+        }
+        if self.0.len() < per_minute {
+            self.0.push_back(now);
+            return None;
+        }
+        self.0.front().map(|t| MINUTE - now.duration_since(*t))
+    }
+}
+
+/// Attend son tour avant une requête MiniMax (débit partagé par tous les lots).
+async fn minimax_turn(signal: Option<&AbortSignal>) {
+    static PACE: Mutex<Pace> = Mutex::new(Pace(std::collections::VecDeque::new()));
+    while !is_aborted(signal) {
+        let wait = PACE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take(std::time::Instant::now(), minimax_rpm());
+        match wait {
+            Some(w) => sleep(w.as_millis() as u64 + 1, signal).await,
+            None => return,
+        }
+    }
+}
+
+/// Code d'erreur MiniMax : `base_resp.status_code`, ou entre parenthèses à la
+/// fin de `error.message` (« Token Plan rate limit reached: … (2062) »).
+fn minimax_code(d: Option<&Value>) -> Option<i64> {
+    js::prop(js::prop(d, "base_resp"), "status_code")
+        .and_then(Value::as_i64)
+        .filter(|c| *c != 0)
+        .or_else(|| {
+            let m = js::prop(js::prop(d, "error"), "message")?.as_str()?;
+            m.trim_end()
+                .strip_suffix(')')?
+                .rsplit_once('(')?
+                .1
+                .parse()
+                .ok()
+        })
+}
+
+/// Trop de requêtes ou de jetons par minute : une attente suffit.
+fn is_throttle(code: Option<i64>) -> bool {
+    matches!(code, Some(1002 | 1039 | 2062))
 }
 
 /// Quota ou crédit d'un service en ligne épuisé (MiniMax) : rien ne
@@ -1779,8 +1859,12 @@ pub async fn chat_completion_for(
     let online = minimax;
     let mut last = String::new();
     let mut attempt = 0;
+    let mut throttled = 0;
     while attempt < 2 {
         attempt += 1;
+        if minimax {
+            minimax_turn(signal).await;
+        }
         if is_aborted(signal) {
             return Err(ServiceError::new(
                 "traduction interrompue",
@@ -1851,8 +1935,10 @@ pub async fn chat_completion_for(
                     } else {
                         format!("API MiniMax : {msg} (code {})", js_string(&code))
                     };
-                    if n == Some(1002.0) || n == Some(1039.0) {
-                        sleep(ms(o.retry_delay, 10_000), signal).await;
+                    if is_throttle(minimax_code(d)) && throttled < THROTTLE_TRIES {
+                        throttled += 1;
+                        attempt -= 1;
+                        sleep(ms(o.retry_delay, THROTTLE_WAIT_MS), signal).await;
                         continue;
                     }
                     break;
@@ -1880,10 +1966,33 @@ pub async fn chat_completion_for(
                 _ => String::new(),
             });
         }
-        let detail = detail_of(body_text(res, signal).await);
+        let text = body_text(res, signal).await;
+        let code = if minimax {
+            minimax_code(text.as_deref().and_then(js_parse).as_ref())
+        } else {
+            None
+        };
+        let detail = detail_of(text);
         count(o, |s| &s.failed);
         if let Some(s) = &o.stats {
             TranslateStats::add(&s.wall_ms, started.elapsed().as_millis() as u64);
+        }
+        if is_throttle(code) {
+            last = format!(
+                "API MiniMax : trop de requêtes par minute (code {})",
+                code.unwrap_or_default()
+            );
+            if throttled == THROTTLE_TRIES {
+                break;
+            }
+            throttled += 1;
+            attempt -= 1;
+            sleep(ms(o.retry_delay, THROTTLE_WAIT_MS), signal).await;
+            continue;
+        }
+        if code == Some(2056) {
+            last = "API MiniMax : quota du forfait atteint (code 2056)".into();
+            break;
         }
         // Schéma de la réponse compacte refusé par cet Ollama : la requête
         // repart sans lui (la consigne du prompt reste), une fois pour toutes.
@@ -1904,7 +2013,10 @@ pub async fn chat_completion_for(
         last = if online {
             match status {
                 401 => format!("{api} : clé refusée (vérifier la clé dans les paramètres)"),
-                429 => format!("{api} : quota ou crédit épuisé (HTTP 429)"),
+                429 => with_detail(
+                    format!("{api} : quota ou crédit épuisé (HTTP 429)"),
+                    &detail,
+                ),
                 _ => with_detail(format!("{api} : HTTP {status}"), &detail),
             }
         } else if status == 404 && jsre!("model", "i").is_match(&detail) {
@@ -3609,6 +3721,34 @@ mod tests {
             split_proportional("Un deux trois quatre", &[1., f64::INFINITY]),
             None
         );
+    }
+
+    #[test]
+    fn debit_minimax_reparti_sur_la_minute() {
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut p = Pace::default();
+        assert_eq!(p.take(at(0), 2), None);
+        assert_eq!(p.take(at(10), 2), None);
+        assert_eq!(p.take(at(20), 2), Some(Duration::from_secs(40)));
+        assert_eq!(p.take(at(60), 2), None);
+        assert_eq!(p.take(at(61), 2), Some(Duration::from_secs(9)));
+    }
+
+    #[test]
+    fn code_minimax_lu_dans_les_deux_formats() {
+        let code = |v: Value| minimax_code(Some(&v));
+        assert_eq!(
+            code(json!({"base_resp": {"status_code": 1002}})),
+            Some(1002)
+        );
+        assert_eq!(code(json!({"base_resp": {"status_code": 0}})), None);
+        assert_eq!(
+            code(json!({"error": {"message": "Token Plan rate limit reached. (2062)"}})),
+            Some(2062)
+        );
+        assert_eq!(code(json!({"error": {"message": "refus"}})), None);
+        assert_eq!(minimax_code(None), None);
     }
 
     #[test]

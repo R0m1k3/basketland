@@ -49,6 +49,7 @@ const ENV_KEYS: &[&str] = &[
     "MINIMAX_TRANSLATE",
     "MINIMAX_TRANSLATE_MODEL",
     "MINIMAX_RETRY_MS",
+    "MINIMAX_RPM",
     "WHISPER_PYTHON",
     "WHISPER_WORKER",
     "WHISPER_REQUEST_TIMEOUT_MS",
@@ -1001,6 +1002,77 @@ async fn reponse_illisible_et_modele_absent() {
     );
 }
 
+/// Refus tel que MiniMax le rend vraiment (relevé le 2026-12-30).
+fn minimax_429(code: u32, message: &str) -> (u16, String) {
+    (
+        429,
+        json!({ "type": "error", "error": { "type": "rate_limit_error", "message": format!("{message} ({code})"), "http_code": "429" } })
+            .to_string(),
+    )
+}
+
+fn minimax_cfg(base: &str) -> CommentaryConfig {
+    let mut cfg = ai::commentary_config(&Settings::from_pairs([
+        (keys::MINIMAX_API_KEY, "mm-key-0123456789abcdef"),
+        (keys::MINIMAX_TRANSLATE, "1"),
+    ]));
+    cfg.translate_url = format!("{base}/v1");
+    cfg
+}
+
+#[tokio::test]
+async fn minimax_debit_depasse_attend_au_lieu_d_echouer() {
+    let _g = clean_env().await;
+    const RATE: &str = "Token Plan rate limit reached: Upgrade your Token Plan or switch to pay-as-you-go API usage.";
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (base, log) = serve(Arc::new(move |_, _| {
+        if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 5 {
+            minimax_429(2062, RATE)
+        } else {
+            chat_res(r#"{"lines":[{"i":1,"fr":"Dans le mille !"}]}"#)
+        }
+    }))
+    .await;
+    let out = ai::translate_batch(&lines(&[(1, "Bang!")]), &[], &minimax_cfg(&base), &ctx())
+        .await
+        .unwrap();
+    assert_eq!(out, vec![ok_line(1, "Dans le mille !")]);
+    assert_eq!(log.lock().unwrap().len(), 6);
+
+    // Débit dépassé sans fin : échec passager, surtout pas « quota épuisé »
+    // (qui mettait toute la file en pause une heure).
+    let (base, _) = serve(Arc::new(|_, _| minimax_429(2062, RATE))).await;
+    let e = ai::translate_batch(&lines(&[(1, "Bang!")]), &[], &minimax_cfg(&base), &ctx())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message,
+        "API MiniMax : trop de requêtes par minute (code 2062)"
+    );
+    assert!(!ai::is_quota_error(&e.message));
+
+    // Vrai quota épuisé, rendu en HTTP 429 : reconnu du premier coup.
+    let (base, log) = serve(Arc::new(|_, _| minimax_429(2056, "usage limit exceeded"))).await;
+    let e = ai::translate_batch(&lines(&[(1, "Bang!")]), &[], &minimax_cfg(&base), &ctx())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message,
+        "API MiniMax : quota du forfait atteint (code 2056)"
+    );
+    assert!(ai::is_quota_error(&e.message));
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn minimax_lots_plus_grands_que_l_ollama_embarque() {
+    let _g = clean_env().await;
+    assert_eq!(minimax_cfg("http://x").batch, 28);
+    assert_eq!(ai::commentary_config(&Settings::default()).batch, 14);
+    set("TRANSLATE_BATCH", "10");
+    assert_eq!(minimax_cfg("http://x").batch, 10);
+}
+
 #[tokio::test]
 async fn api_minimax() {
     let _g = clean_env().await;
@@ -1039,7 +1111,6 @@ async fn api_minimax() {
         e.message,
         "API MiniMax : clé refusée (vérifier la clé dans les paramètres)"
     );
-    // Débit dépassé (1002) : une pause, un nouvel essai, puis le message.
     let (base, log) = serve(Arc::new(|_, _| {
         (
             200,
@@ -1052,7 +1123,8 @@ async fn api_minimax() {
         .await
         .unwrap_err();
     assert_eq!(e.message, "API MiniMax : rate limit (code 1002)");
-    assert_eq!(log.lock().unwrap().len(), 2);
+    // Débit dépassé (1002) : neuf attentes (plus de deux minutes) avant d'abandonner.
+    assert_eq!(log.lock().unwrap().len(), 10);
 }
 
 #[tokio::test]
